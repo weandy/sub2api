@@ -432,8 +432,30 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 	}
 	instructionsEmpty := requestView.InstructionsEmpty
-	if instructionsEmpty && account.UsesOpenAICodexProtocol() && !compatMessagesBridge && !nativeCNResponses {
-		markPatchSet("instructions", defaultCodexSynthInstructions(upstreamModel))
+	instructionsMissingOrString := !requestView.HasInstructions || strings.HasPrefix(strings.TrimSpace(requestView.InstructionsRaw), `"`)
+	preserveCodexPrefix := instructionsEmpty && instructionsMissingOrString &&
+		isCodexCLI && account.IsOpenAIOAuth() && GetOpenAIClientTransport(c) == OpenAIClientTransportHTTP &&
+		!isCompactRequest && !compatMessagesBridge && !nativeCNResponses && hasCodexDeveloperPrefixResult(requestView.Input)
+	if instructionsEmpty && !preserveCodexPrefix && account.UsesOpenAICodexProtocol() && !compatMessagesBridge && !nativeCNResponses {
+		if !isCompactRequest && openai.GPT62ModelID(upstreamModel) != "" {
+			decoded, decodeErr := ensureReqBody()
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
+			// Resolve legacy prompt/input aliases and normalize system->developer
+			// before checking whether a leading developer prefix already exists.
+			if normalizeOpenAIOAuthResponsesCompatibilityFields(decoded) {
+				markDecodedModified()
+			}
+			if normalizeGPT62SystemMessages(decoded) {
+				markDecodedModified()
+			}
+			if applyGPT62DefaultInstructions(decoded, upstreamModel) {
+				markDecodedModified()
+			}
+		} else {
+			markPatchSet("instructions", defaultCodexSynthInstructions(upstreamModel))
+		}
 	}
 	if billingModel != requestedModel {
 		logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Model mapping applied: %s -> %s (account: %s, isCodexCLI: %v)", requestedModel, billingModel, account.Name, isCodexCLI)
@@ -564,6 +586,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			codexResult = applyCodexOAuthTransformWithOptions(decoded, codexOAuthTransformOptions{
 				IsCodexCLI:                          isCodexCLI,
 				IsCompact:                           isCompactRequest,
+				SkipDefaultInstructions:             preserveCodexPrefix,
 				OmitPromotedSystemMessagesFromInput: omitPromotedSystemMessages,
 				ResponsesLite:                       responsesLite,
 			})
