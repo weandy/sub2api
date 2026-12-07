@@ -1,0 +1,195 @@
+name: Hotfix GPT-6.2 Image
+
+on:
+  push:
+    branches:
+      - hotfix/gpt62-cache
+  schedule:
+    # Check Wei-Shaw/sub2api every 6 hours for new official release tags.
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: 'Official Wei-Shaw/sub2api tag to patch (default: latest release)'
+        required: false
+        default: 'latest'
+        type: string
+      force:
+        description: 'Rebuild even if the patched GHCR tag already exists'
+        required: false
+        default: false
+        type: boolean
+      platforms:
+        description: 'Docker target platforms'
+        required: false
+        default: 'linux/amd64'
+        type: string
+
+concurrency:
+  group: hotfix-gpt62-${{ github.repository }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  plan:
+    name: Check Official Release
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.resolve.outputs.should_build }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      owner_lower: ${{ steps.resolve.outputs.owner_lower }}
+      platforms: ${{ steps.resolve.outputs.platforms }}
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve target upstream tag and check existing image
+        id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.upstream_tag || 'latest' }}
+          INPUT_FORCE: ${{ inputs.force || false }}
+          INPUT_PLATFORMS: ${{ inputs.platforms || 'linux/amd64' }}
+          EVENT_NAME: ${{ github.event_name }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          OWNER_LOWER="$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          if [[ "$INPUT_TAG" == "latest" || -z "$INPUT_TAG" ]]; then
+            TAG="$(curl -fsSL https://api.github.com/repos/Wei-Shaw/sub2api/releases/latest | jq -r '.tag_name')"
+          else
+            TAG="$INPUT_TAG"
+          fi
+          if [[ -z "$TAG" || "$TAG" == "null" ]]; then
+            echo "Failed to resolve upstream release tag" >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}-gpt62"
+          IMAGE="ghcr.io/${OWNER_LOWER}/sub2api:${TAG}-gpt62"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "owner_lower=${OWNER_LOWER}" >> "$GITHUB_OUTPUT"
+          echo "platforms=${INPUT_PLATFORMS}" >> "$GITHUB_OUTPUT"
+
+          if [[ "$EVENT_NAME" == "schedule" && "$INPUT_FORCE" != "true" ]]; then
+            if docker manifest inspect "$IMAGE" >/dev/null 2>&1; then
+              echo "Image ${IMAGE} already exists; skipping scheduled build."
+              echo "should_build=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "should_build=true" >> "$GITHUB_OUTPUT"
+
+  test-and-build:
+    name: Patch, Test & Push GHCR Image
+    needs: plan
+    if: needs.plan.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout hotfix branch
+        uses: actions/checkout@v4
+        with:
+          path: hotfix-repo
+          fetch-depth: 0
+
+      - name: Checkout official Wei-Shaw/sub2api release tag
+        uses: actions/checkout@v4
+        with:
+          repository: Wei-Shaw/sub2api
+          ref: ${{ needs.plan.outputs.tag }}
+          path: upstream-src
+          fetch-depth: 1
+
+      - name: Apply GPT-6.2 hotfix patch to official release
+        id: patch
+        env:
+          UPSTREAM_TAG: ${{ needs.plan.outputs.tag }}
+          PATCH_BASE_SHA: 'aa5d53fe81509314f371d53e3b3aa6495ac88b00'
+        run: |
+          set -euo pipefail
+          git -C hotfix-repo diff "${PATCH_BASE_SHA}" HEAD -- backend/ > "$RUNNER_TEMP/gpt62-hotfix.patch"
+          if [[ ! -s "$RUNNER_TEMP/gpt62-hotfix.patch" ]]; then
+            echo "Empty hotfix patch!" >&2
+            exit 1
+          fi
+          cd upstream-src
+          UPSTREAM_SHA="$(git rev-parse --short HEAD)"
+          echo "commit=${UPSTREAM_SHA}-gpt62" >> "$GITHUB_OUTPUT"
+          if ! git apply --3way "$RUNNER_TEMP/gpt62-hotfix.patch"; then
+            {
+              echo "### ⚠️ Hotfix patch conflicted with official ${UPSTREAM_TAG}"
+              echo ""
+              echo "Upstream \`Wei-Shaw/sub2api@${UPSTREAM_TAG}\` modified the patched GPT-6.2 instructions area."
+              echo "Please check whether **#8930 / #8985 / #9014** has been merged upstream — if so, switch back to \`weishaw/sub2api:latest\`!"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          git status --short
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: upstream-src/backend/go.mod
+          cache: true
+          cache-dependency-path: upstream-src/backend/go.sum
+
+      - name: Run unit tests on patched upstream source
+        working-directory: upstream-src/backend
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go test -count=1 -v ./internal/service -run 'TestGPT62_|TestHasCodexDeveloperPrefix'
+          go test -count=1 ./internal/service -run 'TestApplyCodexOAuth|TestOpenAIChatCompletions|TestOpenAIGateway'
+
+      - name: Set up QEMU (when multi-arch)
+        if: contains(needs.plan.outputs.platforms, 'arm64')
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push patched Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: upstream-src
+          file: upstream-src/Dockerfile
+          platforms: ${{ needs.plan.outputs.platforms }}
+          push: true
+          build-args: |
+            VERSION=${{ needs.plan.outputs.version }}
+            COMMIT=${{ steps.patch.outputs.commit }}
+            GOPROXY=https://proxy.golang.org,direct
+            GOSUMDB=sum.golang.org
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          tags: |
+            ghcr.io/${{ needs.plan.outputs.owner_lower }}/sub2api:${{ needs.plan.outputs.tag }}-gpt62
+            ghcr.io/${{ needs.plan.outputs.owner_lower }}/sub2api:gpt62-latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+
+      - name: Write summary
+        run: |
+          {
+            echo "### ✅ Published patched Sub2API image"
+            echo ""
+            echo "- Upstream base: \`Wei-Shaw/sub2api@${{ needs.plan.outputs.tag }}\`"
+            echo "- Tags:"
+            echo "  - \`ghcr.io/${{ needs.plan.outputs.owner_lower }}/sub2api:${{ needs.plan.outputs.tag }}-gpt62\`"
+            echo "  - \`ghcr.io/${{ needs.plan.outputs.owner_lower }}/sub2api:gpt62-latest\`"
+          } >> "$GITHUB_STEP_SUMMARY"
