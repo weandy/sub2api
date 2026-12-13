@@ -107,14 +107,14 @@ jobs:
           path: upstream-src
           fetch-depth: 1
 
-      - name: Apply GPT-6.2 hotfix patch to official release
+      - name: Apply backend and frontend patches to official release
         id: patch
         env:
           UPSTREAM_TAG: ${{ needs.plan.outputs.tag }}
           PATCH_BASE_SHA: 'aa5d53fe81509314f371d53e3b3aa6495ac88b00'
         run: |
           set -euo pipefail
-          git -C hotfix-repo diff "${PATCH_BASE_SHA}" HEAD -- backend/ > "$RUNNER_TEMP/gpt62-hotfix.patch"
+          git -C hotfix-repo diff --binary "${PATCH_BASE_SHA}" HEAD -- backend/ frontend/ > "$RUNNER_TEMP/gpt62-hotfix.patch"
           if [[ ! -s "$RUNNER_TEMP/gpt62-hotfix.patch" ]]; then
             echo "Empty hotfix patch!" >&2
             exit 1
@@ -126,8 +126,7 @@ jobs:
             {
               echo "### ⚠️ Hotfix patch conflicted with official ${UPSTREAM_TAG}"
               echo ""
-              echo "Upstream \`Wei-Shaw/sub2api@${UPSTREAM_TAG}\` modified the patched GPT-6.2 instructions area."
-              echo "Please check whether **#8930 / #8985 / #9014** has been merged upstream — if so, switch back to \`weishaw/sub2api:latest\`!"
+              echo "Review the failed paths in the patch step and reconcile the fork's backend and frontend changes with \`Wei-Shaw/sub2api@${UPSTREAM_TAG}\`."
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi

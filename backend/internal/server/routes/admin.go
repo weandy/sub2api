@@ -2,6 +2,8 @@
 package routes
 
 import (
+	"strings"
+
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -122,7 +124,7 @@ func RegisterAdminRoutes(
 		registerChannelMonitorV2Routes(admin, h, settingService)
 
 		// 风控中心
-		registerContentModerationRoutes(admin, h)
+		registerContentModerationRoutes(admin, h, stepUpAuth)
 
 		// 独立提示词输入审计
 		registerPromptAuditRoutes(admin, h)
@@ -169,15 +171,38 @@ func registerAdminComplianceRoutes(admin *gin.RouterGroup, h *handler.Handlers) 
 	}
 }
 
-func registerContentModerationRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+func notificationAdminSession(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	role, ok := middleware.GetUserRoleFromContext(c)
+	if !ok || role != service.RoleAdmin || c.GetString("auth_method") != service.AuditAuthMethodJWT {
+		response.Forbidden(c, "Admin session required")
+		c.Abort()
+	}
+}
+
+func notificationTemplateWrite(stepUp middleware.StepUpAuthMiddleware) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if strings.EqualFold(strings.TrimSpace(c.Param("event")), service.NotificationEmailEventContentModerationAdminAlert) {
+			notificationAdminSession(c)
+			if !c.IsAborted() {
+				stepUp(c)
+			}
+		}
+	}
+}
+
+func registerContentModerationRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUp middleware.StepUpAuthMiddleware) {
 	risk := admin.Group("/risk-control")
 	{
+		risk.GET("/admin-notifications", notificationAdminSession, h.Admin.Notifications.Subscription)
+		risk.PUT("/admin-notifications", notificationAdminSession, gin.HandlerFunc(stepUp), h.Admin.Notifications.SaveSubscription)
 		risk.GET("/config", h.Admin.ContentModeration.GetConfig)
 		risk.PUT("/config", h.Admin.ContentModeration.UpdateConfig)
 		risk.GET("/accounts/search", h.Admin.ContentModeration.SearchAccounts)
 		risk.POST("/api-keys/test", h.Admin.ContentModeration.TestAPIKeys)
 		risk.GET("/status", h.Admin.ContentModeration.GetStatus)
 		risk.GET("/logs", h.Admin.ContentModeration.ListLogs)
+		risk.GET("/logs/:id/input", h.Admin.ContentModeration.GetLogInput)
 		risk.POST("/users/:user_id/unban", h.Admin.ContentModeration.UnbanUser)
 		risk.DELETE("/hashes", h.Admin.ContentModeration.DeleteFlaggedHash)
 		risk.DELETE("/hashes/all", h.Admin.ContentModeration.ClearFlaggedHashes)
@@ -582,8 +607,13 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		adminSettings.GET("/email-templates", h.Admin.Setting.ListEmailTemplates)
 		adminSettings.POST("/email-template-preview", h.Admin.Setting.PreviewEmailTemplate)
 		adminSettings.GET("/email-templates/:event/:locale", h.Admin.Setting.GetEmailTemplate)
-		adminSettings.PUT("/email-templates/:event/:locale", h.Admin.Setting.UpdateEmailTemplate)
-		adminSettings.POST("/email-templates/:event/:locale/restore-official", h.Admin.Setting.RestoreOfficialEmailTemplate)
+		adminSettings.PUT("/email-templates/:event/:locale", notificationTemplateWrite(stepUpAuth), h.Admin.Setting.UpdateEmailTemplate)
+		adminSettings.POST("/email-templates/:event/:locale/restore-official", notificationTemplateWrite(stepUpAuth), h.Admin.Setting.RestoreOfficialEmailTemplate)
+		channels := adminSettings.Group("/notification-channels", notificationAdminSession)
+		channels.GET("", h.Admin.Notifications.Channels)
+		channels.GET("/options", h.Admin.Notifications.Options)
+		channels.PUT("", gin.HandlerFunc(stepUpAuth), h.Admin.Notifications.SaveChannels)
+		channels.POST("/:id/test", gin.HandlerFunc(stepUpAuth), h.Admin.Notifications.Test)
 		// Admin API Key 管理
 		adminSettings.GET("/admin-api-key", h.Admin.Setting.GetAdminAPIKey)
 		adminSettings.POST("/admin-api-key/regenerate", gin.HandlerFunc(stepUpAuth), h.Admin.Setting.RegenerateAdminAPIKey)

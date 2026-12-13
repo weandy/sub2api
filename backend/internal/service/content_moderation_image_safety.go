@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"time"
 )
 
 // ContentModerationActionImageSafety 是上游图像安全系统拒绝生图时写入风控中心的 action。
@@ -104,7 +103,7 @@ type ImageSafetyRecordInput struct {
 //
 // 拒绝已由网关原样返回给用户；本方法是事后记录，不改变响应。上游安全系统对
 // 图像存在误判，因此记录固定为 risk_control_log_only：不写哈希黑名单、不计入
-// 自动封号次数、不发邮件。受 risk_control_enabled 总开关与内容审核
+// 自动封号次数、不发用户邮件。受 risk_control_enabled 总开关与内容审核
 // group/model scope 约束，不受内容审核 Enabled/Mode/sample 约束（与
 // cyber_policy 记录一致）。
 func (s *ContentModerationService) RecordImageSafetyEvent(ctx context.Context, in ImageSafetyRecordInput) {
@@ -134,6 +133,7 @@ func (s *ContentModerationService) RecordImageSafetyEvent(ctx context.Context, i
 	if provider == "" {
 		provider = PlatformOpenAI
 	}
+	prompt := redactModerationCredentials(in.Prompt)
 	log := &ContentModerationLog{
 		RequestID:       in.RequestID,
 		UserID:          userID,
@@ -150,13 +150,16 @@ func (s *ContentModerationService) RecordImageSafetyEvent(ctx context.Context, i
 		Flagged:         true,
 		HighestCategory: ContentModerationActionImageSafety,
 		HighestScore:    1.0,
-		InputExcerpt:    trimRunes(redactContentModerationSecrets(strings.TrimSpace(in.Prompt)), maxModerationExcerptRunes),
-		Error:           trimRunes(redactContentModerationSecrets(formatImageSafetyUpstreamDetail(in)), maxModerationExcerptRunes*4),
-		CreatedAt:       time.Now(),
+		InputExcerpt:    trimRunes(redactContentModerationSecrets(prompt), maxModerationExcerptRunes),
+		EncryptedInput:  s.encryptLogInput("image_prompt", prompt),
+		Error:           trimRunes(redactContentModerationSecrets(redactModerationCredentials(formatImageSafetyUpstreamDetail(in))), maxModerationExcerptRunes*4),
 	}
 	if err := s.repo.CreateLog(ctx, log); err != nil {
-		slog.Warn("content_moderation.image_safety_create_log_failed", "user_id", in.UserID, "endpoint", in.Endpoint, "error", err)
+		slog.Warn("content_moderation.image_safety_create_log_failed", "user_id", in.UserID)
+		return
 	}
+	_, trusted := runtimeSnapshot.allowlistedUsers[in.UserID]
+	s.notifyRiskAdmin(log, runtimeSnapshot.config, false, trusted)
 }
 
 func formatImageSafetyUpstreamDetail(in ImageSafetyRecordInput) string {

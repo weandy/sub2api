@@ -33,8 +33,15 @@ func (r *contentModerationRepository) CreateLog(ctx context.Context, log *servic
 		return fmt.Errorf("marshal moderation thresholds: %w", err)
 	}
 	var engineMeta any
-	if log.EngineMeta != nil {
-		raw, err := json.Marshal(log.EngineMeta)
+	if log.EngineMeta != nil || (log.Flagged && log.EncryptedInput != "") {
+		meta := struct {
+			*service.ContentModerationEngineMeta
+			EncryptedInput string `json:"audit_input_v1,omitempty"`
+		}{ContentModerationEngineMeta: log.EngineMeta}
+		if log.Flagged {
+			meta.EncryptedInput = log.EncryptedInput
+		}
+		raw, err := json.Marshal(meta)
 		if err != nil {
 			return fmt.Errorf("marshal moderation engine metadata: %w", err)
 		}
@@ -79,6 +86,21 @@ INSERT INTO content_moderation_logs (
 	return nil
 }
 
+func (r *contentModerationRepository) GetLogInputCiphertext(ctx context.Context, id int64) (string, error) {
+	var ciphertext string
+	err := r.db.QueryRowContext(ctx, `
+SELECT engine_meta ->> 'audit_input_v1'
+FROM content_moderation_logs
+WHERE id = $1 AND flagged = TRUE AND engine_meta ? 'audit_input_v1'`, id).Scan(&ciphertext)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read moderation input: %w", err)
+	}
+	return ciphertext, nil
+}
+
 func (r *contentModerationRepository) ListLogs(ctx context.Context, filter service.ContentModerationLogFilter) ([]service.ContentModerationLog, *pagination.PaginationResult, error) {
 	where, args := buildContentModerationLogWhere(filter)
 	whereSQL := "WHERE " + strings.Join(where, " AND ")
@@ -105,7 +127,8 @@ SELECT
     l.id, l.request_id, l.user_id, l.user_email, l.api_key_id, l.api_key_name, l.group_id, l.group_name,
     l.endpoint, l.provider, l.model, l.mode, l.action, l.flagged, l.highest_category, l.highest_score,
     l.category_scores, l.threshold_snapshot, l.input_excerpt, l.upstream_latency_ms, l.error,
-    l.violation_count, l.auto_banned, l.email_sent, COALESCE(u.status, ''), l.queue_delay_ms, l.matched_keyword, l.created_at, l.engine_meta
+    l.violation_count, l.auto_banned, l.email_sent, COALESCE(u.status, ''), l.queue_delay_ms, l.matched_keyword, l.created_at,
+    NULLIF(l.engine_meta - 'audit_input_v1', '{}'::jsonb), COALESCE(l.flagged AND l.engine_meta ? 'audit_input_v1', FALSE)
 FROM content_moderation_logs l
 LEFT JOIN users u ON u.id = l.user_id `+whereSQL+`
 ORDER BY l.created_at DESC, l.id DESC
@@ -152,6 +175,7 @@ LIMIT $`+fmt.Sprint(len(queryArgs)-1)+` OFFSET $`+fmt.Sprint(len(queryArgs)),
 			&item.MatchedKeyword,
 			&item.CreatedAt,
 			&engineRaw,
+			&item.HasFullText,
 		); err != nil {
 			return nil, nil, fmt.Errorf("scan content moderation log: %w", err)
 		}
@@ -271,6 +295,9 @@ func buildContentModerationLogWhere(filter service.ContentModerationLogFilter) (
 	add := func(expr string, value any) {
 		args = append(args, value)
 		where = append(where, fmt.Sprintf(expr, len(args)))
+	}
+	if filter.LogID > 0 {
+		add("l.id = $%d", filter.LogID)
 	}
 	switch strings.ToLower(strings.TrimSpace(filter.Result)) {
 	case "hit", "flagged":

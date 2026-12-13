@@ -51,7 +51,7 @@ func TestAdminFullAccessRegisteredRoutesPreserveFullHandlers(t *testing.T) {
 		require.Contains(t, w.Body.String(), tc.contains)
 	}
 	// 密钥全权模式仍不跨越真人会话边界。
-	for _, path := range []string{"/api/v1/admin/settings/admin-api-keys", "/api/v1/admin/accounts/data"} {
+	for _, path := range []string{"/api/v1/admin/settings/admin-api-keys", "/api/v1/admin/accounts/data", "/api/v1/admin/risk-control/logs/42/input"} {
 		req := httptest.NewRequest("GET", path, nil)
 		req.Header.Set("x-api-key", key)
 		w := httptest.NewRecorder()

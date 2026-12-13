@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"html"
 	"log/slog"
+	"net"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -31,6 +32,7 @@ const (
 	NotificationEmailEventContentModerationViolation  = "content_moderation.violation_notice"
 	NotificationEmailEventContentModerationDisabled   = "content_moderation.account_disabled"
 	NotificationEmailEventCyberPolicyNotice           = "content_moderation.cyber_policy_notice"
+	NotificationEmailEventContentModerationAdminAlert = "content_moderation.admin_alert"
 	NotificationEmailEventOpsAlert                    = "ops.alert"
 	NotificationEmailEventOpsScheduledReport          = "ops.scheduled_report"
 
@@ -126,6 +128,7 @@ type NotificationEmailSendInput struct {
 	ReminderKey      string
 	Variables        map[string]string
 	RawHTMLVariables map[string]string
+	riskAdmin        *riskAdminMessage
 }
 
 type NotificationEmailUnsubscribeResult struct {
@@ -366,8 +369,10 @@ func (s *NotificationEmailService) PreviewTemplate(ctx context.Context, input No
 		return NotificationEmailPreview{}, err
 	}
 	variables := s.sampleVariables(ctx, normalizedEvent, normalizedLocale)
-	for key, value := range input.Variables {
-		variables[key] = value
+	if normalizedEvent != NotificationEmailEventContentModerationAdminAlert {
+		for key, value := range input.Variables {
+			variables[key] = value
+		}
 	}
 	return renderNotificationEmail(normalizedEvent, subject, htmlBody, variables, nil)
 }
@@ -377,6 +382,24 @@ func (s *NotificationEmailService) Send(ctx context.Context, input NotificationE
 	if err != nil {
 		return notificationEmailTemplateErr(err)
 	}
+	if normalizedEvent == NotificationEmailEventContentModerationAdminAlert {
+		if s == nil || s.settingRepo == nil || s.emailService == nil || s.emailService.settingRepo == nil {
+			return ErrEmailNotConfigured
+		}
+		if input.riskAdmin == nil || input.riskAdmin.logID == "" || strings.TrimSpace(input.RecipientEmail) == "" || strings.ContainsAny(input.RecipientEmail, "\r\n") {
+			return errors.New("invalid risk admin email input")
+		}
+		if input.Locale != notificationEmailDefaultLocale && input.Locale != notificationEmailLocaleChinese {
+			return errors.New("invalid risk admin email input")
+		}
+		input.SourceType, input.SourceID, input.RawHTMLVariables = "", "", nil
+		return riskAdminEmailResult(s.send(ctx, info, input))
+	}
+	return s.send(ctx, info, input)
+}
+
+func (s *NotificationEmailService) send(ctx context.Context, info NotificationEmailEventInfo, input NotificationEmailSendInput) error {
+	normalizedEvent := info.Event
 	recipient := strings.TrimSpace(input.RecipientEmail)
 	if recipient == "" {
 		return nil
@@ -429,6 +452,26 @@ func (s *NotificationEmailService) Send(ctx context.Context, input NotificationE
 		}
 	}
 	return nil
+}
+
+func riskAdminEmailResult(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrEmailNotConfigured) {
+		return ErrEmailNotConfigured
+	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	var networkErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &networkErr) && networkErr.Timeout()) {
+		return context.DeadlineExceeded
+	}
+	if isNotificationEmailDeliveryError(err) {
+		return notificationEmailDeliveryErr(errors.New("risk admin email delivery failed"))
+	}
+	return errors.New("risk admin email unavailable")
 }
 
 func (s *NotificationEmailService) RememberRecipientLocale(ctx context.Context, userID int64, email, acceptLanguage string) {
@@ -512,6 +555,9 @@ func (s *NotificationEmailService) eventInfo(event string) (NotificationEmailEve
 }
 
 func (s *NotificationEmailService) sampleVariables(ctx context.Context, event, locale string) map[string]string {
+	if event == NotificationEmailEventContentModerationAdminAlert {
+		return riskAdminEmailSampleVariables(locale)
+	}
 	info := notificationEmailEventDefinitions[event]
 	variables := make(map[string]string, len(info.Placeholders))
 	for key, value := range notificationEmailSampleVariables(locale) {
@@ -525,6 +571,9 @@ func (s *NotificationEmailService) sampleVariables(ctx context.Context, event, l
 }
 
 func (s *NotificationEmailService) runtimeVariables(ctx context.Context, event, locale string, input NotificationEmailSendInput) map[string]string {
+	if event == NotificationEmailEventContentModerationAdminAlert {
+		return input.riskAdmin.emailVariables(s.siteName(ctx))
+	}
 	variables := s.sampleVariables(ctx, event, locale)
 	for key, value := range input.Variables {
 		variables[key] = value
@@ -566,6 +615,49 @@ func (s *NotificationEmailService) runtimeVariables(ctx context.Context, event, 
 		if unsubscribeURL, err := s.buildUnsubscribeURL(ctx, input.RecipientEmail, event); err == nil {
 			variables["unsubscribe_url"] = unsubscribeURL
 		}
+	}
+	return variables
+}
+
+func riskAdminEmailSampleVariables(locale string) map[string]string {
+	event := RiskAdminEvent{
+		LogID: 20731, UserID: 10248, Kind: "engine", CreatedAt: time.Date(2026, 5, 20, 12, 0, 0, 0, time.UTC),
+		Category: "violence", Score: 0.9856, HasScore: true, ViolationCount: 3, BanThreshold: 5,
+	}
+	message := event.message(locale, false)
+	message.reviewURL = "https://example.com/admin/risk-control?log_id=20731"
+	return message.emailVariables(defaultSiteName)
+}
+
+func (message *riskAdminMessage) emailVariables(siteName string) map[string]string {
+	if message == nil {
+		message = &riskAdminMessage{}
+	}
+	variables := map[string]string{
+		"site_name":           siteName,
+		"alert_title":         message.title,
+		"log_id":              message.logID,
+		"triggered_at":        message.triggeredAt,
+		"user_id":             message.userID,
+		"moderation_source":   message.source,
+		"moderation_action":   message.action,
+		"moderation_category": message.category,
+		"moderation_score":    message.score,
+		"violation_count":     message.count,
+		"ban_threshold":       message.threshold,
+		"review_url":          "",
+		"review_display":      "none",
+	}
+	for _, key := range []string{"user_id", "moderation_category", "moderation_score", "violation_count", "ban_threshold"} {
+		display := "none"
+		if variables[key] != "" {
+			display = "table-row"
+		}
+		variables[key+"_display"] = display
+	}
+	if strings.HasPrefix(message.reviewURL, "https://") && isSafeNotificationEmailURL(message.reviewURL) {
+		variables["review_url"] = message.reviewURL
+		variables["review_display"] = "inline-block"
 	}
 	return variables
 }
@@ -1032,6 +1124,7 @@ var notificationEmailEventOrder = []string{
 	NotificationEmailEventContentModerationViolation,
 	NotificationEmailEventContentModerationDisabled,
 	NotificationEmailEventCyberPolicyNotice,
+	NotificationEmailEventContentModerationAdminAlert,
 	NotificationEmailEventOpsAlert,
 	NotificationEmailEventOpsScheduledReport,
 }
@@ -1128,6 +1221,18 @@ var notificationEmailEventDefinitions = map[string]NotificationEmailEventInfo{
 		Optional:    false,
 		Placeholders: append(append([]string{}, notificationEmailCommonPlaceholders...),
 			"triggered_at", "model", "group_name", "upstream_message"),
+	},
+	NotificationEmailEventContentModerationAdminAlert: {
+		Event:       NotificationEmailEventContentModerationAdminAlert,
+		Label:       "Risk control admin alert",
+		Description: "Sent to subscribed administrator channels after a moderation hit or an automatic account ban is recorded.",
+		Category:    "risk_control",
+		Optional:    false,
+		Placeholders: []string{
+			"site_name", "alert_title", "log_id", "triggered_at", "user_id", "moderation_source", "moderation_action",
+			"moderation_category", "moderation_score", "violation_count", "ban_threshold", "review_url",
+			"user_id_display", "moderation_category_display", "moderation_score_display", "violation_count_display", "ban_threshold_display", "review_display",
+		},
 	},
 	NotificationEmailEventOpsAlert: {
 		Event:       NotificationEmailEventOpsAlert,
@@ -1402,6 +1507,38 @@ var notificationEmailOfficialTemplates = map[string]map[string]notificationEmail
   <tr><td style="width:128px;vertical-align:top;">上游说明</td><td style="overflow-wrap:anywhere;word-break:break-all;white-space:pre-wrap;">{{upstream_message}}</td></tr>
 </table>
 <p>如认为系误判，可调整请求措辞后重试，或申请获得授权的安全访问权限。</p>`),
+		},
+	},
+	NotificationEmailEventContentModerationAdminAlert: {
+		notificationEmailDefaultLocale: {
+			Subject: "[{{site_name}}] {{alert_title}} #{{log_id}}",
+			HTML: notificationEmailCard("#b91c1c", "{{alert_title}} #{{log_id}}", `
+<table style="width:100%;border-collapse:collapse;">
+  <tr><td>Recorded at</td><td>{{triggered_at}}</td></tr>
+  <tr style="display: {{user_id_display}};"><td>User ID</td><td>{{user_id}}</td></tr>
+  <tr><td>Source</td><td>{{moderation_source}}</td></tr>
+  <tr><td>Action</td><td>{{moderation_action}}</td></tr>
+  <tr style="display: {{moderation_category_display}};"><td>Category</td><td>{{moderation_category}}</td></tr>
+  <tr style="display: {{moderation_score_display}};"><td>Score</td><td>{{moderation_score}}</td></tr>
+  <tr style="display: {{violation_count_display}};"><td>Violations in window</td><td>{{violation_count}}</td></tr>
+  <tr style="display: {{ban_threshold_display}};"><td>Ban threshold</td><td>{{ban_threshold}}</td></tr>
+</table>
+<a class="button" style="display: {{review_display}};" href="{{review_url}}">Review audit record</a>`),
+		},
+		notificationEmailLocaleChinese: {
+			Subject: "[{{site_name}}] {{alert_title}} #{{log_id}}",
+			HTML: notificationEmailCard("#b91c1c", "{{alert_title}} #{{log_id}}", `
+<table style="width:100%;border-collapse:collapse;">
+  <tr><td>记录时间</td><td>{{triggered_at}}</td></tr>
+  <tr style="display: {{user_id_display}};"><td>用户 ID</td><td>{{user_id}}</td></tr>
+  <tr><td>来源</td><td>{{moderation_source}}</td></tr>
+  <tr><td>处置</td><td>{{moderation_action}}</td></tr>
+  <tr style="display: {{moderation_category_display}};"><td>类别</td><td>{{moderation_category}}</td></tr>
+  <tr style="display: {{moderation_score_display}};"><td>评分</td><td>{{moderation_score}}</td></tr>
+  <tr style="display: {{violation_count_display}};"><td>窗口内违规次数</td><td>{{violation_count}}</td></tr>
+  <tr style="display: {{ban_threshold_display}};"><td>封禁阈值</td><td>{{ban_threshold}}</td></tr>
+</table>
+<a class="button" style="display: {{review_display}};" href="{{review_url}}">查看审核记录</a>`),
 		},
 	},
 	NotificationEmailEventOpsAlert: {

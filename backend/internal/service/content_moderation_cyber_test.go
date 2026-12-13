@@ -49,6 +49,10 @@ func (r *cyberOrderingTestRepo) ListLogs(ctx context.Context, filter ContentMode
 	return nil, nil, nil
 }
 
+func (r *cyberOrderingTestRepo) GetLogInputCiphertext(context.Context, int64) (string, error) {
+	return "", nil
+}
+
 func (r *cyberOrderingTestRepo) CountFlaggedByUserSince(ctx context.Context, userID int64, since time.Time, excludeCyberPolicy bool) (int, error) {
 	return 0, nil
 }
@@ -124,7 +128,7 @@ func TestRecordCyberPolicyEvent_WritesLogWhenEnabled(t *testing.T) {
 		Model:           "gpt-5",
 		Endpoint:        "/v1/responses",
 		UpstreamMessage: "flagged",
-		UpstreamBody:    `{"error":{"code":"cyber_policy"}}`,
+		UpstreamBody:    `{"error":{"code":"cyber_policy","password":"private-canary"}}`,
 		UpstreamStatus:  400,
 	})
 
@@ -136,6 +140,8 @@ func TestRecordCyberPolicyEvent_WritesLogWhenEnabled(t *testing.T) {
 	require.True(t, log.Flagged)
 	require.Equal(t, "cyber_policy", log.HighestCategory)
 	require.Contains(t, log.Error, "flagged")
+	require.NotContains(t, log.Error, "private-canary")
+	require.Empty(t, log.EncryptedInput)
 	require.False(t, log.AutoBanned)
 	// emailService is nil, so EmailSent must be false
 	require.False(t, log.EmailSent)

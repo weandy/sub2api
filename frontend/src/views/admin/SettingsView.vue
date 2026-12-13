@@ -39,6 +39,9 @@
                 <span class="settings-tab-label">{{
                   t(`admin.settings.tabs.${tab.key}`)
                 }}</span>
+                <span v-if="tab.key === 'email' && channelDirty" class="absolute right-1 top-1 h-2 w-2 rounded-full bg-amber-500">
+                  <span class="sr-only">{{ t("admin.settings.notifications.unsaved") }}</span>
+                </span>
               </button>
             </div>
           </nav>
@@ -8461,10 +8464,9 @@
             </div>
           </div>
 
-          <!-- SMTP Settings - Only show when email verification is enabled -->
-          <div v-if="form.email_verify_enabled" class="card">
+          <div class="card">
             <div
-              class="flex items-center justify-between border-b border-gray-100 px-6 py-4 dark:border-dark-700"
+              class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-6 py-4 dark:border-dark-700"
             >
               <div>
                 <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
@@ -8624,8 +8626,7 @@
             </div>
           </div>
 
-          <!-- Send Test Email - Only show when email verification is enabled -->
-          <div v-if="form.email_verify_enabled" class="card">
+          <div class="card">
             <div
               class="border-b border-gray-100 px-6 py-4 dark:border-dark-700"
             >
@@ -8637,8 +8638,8 @@
               </p>
             </div>
             <div class="p-6">
-              <div class="flex items-end gap-4">
-                <div class="flex-1">
+              <div class="flex flex-col gap-4 sm:flex-row sm:items-end">
+                <div class="min-w-0 flex-1">
                   <label
                     class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
                   >
@@ -8691,6 +8692,13 @@
             </div>
           </div>
 
+          <NotificationChannelsEditor
+            v-if="emailVisited"
+            ref="channelEditor"
+            :step-up="settingsStepUp"
+            :smtp-dirty="smtpDirty"
+          />
+
           <!-- 订阅到期提醒 -->
           <div class="card">
             <div
@@ -8720,7 +8728,7 @@
             </div>
           </div>
 
-          <EmailTemplateEditor />
+          <EmailTemplateEditor :step-up="settingsStepUp" />
 
           <!-- Balance Low Notification -->
           <div class="card">
@@ -8900,6 +8908,17 @@
           </button>
         </div>
       </form>
+      <form id="notification-channels-form" autocomplete="off" @submit.prevent />
+      <ConfirmDialog
+        :show="confirming"
+        :title="t('admin.settings.notifications.leaveTitle')"
+        :message="t('admin.settings.notifications.leaveMessage')"
+        :confirm-text="t('admin.settings.notifications.leave')"
+        :cancel-text="t('admin.settings.notifications.keep')"
+        danger
+        @confirm="decide(true)"
+        @cancel="decide(false)"
+      />
 
       <!-- Provider dialogs placed outside the settings form to prevent form submission bubbling -->
       <PaymentProviderDialog
@@ -8939,7 +8958,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, watch } from "vue";
+import { ref, reactive, computed, nextTick, onMounted, watch } from "vue";
+import { useRoute } from "vue-router";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import { useI18n } from "vue-i18n";
 import { adminAPI } from "@/api";
@@ -8996,6 +9016,9 @@ import ProxySelector from "@/components/common/ProxySelector.vue";
 import ImageUpload from "@/components/common/ImageUpload.vue";
 import BackupSettings from "@/views/admin/BackupView.vue";
 import EmailTemplateEditor from "@/views/admin/settings/EmailTemplateEditor.vue";
+import NotificationChannelsEditor from "@/views/admin/settings/NotificationChannelsEditor.vue";
+import { useDraftGuard } from "@/composables/useDraftGuard";
+import { notificationError } from "./notificationFeedback";
 import RechargeBonusTierEditor from "@/components/admin/settings/RechargeBonusTierEditor.vue";
 import {
   normalizeRechargeBonusMode,
@@ -9068,6 +9091,14 @@ type SettingsTab =
   | "email"
   | "backup";
 const activeTab = ref<SettingsTab>("general");
+const route = useRoute();
+const emailVisited = ref(false);
+const channelEditor = ref<InstanceType<typeof NotificationChannelsEditor>>();
+const channelDirty = computed(() => !!channelEditor.value?.dirty);
+const { confirming, decide } = useDraftGuard(
+  channelDirty,
+  computed(() => !!channelEditor.value?.saving),
+);
 const settingsTabs = [
   { key: "general" as SettingsTab, icon: "home" as const },
   { key: "agreement" as SettingsTab, icon: "document" as const },
@@ -9091,6 +9122,7 @@ const settingsTabKeyboardActions = {
 
 function selectSettingsTab(tab: SettingsTab): void {
   activeTab.value = tab;
+  if (tab === "email") emailVisited.value = true;
 }
 
 function focusSettingsTab(tab: SettingsTab): void {
@@ -9133,6 +9165,24 @@ function handleSettingsTabKeydown(event: KeyboardEvent, tab: SettingsTab): void 
 const { copyToClipboard } = useClipboard();
 
 const loading = ref(true);
+watch(
+  [() => route?.query.tab, () => route?.hash, loading],
+  async ([tab, hash, pending]) => {
+    if (pending || tab !== "email") return;
+    selectSettingsTab("email");
+    if (hash !== "#notification-channels") return;
+    await nextTick();
+    const section = document.getElementById("notification-channels");
+    section?.focus({ preventScroll: true });
+    section?.scrollIntoView?.({ block: "start" });
+  },
+);
+const savedSmtp = ref("");
+const smtpFields = computed(() => JSON.stringify([
+  form.smtp_host, form.smtp_port, form.smtp_username, form.smtp_from_email,
+  form.smtp_from_name, form.smtp_use_tls,
+]));
+const smtpDirty = computed(() => !!form.smtp_password || smtpFields.value !== savedSmtp.value);
 const loadFailed = ref(false);
 const saving = ref(false);
 const testingSmtp = ref(false);
@@ -11100,6 +11150,7 @@ async function loadSettings() {
     );
     registrationEmailSuffixWhitelistDraft.value = "";
     form.smtp_password = "";
+    savedSmtp.value = smtpFields.value;
     smtpPasswordManuallyEdited.value = false;
     form.turnstile_secret_key = "";
     form.tencent_captcha_app_secret_key = "";
@@ -11809,6 +11860,7 @@ async function saveSettings() {
     );
     appendAuthSourceDefaultsToUpdateRequest(payload, authSourceDefaults);
 
+    const smtpChanged = smtpDirty.value;
     const updated = await settingsStepUp.run(() =>
       adminAPI.settings.updateSettings(payload),
     );
@@ -11841,6 +11893,8 @@ async function saveSettings() {
     );
     registrationEmailSuffixWhitelistDraft.value = "";
     form.smtp_password = "";
+    savedSmtp.value = smtpFields.value;
+    if (smtpChanged) void channelEditor.value?.refresh();
     smtpPasswordManuallyEdited.value = false;
     form.turnstile_secret_key = "";
     form.aliyun_captcha_access_key_secret = "";
@@ -11929,21 +11983,18 @@ async function testSmtpConnection() {
     const smtpPasswordForTest = smtpPasswordManuallyEdited.value
       ? form.smtp_password
       : "";
-    const result = await adminAPI.settings.testSmtpConnection({
+    const request = {
       smtp_host: form.smtp_host,
       smtp_port: form.smtp_port,
       smtp_username: form.smtp_username,
       smtp_password: smtpPasswordForTest,
       smtp_use_tls: form.smtp_use_tls,
-    });
-    // API returns { message: "..." } on success, errors are thrown as exceptions
-    appStore.showSuccess(
-      result.message || t("admin.settings.smtpConnectionSuccess"),
-    );
+    };
+    await settingsStepUp.run(() => adminAPI.settings.testSmtpConnection(request));
+    appStore.showSuccess(t("admin.settings.smtpConnectionSuccess"));
   } catch (error: unknown) {
-    appStore.showError(
-      extractApiErrorMessage(error, t("admin.settings.failedToTestSmtp")),
-    );
+    const message = notificationError(error, "admin.settings.failedToTestSmtp");
+    if (message) appStore.showError(t(message));
   } finally {
     testingSmtp.value = false;
   }
@@ -11960,7 +12011,7 @@ async function sendTestEmail() {
     const smtpPasswordForSend = smtpPasswordManuallyEdited.value
       ? form.smtp_password
       : "";
-    const result = await adminAPI.settings.sendTestEmail({
+    const request = {
       email: testEmailAddress.value,
       smtp_host: form.smtp_host,
       smtp_port: form.smtp_port,
@@ -11969,13 +12020,12 @@ async function sendTestEmail() {
       smtp_from_email: form.smtp_from_email,
       smtp_from_name: form.smtp_from_name,
       smtp_use_tls: form.smtp_use_tls,
-    });
-    // API returns { message: "..." } on success, errors are thrown as exceptions
-    appStore.showSuccess(result.message || t("admin.settings.testEmailSent"));
+    };
+    await settingsStepUp.run(() => adminAPI.settings.sendTestEmail(request));
+    appStore.showSuccess(t("admin.settings.testEmailSent"));
   } catch (error: unknown) {
-    appStore.showError(
-      extractApiErrorMessage(error, t("admin.settings.failedToSendTestEmail")),
-    );
+    const message = notificationError(error, "admin.settings.failedToSendTestEmail");
+    if (message) appStore.showError(t(message));
   } finally {
     sendingTestEmail.value = false;
   }
@@ -13314,6 +13364,10 @@ watch(
 
   .settings-tab {
     @apply min-w-0 flex-1 basis-0 overflow-hidden px-2 text-[13px];
+  }
+
+  #settings-tab-email {
+    @apply min-w-max flex-none;
   }
 
   .settings-tab-icon {

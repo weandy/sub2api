@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql/driver"
+	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
@@ -12,6 +13,12 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
+
+func TestContentModerationLogExactID(t *testing.T) {
+	where, args := buildContentModerationLogWhere(service.ContentModerationLogFilter{LogID: 20731})
+	require.Contains(t, where, "l.id = $1")
+	require.Equal(t, []any{int64(20731)}, args)
+}
 
 func TestContentModerationRepositoryEngineMetaInsert(t *testing.T) {
 	for _, meta := range []*service.ContentModerationEngineMeta{nil, {Engine: "typesafe", Model: "jev-fixed", RulesVersion: "rules-v1", SkippedImages: 1}} {
@@ -41,10 +48,18 @@ func TestContentModerationRepositoryEngineMetaRead(t *testing.T) {
 		require.NoError(t, err)
 		mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 		columns := []string{"id", "request_id", "user_id", "user_email", "api_key_id", "api_key_name", "group_id", "group_name", "endpoint", "provider", "model", "mode", "action", "flagged", "highest_category", "highest_score", "category_scores", "threshold_snapshot", "input_excerpt", "upstream_latency_ms", "error", "violation_count", "auto_banned", "email_sent", "status", "queue_delay_ms", "matched_keyword", "created_at", "engine_meta"}
-		mock.ExpectQuery("SELECT[\\s\\S]*l.engine_meta").WillReturnRows(sqlmock.NewRows(columns).AddRow(1, "req", nil, "", nil, "", nil, "", "/v1/responses", "business", "gpt-model", "observe", "allow", false, "sexual", 0.1, `{"sexual":0.1}`, `{"sexual":0.8}`, "sample", 10, "", 0, false, false, "active", nil, "", time.Now(), meta))
+		columns = append(columns, "has_full_text")
+		mock.ExpectQuery(regexp.QuoteMeta("NULLIF(l.engine_meta - 'audit_input_v1', '{}'::jsonb), COALESCE(l.flagged AND l.engine_meta ? 'audit_input_v1', FALSE)")).
+			WillReturnRows(sqlmock.NewRows(columns).
+				AddRow(1, "req", nil, "", nil, "", nil, "", "/v1/responses", "business", "gpt-model", "observe", "allow", false, "sexual", 0.1, `{"sexual":0.1}`, `{"sexual":0.8}`, "sample", 10, "", 0, false, false, "active", nil, "", time.Now(), meta, false).
+				AddRow(2, "req", nil, "", nil, "", nil, "", "/v1/responses", "business", "gpt-model", "pre_block", "keyword_block", true, "keyword", 1, `{}`, `{}`, "sample", nil, "", 1, false, false, "active", nil, "", time.Now(), nil, true))
 		logs, _, err := NewContentModerationRepository(db).ListLogs(context.Background(), service.ContentModerationLogFilter{})
 		require.NoError(t, err)
-		require.Len(t, logs, 1)
+		require.Len(t, logs, 2)
+		require.False(t, logs[0].HasFullText)
+		require.True(t, logs[1].HasFullText)
+		require.Nil(t, logs[1].EngineMeta)
+		require.Empty(t, logs[1].EncryptedInput)
 		require.Equal(t, "gpt-model", logs[0].Model)
 		if meta == nil {
 			require.Nil(t, logs[0].EngineMeta)
@@ -56,6 +71,45 @@ func TestContentModerationRepositoryEngineMetaRead(t *testing.T) {
 		mock.ExpectClose()
 		require.NoError(t, db.Close())
 	}
+}
+
+func TestContentModerationRepositoryInputIsPrivateAndFlaggedOnly(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	repo := NewContentModerationRepository(db)
+	for _, test := range []struct {
+		flagged bool
+		meta    *service.ContentModerationEngineMeta
+		stored  driver.Value
+	}{
+		{true, nil, `{"audit_input_v1":"ciphertext"}`},
+		{true, &service.ContentModerationEngineMeta{Engine: "typesafe"}, `{"engine":"typesafe","model":"","rules_version":"","skipped_images":0,"audit_input_v1":"ciphertext"}`},
+		{false, nil, nil},
+	} {
+		args := make([]driver.Value, 26)
+		for index := range args {
+			args[index] = sqlmock.AnyArg()
+		}
+		args[25] = test.stored
+		mock.ExpectQuery("INSERT INTO content_moderation_logs").WithArgs(args...).WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(7, time.Now()))
+		log := service.ContentModerationLog{Flagged: test.flagged, EngineMeta: test.meta, EncryptedInput: "ciphertext"}
+		require.NoError(t, repo.CreateLog(context.Background(), &log))
+		public, err := json.Marshal(log)
+		require.NoError(t, err)
+		require.NotContains(t, string(public), "ciphertext")
+		require.NotContains(t, string(public), "audit_input_v1")
+	}
+	query := regexp.QuoteMeta("SELECT engine_meta ->> 'audit_input_v1' FROM content_moderation_logs WHERE id = $1 AND flagged = TRUE AND engine_meta ? 'audit_input_v1'")
+	mock.ExpectQuery(query).WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"input"}).AddRow("ciphertext"))
+	value, err := repo.GetLogInputCiphertext(context.Background(), 7)
+	require.NoError(t, err)
+	require.Equal(t, "ciphertext", value)
+	mock.ExpectQuery(query).WithArgs(int64(8)).WillReturnRows(sqlmock.NewRows([]string{"input"}))
+	value, err = repo.GetLogInputCiphertext(context.Background(), 8)
+	require.NoError(t, err)
+	require.Empty(t, value)
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestBuildContentModerationLogWhere_BlockedIncludesAllBlockActions(t *testing.T) {

@@ -4,6 +4,7 @@
  */
 
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { riskReviewPath, riskReviewRedirect } from '@/utils/riskReview'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
@@ -901,7 +902,7 @@ router.beforeEach(async (to, _from, next) => {
     // Not authenticated, redirect to login
     next({
       path: '/login',
-      query: { redirect: to.fullPath } // Save intended destination
+      query: { redirect: to.path === riskReviewPath ? riskReviewRedirect(to.query.log_id) : to.fullPath }
     })
     return
   }

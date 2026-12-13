@@ -244,10 +244,19 @@
                 <h2 class="text-lg font-semibold text-gray-900 dark:text-white">{{ t('admin.riskControl.records') }}</h2>
                 <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t('admin.riskControl.recordsHint') }}</p>
               </div>
-              <button type="button" class="btn btn-secondary inline-flex items-center gap-2" :disabled="logsLoading" @click="loadLogs">
-                <Icon name="refresh" size="sm" :class="logsLoading ? 'animate-spin' : ''" />
-                {{ t('admin.riskControl.refresh') }}
-              </button>
+              <div class="flex flex-wrap items-center gap-2">
+                <form class="flex min-w-0 flex-1 gap-2" @submit.prevent="locateByNumber">
+                  <input v-model.trim="reviewNumber" class="input min-w-0 sm:w-40" inputmode="numeric" maxlength="16"
+                    :placeholder="t('admin.riskControl.recordID')" :aria-label="t('admin.riskControl.recordID')" />
+                  <button type="submit" class="btn btn-secondary whitespace-nowrap" :disabled="locating || !reviewNumber">
+                    {{ t('admin.riskControl.locateRecord') }}
+                  </button>
+                </form>
+                <button type="button" class="btn btn-secondary inline-flex items-center gap-2" :disabled="logsLoading" @click="loadLogs">
+                  <Icon name="refresh" size="sm" :class="logsLoading ? 'animate-spin' : ''" />
+                  {{ t('admin.riskControl.refresh') }}
+                </button>
+              </div>
             </div>
 
             <div class="flex flex-col gap-2 rounded-lg border border-gray-100 bg-gray-50 px-3 py-2 dark:border-dark-700 dark:bg-dark-900/30 sm:flex-row sm:items-center sm:justify-between">
@@ -407,21 +416,35 @@
         </div>
       </template>
 
-      <BaseDialog :show="settingsOpen" :title="t('admin.riskControl.settingsTitle')" width="extra-wide" @close="settingsOpen = false">
+      <BaseDialog :show="settingsOpen" :title="t('admin.riskControl.settingsTitle')" width="extra-wide"
+        :close-on-escape="!subscriptionStepUp.visible.value" @close="closeSettings">
         <div class="space-y-6">
-          <div class="flex gap-2 overflow-x-auto border-b border-gray-100 pb-3 dark:border-dark-700">
+          <div class="flex gap-2 overflow-x-auto border-b border-gray-100 pb-3 dark:border-dark-700"
+            role="tablist" :aria-label="t('admin.riskControl.settingsTitle')" @keydown="navigateTabs">
             <button
               v-for="tab in settingsTabs"
               :key="tab.id"
+              :id="`moderation-tab-${tab.id}`"
               type="button"
-              class="inline-flex whitespace-nowrap rounded-lg px-3 py-2 text-sm font-medium transition-colors"
+              role="tab"
+              :aria-selected="activeSettingsTab === tab.id"
+              aria-controls="moderation-settings-panel"
+              :tabindex="activeSettingsTab === tab.id ? 0 : -1"
+              class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500"
               :class="activeSettingsTab === tab.id ? 'bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300' : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-dark-700 dark:hover:text-white'"
-              @click="activeSettingsTab = tab.id"
+              @click="selectTab(tab.id)"
             >
               {{ tab.label }}
+              <span v-if="tab.id === 'adminNotifications' ? subscription?.dirty : configDirtyTabs.includes(tab.id)"
+                class="h-2 w-2 rounded-full bg-amber-500" data-test="draft-indicator">
+                <span class="sr-only">{{ t('admin.settings.notifications.unsaved') }}</span>
+              </span>
             </button>
           </div>
 
+          <div id="moderation-settings-panel" role="tabpanel" :aria-labelledby="`moderation-tab-${activeSettingsTab}`">
+          <RiskAdminNotifications v-if="subscriptionVisited" v-show="activeSettingsTab === 'adminNotifications'"
+            ref="subscription" :step-up="subscriptionStepUp" />
           <div v-if="activeSettingsTab === 'basic'" class="space-y-5">
             <div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
               <div class="flex items-center justify-between rounded-lg border border-gray-100 p-4 dark:border-dark-700">
@@ -932,7 +955,7 @@
                   <p class="text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.riskControl.emailOnHit') }}</p>
                   <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.riskControl.emailOnHitHint') }}</p>
                 </div>
-                <Toggle v-model="configForm.email_on_hit" />
+                <Toggle v-model="configForm.email_on_hit" :aria-label="t('admin.riskControl.emailOnHit')" />
               </div>
               <div class="flex items-center justify-between rounded-lg border border-gray-100 p-4 dark:border-dark-700">
                 <div>
@@ -1082,7 +1105,7 @@
             </div>
           </div>
 
-          <div v-else class="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <div v-else-if="activeSettingsTab === 'retention'" class="grid grid-cols-1 gap-5 lg:grid-cols-2">
             <div>
               <label class="input-label">{{ t('admin.riskControl.hitRetentionDays') }}</label>
               <input v-model.number="configForm.hit_retention_days" type="number" min="1" max="3650" class="input" />
@@ -1098,11 +1121,29 @@
               </div>
             </div>
           </div>
+          </div>
         </div>
 
         <template #footer>
-          <div class="flex justify-end gap-2">
-            <button type="button" class="btn btn-secondary" @click="settingsOpen = false">{{ t('common.cancel') }}</button>
+          <div v-if="activeSettingsTab === 'adminNotifications'" class="flex w-full flex-wrap items-center justify-between gap-3">
+            <span role="status" class="text-xs text-gray-500 dark:text-gray-400">{{ subscription?.status }}</span>
+            <div class="ml-auto flex flex-wrap gap-2">
+              <button type="button" class="btn btn-secondary" :disabled="!subscription?.canDiscard"
+                data-test="discard-subscription" @click="subscription?.discard()">
+                {{ t(subscription?.conflict ? 'admin.settings.notifications.reload' : 'admin.riskControl.notifications.discard') }}
+              </button>
+              <button type="button" class="btn btn-primary inline-flex items-center gap-2" :disabled="!subscription?.canSave"
+                data-test="save-subscription" @click="subscription?.save()">
+                <Icon :name="subscription?.saving ? 'refresh' : 'check'" size="sm" :class="{ 'animate-spin': subscription?.saving }" />
+                {{ subscription?.saving ? t('common.saving') : t('admin.riskControl.notifications.save') }}
+              </button>
+            </div>
+          </div>
+          <div v-else class="flex flex-wrap justify-end gap-2">
+            <button v-if="configDirtyTabs.length" type="button" class="btn btn-secondary" :disabled="saving" @click="discardConfig">
+              {{ t('admin.riskControl.notifications.discard') }}
+            </button>
+            <button v-else type="button" class="btn btn-secondary" @click="closeSettings">{{ t('common.cancel') }}</button>
             <button type="button" class="btn btn-primary inline-flex items-center gap-2" :disabled="saving" @click="saveConfig">
               <Icon v-if="saving" name="refresh" size="sm" class="animate-spin" />
               <Icon v-else name="check" size="sm" />
@@ -1112,9 +1153,14 @@
         </template>
       </BaseDialog>
 
+      <ConfirmDialog :show="confirming" :title="t('admin.riskControl.notifications.leaveTitle')"
+        :message="t('admin.riskControl.notifications.leaveMessage')" :confirm-text="t('admin.riskControl.notifications.leave')"
+        :cancel-text="t('admin.settings.notifications.keep')" danger @confirm="decide(true)" @cancel="decide(false)" />
+      <TotpStepUpDialog v-if="settingsOpen && subscriptionVisited" :controller="subscriptionStepUp" />
+
       <BaseDialog
         :show="inputDetailRow !== null"
-        :title="t('admin.riskControl.inputDetailTitle')"
+        :title="`${t('admin.riskControl.inputDetailTitle')} #${inputDetailRow?.id ?? ''}`"
         width="wide"
         @close="closeInputDetail"
       >
@@ -1157,7 +1203,9 @@
           <div class="rounded-xl border border-gray-100 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-800">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <p class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.riskControl.inputDetailContent') }}</p>
+                <p class="text-sm font-semibold text-gray-900 dark:text-white">
+                  {{ fullInput ? t(`admin.riskControl.inputSource.${fullInput.source}`) : t('admin.riskControl.inputSummary') }}
+                </p>
                 <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                   {{ inputDetailRow.endpoint || '-' }} · {{ inputDetailRow.provider || '-' }} / {{ inputDetailRow.model || '-' }}
                 </p>
@@ -1166,7 +1214,10 @@
                 {{ inputDetailRow.group_name }}
               </span>
             </div>
-            <pre class="mt-4 max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-gray-950 p-4 text-sm leading-6 text-gray-100 shadow-inner dark:bg-black/50">{{ inputDetailText }}</pre>
+            <p v-if="inputDetailRow.flagged" role="status" class="mt-3 text-xs text-gray-500 dark:text-gray-400">
+              {{ inputDetailHint }}
+            </p>
+            <pre class="mt-4 max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-gray-950 p-4 text-sm leading-6 text-gray-100 shadow-inner dark:bg-black/50">{{ fullInput?.text ?? inputSummaryText(inputDetailRow) }}</pre>
           </div>
         </div>
 
@@ -1181,10 +1232,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, toRaw } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, toRaw, watch } from 'vue'
+import { useRiskReview } from '@/composables/useRiskReview'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
+import RiskAdminNotifications from './RiskAdminNotifications.vue'
+import { useStepUp } from '@/composables/useStepUp'
+import { useDraftGuard } from '@/composables/useDraftGuard'
 import Icon from '@/components/icons/Icon.vue'
 import Select from '@/components/common/Select.vue'
 import Toggle from '@/components/common/Toggle.vue'
@@ -1214,7 +1271,7 @@ import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { formatDateTime as formatDateTimeValue } from '@/utils/format'
 
-type SettingsTab = 'basic' | 'scope' | 'runtime' | 'response' | 'riskThresholds' | 'retention' | 'keywords'
+type SettingsTab = 'basic' | 'scope' | 'runtime' | 'response' | 'adminNotifications' | 'riskThresholds' | 'retention' | 'keywords'
 type WorkerSlotState = 'active' | 'idle' | 'disabled'
 type APIKeysWriteMode = 'append' | 'replace'
 type OverviewIcon = 'shield' | 'key' | 'users' | 'document'
@@ -1274,6 +1331,9 @@ const hashActionLoading = ref(false)
 const unbanningUserID = ref<number | null>(null)
 const settingsOpen = ref(false)
 const activeSettingsTab = ref<SettingsTab>('basic')
+const subscriptionVisited = ref(false)
+const subscription = ref<InstanceType<typeof RiskAdminNotifications>>()
+const subscriptionStepUp = useStepUp()
 const groupSearch = ref('')
 const flaggedHashInput = ref('')
 const groups = ref<AdminGroup[]>([])
@@ -1286,7 +1346,10 @@ const apiKeyRowsExpanded = ref<boolean>(false)
 const moderationTestPrompt = ref('')
 const moderationTestImages = ref<string[]>([])
 const moderationTestResult = ref<ContentModerationTestAuditResult | null>(null)
-const inputDetailRow = ref<ContentModerationLog | null>(null)
+const {
+  inputDetailRow, fullInput, inputLoadFailed, openInputDetail, closeInputDetail,
+  locating, reviewNumber, locateByNumber, compliance
+} = useRiskReview()
 const savedEngine = ref<ModerationEngine>('openai')
 const engineOptions: SelectOption[] = [{ value: 'openai', label: 'OpenAI' }, { value: 'typesafe', label: 'TypeSafe AI' }]
 const engineLabel = (engine: ModerationEngine) => engine === 'typesafe' ? 'TypeSafe AI' : 'OpenAI'
@@ -1401,10 +1464,73 @@ const settingsTabs = computed<Array<{ id: SettingsTab; label: string }>>(() => [
   { id: 'scope', label: t('admin.riskControl.tabs.scope') },
   { id: 'runtime', label: t('admin.riskControl.tabs.runtime') },
   { id: 'response', label: t('admin.riskControl.tabs.response') },
+  { id: 'adminNotifications', label: t('admin.riskControl.tabs.adminNotifications') },
   { id: 'riskThresholds', label: t('admin.riskControl.tabs.riskThresholds') },
   { id: 'keywords', label: t('admin.riskControl.tabs.keywords') },
   { id: 'retention', label: t('admin.riskControl.tabs.retention') },
 ])
+
+function selectTab(id: SettingsTab) {
+  activeSettingsTab.value = id
+  if (id === 'adminNotifications') subscriptionVisited.value = true
+}
+
+function navigateTabs(event: KeyboardEvent) {
+  const tabs = settingsTabs.value
+  const index = tabs.findIndex(tab => tab.id === activeSettingsTab.value)
+  const positions: Record<string, number> = {
+    ArrowLeft: (index + tabs.length - 1) % tabs.length, ArrowRight: (index + 1) % tabs.length,
+    Home: 0, End: tabs.length - 1,
+  }
+  const next = tabs[positions[event.key]]
+  if (!next) return
+  event.preventDefault()
+  selectTab(next.id)
+  nextTick(() => document.getElementById(`moderation-tab-${next.id}`)?.focus())
+}
+
+const savedConfig = shallowRef<ContentModerationConfig>()
+const configSnapshots = computed(() => {
+  const form = configForm
+  const engines = engineOptions.map(({ value }) => {
+    const engine = value as ModerationEngine
+    const active = form.engine === engine
+    const draft = active ? form : engineDrafts.value[engine]
+    if (!draft) return []
+    return [draft.base_url, draft.model, draft.proxy_id, draft.timeout_ms, draft.retry_count,
+      !!draft.api_keys_text, draft.api_keys_mode, draft.clear_api_key,
+      active ? pendingDeleteApiKeyHashes.value : engineDrafts.value[engine]?.pendingDeletes]
+  })
+  return {
+    basic: JSON.stringify([form.enabled, form.mode, form.engine, form.sample_rate, engines]),
+    scope: JSON.stringify([form.all_groups, form.group_ids, form.excluded_accounts.map(item => item.id), form.model_filter_type, form.model_filter_models]),
+    runtime: JSON.stringify([form.worker_count, form.queue_size, form.record_non_hits, form.pre_hash_check_enabled]),
+    response: JSON.stringify([form.block_status, form.block_message, form.email_on_hit, form.auto_ban_enabled,
+      form.cyber_policy_exclude_from_ban_count, form.ban_threshold, form.violation_window_hours]),
+    riskThresholds: JSON.stringify(engineOptions.map(({ value }) =>
+      value === form.engine ? form.thresholds : engineDrafts.value[value as ModerationEngine]?.thresholds)),
+    keywords: JSON.stringify([form.keyword_blocking_mode, form.blocked_keywords_text]),
+    retention: JSON.stringify([form.hit_retention_days, form.non_hit_retention_days]),
+  }
+})
+const savedSnapshots = shallowRef<Record<string, string>>({})
+const configDirtyTabs = computed(() => Object.entries(configSnapshots.value)
+  .filter(([tab, value]) => savedSnapshots.value[tab] !== value).map(([tab]) => tab))
+const { confirming, requestLeave, decide } = useDraftGuard(
+  computed(() => settingsOpen.value && (configDirtyTabs.value.length > 0 || !!subscription.value?.dirty)),
+  computed(() => settingsOpen.value && (saving.value || !!subscription.value?.saving)),
+)
+
+function discardConfig() {
+  if (savedConfig.value) applyConfig(savedConfig.value)
+}
+
+async function closeSettings() {
+  if (!await requestLeave()) return
+  if (configDirtyTabs.value.length) discardConfig()
+  settingsOpen.value = false
+  subscriptionVisited.value = false
+}
 
 const modeOptions = computed<SelectOption[]>(() => [
   { value: 'pre_block', label: t('admin.riskControl.modePreBlock') },
@@ -1716,9 +1842,11 @@ const riskThresholdRows = computed<RiskThresholdRow[]>(() => (
   }))
 ))
 
-const inputDetailText = computed(() => {
-  if (!inputDetailRow.value) return '-'
-  return inputDetailRow.value.input_excerpt || inputDetailRow.value.error || '-'
+const inputDetailHint = computed(() => {
+  if (fullInput.value) return t('admin.riskControl.inputScope')
+  if (inputLoadFailed.value) return t('admin.riskControl.inputLoadFailed')
+  if (inputDetailRow.value?.has_full_text) return t('admin.riskControl.inputLoading')
+  return t('admin.riskControl.inputSummaryOnly')
 })
 
 const queueUsagePercent = computed(() => `${Math.min(100, Math.max(0, status.value?.queue_usage_percent ?? 0)).toFixed(1)}%`)
@@ -1881,6 +2009,8 @@ function applyConfig(config: ContentModerationConfig) {
   const { pendingDeletes, ...fields } = structuredClone(toRaw(engineDrafts.value[configForm.engine]!))
   Object.assign(configForm, fields)
   pendingDeleteApiKeyHashes.value = [...pendingDeletes]
+  savedConfig.value = config
+  savedSnapshots.value = configSnapshots.value
 }
 
 async function loadAll() {
@@ -1986,7 +2116,7 @@ async function saveConfig() {
     payload.engine_configs = Object.fromEntries(Object.entries(engineDrafts.value).map(([engine, draft]) => [engine, engineDraftPayload(draft)]))
     const updated = await adminAPI.riskControl.updateConfig(payload)
     applyConfig(updated)
-    settingsOpen.value = false
+    if (!subscription.value?.dirty && activeSettingsTab.value !== 'adminNotifications') settingsOpen.value = false
     appStore.showSuccess(t('admin.riskControl.saved'))
     await Promise.all([loadStatus(true), loadLogs()])
   } catch (err: unknown) {
@@ -2028,14 +2158,6 @@ function canUnbanRow(row: ContentModerationLog): boolean {
 
 function inputSummaryText(row: ContentModerationLog): string {
   return row.input_excerpt || row.error || '-'
-}
-
-function openInputDetail(row: ContentModerationLog) {
-  inputDetailRow.value = row
-}
-
-function closeInputDetail() {
-  inputDetailRow.value = null
 }
 
 async function unbanUser(row: ContentModerationLog) {
@@ -2088,6 +2210,7 @@ async function clearFlaggedHashes() {
 
 function openSettings() {
   activeSettingsTab.value = 'basic'
+  subscriptionVisited.value = false
   settingsOpen.value = true
 }
 
@@ -2512,10 +2635,14 @@ function formatNumber(value: number): string {
   return new Intl.NumberFormat().format(value)
 }
 
+watch(() => compliance.shouldShow, blocked => {
+  if (!blocked) void loadAll()
+})
+
 onMounted(() => {
-  void loadAll()
+  if (!compliance.shouldShow) void loadAll()
   statusTimer = window.setInterval(() => {
-    void loadStatus(true)
+    if (!compliance.shouldShow) void loadStatus(true)
   }, 15000)
 })
 

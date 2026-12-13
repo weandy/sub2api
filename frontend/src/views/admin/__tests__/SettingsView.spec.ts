@@ -80,12 +80,32 @@ const {
 }));
 
 const localeRef = vi.hoisted(() => ({ value: "zh-CN" }));
+const route = vi.hoisted(() => ({ query: {} as Record<string, string>, hash: "" }));
+const notifications = vi.hoisted(() => ({
+  getChannels: vi.fn(), saveChannels: vi.fn(), testSmtpConnection: vi.fn(), sendTestEmail: vi.fn(),
+  onLeave: vi.fn(),
+}));
+
+vi.mock("vue-router", async () => ({
+  ...await vi.importActual<typeof import("vue-router")>("vue-router"),
+  useRoute: () => route,
+  onBeforeRouteLeave: notifications.onLeave,
+}));
+
+vi.mock("@/api/admin/affiliates", () => {
+  const affiliatesAPI = { listUsers: vi.fn().mockResolvedValue({ items: [], total: 0 }) };
+  return { default: affiliatesAPI, affiliatesAPI };
+});
 
 vi.mock("@/api", () => ({
   adminAPI: {
+    notifications,
     settings: {
       getSettings,
       updateSettings,
+      testSmtpConnection: notifications.testSmtpConnection,
+      sendTestEmail: notifications.sendTestEmail,
+      getEmailTemplates: vi.fn().mockResolvedValue({ events: [], locales: [] }),
       getWebSearchEmulationConfig,
       updateWebSearchEmulationConfig,
       getAdminApiKey,
@@ -553,6 +573,8 @@ function mountView() {
     global: {
       stubs: {
         AppLayout: AppLayoutStub,
+        AdminAccessKeysSettings: true,
+        RouterLink: true,
         Select: SelectStub,
         Toggle: ToggleStub,
         Icon: true,
@@ -658,6 +680,8 @@ describe("admin SettingsView payment visible method controls", () => {
     adminSettingsFetch.mockReset();
     showError.mockReset();
     showSuccess.mockReset();
+    route.query = {};
+    route.hash = "";
     localeRef.value = "zh-CN";
 
     getSettings.mockResolvedValue({ ...baseSettingsResponse });
@@ -723,6 +747,48 @@ describe("admin SettingsView payment visible method controls", () => {
     });
     fetchPublicSettings.mockResolvedValue(undefined);
     adminSettingsFetch.mockResolvedValue(undefined);
+  });
+
+  it("opens the notification anchor, tests SMTP with verification off and isolates channel drafts from the settings form", async () => {
+    route.query = { tab: "email" };
+    route.hash = "#notification-channels";
+    notifications.getChannels.mockResolvedValue({
+      etag: '"0"', data: { channels: [], token_storage_available: true, smtp_configured: true, ops_available: true },
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    expect(wrapper.get("#settings-tab-email").attributes("aria-selected")).toBe("true");
+    const channelSection = wrapper.get("#notification-channels");
+    const button = (text: string) => wrapper.findAll("button").find(item => item.text().includes(text))!;
+    await wrapper.get('input[placeholder="admin.settings.smtp.hostPlaceholder"]').setValue("mail.example.invalid");
+    await button("admin.settings.smtp.testConnection").trigger("click");
+    await wrapper.get('input[placeholder="admin.settings.testEmail.recipientEmailPlaceholder"]').setValue("ops@example.invalid");
+    await button("admin.settings.testEmail.sendTestEmail").trigger("click");
+    await flushPromises();
+    expect(notifications.testSmtpConnection).toHaveBeenCalledWith(expect.objectContaining({ smtp_host: "mail.example.invalid" }));
+    expect(notifications.sendTestEmail).toHaveBeenCalledWith(expect.objectContaining({ email: "ops@example.invalid" }));
+    expect(channelSection.text()).toContain("admin.settings.notifications.smtpDirty");
+    await channelSection.get('[data-test="add-email"]').trigger("click");
+    const name = channelSection.get<HTMLInputElement>("#channel-name-0");
+    expect(name.attributes("form")).toBe("notification-channels-form");
+    await name.setValue("On call");
+    await name.trigger("keydown", { key: "Enter" });
+    expect(updateSettings).not.toHaveBeenCalled();
+    await wrapper.get("#settings-tab-general").trigger("click");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.calls[0][0].email_verify_enabled).toBe(false);
+    expect(updateSettings.mock.calls[0][0]).not.toHaveProperty("channels");
+    expect(notifications.saveChannels).not.toHaveBeenCalled();
+    await wrapper.get("#settings-tab-email").trigger("click");
+    expect(name.element.value).toBe("On call");
+    const leave = notifications.onLeave.mock.lastCall?.[0]();
+    await flushPromises();
+    const confirmation = wrapper.findAllComponents({ name: "ConfirmDialog" }).find(dialog => dialog.props("show"));
+    confirmation?.vm.$emit("cancel");
+    await expect(leave).resolves.toBe(false);
+    expect(name.element.value).toBe("On call");
+    wrapper.unmount();
   });
 
   it("loads and saves the open button visibility for each custom menu", async () => {
@@ -1355,6 +1421,8 @@ describe("admin SettingsView payment visible method controls", () => {
       global: {
         stubs: {
           AppLayout: AppLayoutStub,
+          AdminAccessKeysSettings: true,
+          RouterLink: true,
           Select: SelectStub,
           Toggle: ToggleStub,
           Icon: true,
@@ -1701,6 +1769,8 @@ describe("admin SettingsView payment visible method controls", () => {
       global: {
         stubs: {
           AppLayout: AppLayoutStub,
+          AdminAccessKeysSettings: true,
+          RouterLink: true,
           Select: SelectStub,
           Toggle: ToggleStub,
           Icon: true,

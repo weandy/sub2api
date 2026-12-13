@@ -72,12 +72,18 @@ func (s *SettingRepoSuite) TestGetMultiple_Subset() {
 }
 
 func (s *SettingRepoSuite) TestGetAll() {
-	s.Require().NoError(s.repo.SetMultiple(s.ctx, map[string]string{"x": "1", "y": "2"}))
+	s.Require().NoError(s.repo.SetMultiple(s.ctx, map[string]string{
+		"x": "1", "y": "2",
+		service.SettingKeyAdminNotificationChannels:     "private-canary",
+		service.SettingKeyRiskControlAdminNotifications: "private-canary",
+	}))
 	all, err := s.repo.GetAll(s.ctx)
 	s.Require().NoError(err, "GetAll")
 	s.Require().GreaterOrEqual(len(all), 2, "expected at least 2 settings")
 	s.Require().Equal("1", all["x"])
 	s.Require().Equal("2", all["y"])
+	s.Require().NotContains(all, service.SettingKeyAdminNotificationChannels)
+	s.Require().NotContains(all, service.SettingKeyRiskControlAdminNotifications)
 }
 
 func (s *SettingRepoSuite) TestDelete() {

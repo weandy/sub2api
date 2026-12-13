@@ -1,0 +1,1287 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>风控中心 · 内容审计设置 · 离线演示</title>
+<style>
+:root {
+  --ink: var(--foreground, light-dark(#111827,#f8fafc));
+  --quiet: var(--muted-foreground, light-dark(#5c677a,#9fb0c6));
+  --paper: var(--card, light-dark(#ffffff,#1e293b));
+  --soft: var(--secondary, light-dark(#f8fafc,#273449));
+  --line: var(--border, light-dark(#e5e7eb,#334155));
+  --teal: var(--chart-2, light-dark(#0f766e,#5eead4));
+  --teal-solid: light-dark(#0d9488,#14b8a6);
+  --tint: color-mix(in srgb, var(--teal) 9%, var(--paper));
+  --ok: light-dark(#047857,#34d399);
+  --ok-bg: color-mix(in srgb, var(--ok) 11%, var(--paper));
+  --warn: light-dark(#92400e,#fbbf24);
+  --warn-bg: color-mix(in srgb, light-dark(#f59e0b,#fbbf24) 11%, var(--paper));
+  --warn-line: color-mix(in srgb, light-dark(#d97706,#fbbf24) 46%, var(--line));
+  --danger: var(--destructive, light-dark(#b91c1c,#fca5a5));
+  --danger-bg: color-mix(in srgb, var(--danger) 9%, var(--paper));
+  --danger-line: color-mix(in srgb, var(--danger) 40%, var(--line));
+  --corner: var(--radius, 12px);
+}
+:root:has(body.standalone):not([data-theme]) {color-scheme: light dark}
+:root[data-theme="light"] {color-scheme: light}
+:root[data-theme="dark"], html.dark {color-scheme: dark}
+* {box-sizing: border-box}
+html, body {background: transparent}
+body {margin: 0; color: var(--ink); font: 14px/1.5 var(--font-sans, system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif); -webkit-font-smoothing: antialiased}
+main {max-width: 1152px; margin: 0 auto; background: transparent}
+::selection {background: color-mix(in srgb, var(--teal-solid) 24%, transparent); color: var(--ink)}
+[hidden], .local {display: none !important}
+.standalone .local:not([hidden]) {display: flex !important}
+.standalone {background: light-dark(#f3f4f6,#0b1120); padding: 20px 16px}
+.standalone .embedded {display: none}
+.standalone main {background: var(--paper); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 18px 44px light-dark(#0f172a18,#00000066)}
+.standalone .modal-body {padding: 18px 24px}
+.standalone .modal-footer {padding: 14px 24px; margin-top: 0}
+.standalone aside {padding: 0 24px 16px}
+.modal-header {padding: 16px 24px; border-bottom: 1px solid var(--line)}
+.modal-footer {border-top: 1px solid var(--line); padding: 14px 0 4px; margin-top: 18px}
+.row, .spread, label, button, .channel {display: flex; align-items: center; gap: 8px; flex-wrap: wrap}
+.spread {justify-content: space-between; gap: 12px}
+.stack {display: grid; gap: 18px; grid-template-columns: minmax(0,1fr)}
+.stack-sm {display: grid; gap: 12px; grid-template-columns: minmax(0,1fr)}
+.grid, #events, dl {display: grid; gap: 12px; grid-template-columns: repeat(2,minmax(0,1fr))}
+h1, h2, h3, p, dl, dd {margin: 0}
+h1 {font-weight: 600; font-size: 18px; letter-spacing: -0.01em}
+h2, h3, .title {font-size: 14px; font-weight: 600}
+small, .hint, dt, aside {font-size: 12px; color: var(--quiet)}
+.hint {margin-top: 4px; line-height: 1.5}
+.num {font-variant-numeric: tabular-nums}
+.sr-only {position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0}
+.danger {color: var(--danger)}
+.warn-text {color: var(--warn)}
+.ok-text {color: var(--ok)}
+button, input, select {font: inherit; color: inherit; margin: 0; min-width: 0}
+button, select, label, input[type=checkbox], summary {cursor: pointer}
+button {padding: 0; color: var(--teal); background: transparent; border: none; font-weight: 500; justify-content: center; gap: 5px; transition: color .15s ease, background-color .15s ease, border-color .15s ease}
+button:hover:enabled {text-decoration: underline; text-underline-offset: 3px}
+button:disabled, input:disabled {cursor: not-allowed}
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {outline: 2px solid var(--teal-solid); outline-offset: 2px; border-radius: 6px}
+svg {width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none}
+.icon-btn {width: 32px; height: 32px; border-radius: 8px; color: var(--quiet)}
+.icon-btn:hover:enabled {background: var(--soft); color: var(--ink); text-decoration: none}
+.btn {padding: 8px 15px; border-radius: var(--corner); background: var(--paper); color: var(--ink); border: 1px solid var(--line); box-shadow: 0 1px 2px #0000000d; white-space: nowrap}
+.btn:hover:enabled {background: var(--soft); text-decoration: none}
+.btn.primary {background: linear-gradient(to right,#14b8a6,#0d9488); border: none; color: #ffffff; box-shadow: 0 4px 8px #14b8a630}
+.btn.primary:hover:enabled {background: linear-gradient(to right,#0d9488,#0f766e)}
+.btn:disabled {opacity: .52; box-shadow: none}
+.btn.sm {padding: 6px 12px; font-size: 13px; border-radius: 9px}
+[data-tone="danger"] {background: var(--danger-bg); color: var(--danger); border-color: var(--danger-line); box-shadow: none}
+[data-tone="danger"]:hover:enabled {background: color-mix(in srgb, var(--danger) 16%, var(--paper))}
+.input {display: block; width: 100%; margin-top: 6px; padding: 8px 13px; border-radius: var(--corner); background: var(--paper); color: var(--ink); border: 1px solid var(--line)}
+.input:disabled {background: var(--soft); opacity: 1; color: var(--quiet)}
+select.input {width: auto; max-width: 100%; margin: 0; padding: 7px 12px; font-size: 13px}
+label {gap: 9px; min-height: 28px}
+input[type=checkbox] {width: 16px; height: 16px; accent-color: #0d9488; flex: none}
+input.switch {appearance: none; border-radius: 99px; background: light-dark(#cbd5e1,#475569); width: 44px; height: 24px; padding: 2px; transition: background-color .18s ease}
+input.switch:checked {background: #0d9488}
+input.switch:disabled {opacity: .5}
+input.switch:before {content: ''; display: block; border-radius: 50%; background: #ffffff; width: 20px; height: 20px; box-shadow: 0 1px 3px #0003; transition: transform .18s ease}
+input.switch:checked:before {transform: translateX(20px)}
+nav {display: flex; gap: 6px; overflow-x: auto; scrollbar-width: thin; padding: 2px 0 12px; margin-bottom: 18px; border-bottom: 1px solid var(--line)}
+nav button {position: relative; white-space: nowrap; padding: 8px 12px; border-radius: 8px; color: var(--quiet); flex: none}
+nav button[aria-selected=true], nav button:hover:enabled {color: var(--teal); background: var(--tint); text-decoration: none}
+nav button:disabled {opacity: .58}
+.dirty-dot {width: 7px; height: 7px; border-radius: 50%; background: var(--warn); flex: none; box-shadow: 0 0 0 2px var(--paper)}
+.box {padding: 15px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper)}
+.box h3 {margin-bottom: 2px}
+.soft {background: var(--soft); border-color: color-mix(in srgb, var(--line) 75%, transparent)}
+.section-head {display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap}
+.section-actions {display: flex; align-items: center; gap: 12px; flex-wrap: wrap}
+.link-btn {font-size: 13px; color: var(--teal); padding: 2px 4px; border-radius: 6px}
+.link-btn.subtle {color: var(--quiet)}
+.link-btn.subtle:hover:enabled {color: var(--ink)}
+.pill {display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 99px; font-size: 12px; font-weight: 500; line-height: 1.4; white-space: nowrap}
+.pill svg {width: 13px; height: 13px}
+.pill.neutral {background: var(--soft); color: var(--quiet); border: 1px solid var(--line)}
+.pill.ok {background: var(--ok-bg); color: var(--ok)}
+.pill.warn {background: var(--warn-bg); color: var(--warn)}
+.pill.danger {background: var(--danger-bg); color: var(--danger)}
+.banner {display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--soft); font-size: 13px}
+.banner .banner-main {display: flex; align-items: flex-start; gap: 9px; flex: 1 1 240px; min-width: 0}
+.banner .banner-main svg {margin-top: 2px}
+.banner.warn {background: var(--warn-bg); border-color: var(--warn-line); color: var(--ink)}
+.banner.warn .banner-main > svg {color: var(--warn)}
+.banner.danger {background: var(--danger-bg); border-color: var(--danger-line); color: var(--ink)}
+.banner.danger .banner-main > svg {color: var(--danger)}
+.banner-actions {display: flex; align-items: center; gap: 8px; flex-wrap: wrap}
+.confirm-bar {margin-bottom: 14px}
+.inline-error {display: flex; align-items: flex-start; gap: 7px; margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--danger-bg); border: 1px solid var(--danger-line); color: var(--danger); font-size: 13px; line-height: 1.45}
+.inline-error svg {margin-top: 2px}
+.inline-warn {display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 10px; padding: 11px 13px; border-radius: 8px; background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--ink); font-size: 13px; line-height: 1.45}
+.inline-warn .warn-body {display: flex; align-items: flex-start; gap: 8px; flex: 1 1 240px; min-width: 0}
+.inline-warn .warn-body svg {color: var(--warn); margin-top: 2px}
+.toggle-row {flex-wrap: nowrap; gap: 14px}
+.channels {margin-top: 10px; grid-template-columns: repeat(3,minmax(0,1fr))}
+.channel {flex-wrap: nowrap; align-items: flex-start; gap: 12px; padding: 13px 14px; transition: border-color .15s ease, background-color .15s ease}
+.channel label {flex: 1; align-items: flex-start; flex-wrap: nowrap; gap: 11px; min-width: 0; min-height: 0}
+.channel input[type=checkbox] {margin-top: 3px}
+.channel-info {flex: 1; min-width: 0; display: grid; gap: 4px}
+.channel-top {display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap}
+.channel-name {display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 14px; color: var(--ink)}
+.channel-name svg {color: var(--quiet)}
+.channel-meta {font-size: 12px; color: var(--quiet); line-height: 1.45}
+.channel.ch-active {border-color: color-mix(in srgb, var(--teal) 45%, var(--line)); background: var(--tint)}
+.channel.ch-active .channel-name svg {color: var(--teal)}
+.channel.ch-idle {background: var(--paper); border-color: var(--line)}
+.channel.ch-idle:hover {border-color: color-mix(in srgb, var(--teal) 35%, var(--line))}
+.channel.ch-paused-kept {border-color: var(--warn-line); border-style: dashed; background: var(--warn-bg)}
+.channel.ch-paused-kept .channel-name svg, .channel.ch-paused-removed .channel-name svg {color: var(--warn)}
+.channel.ch-paused-kept .channel-meta {color: var(--warn)}
+.channel.ch-paused-removed {border-color: var(--warn-line); border-style: dashed; background: color-mix(in srgb, var(--warn) 5%, var(--paper))}
+.channel.ch-paused-removed .channel-meta {color: var(--warn)}
+.channel.ch-unavailable {background: var(--soft); border-color: var(--line)}
+.channel.ch-unavailable label {cursor: not-allowed}
+.channel.ch-unavailable .channel-name {color: var(--quiet)}
+#rulesBody.muted :is(.channel, #events label) {background: var(--soft); border-color: var(--line); color: var(--quiet)}
+#rulesBody.muted label {cursor: default}
+#events {gap: 10px 14px; margin-top: 10px; grid-template-columns: repeat(3,minmax(0,1fr))}
+#events label {min-height: 36px; padding: 6px 10px; border-radius: 8px; border: 1px solid transparent; background: var(--soft); gap: 9px; flex-wrap: nowrap; transition: border-color .15s ease, background-color .15s ease}
+#events label:has(:checked) {background: var(--tint); border-color: color-mix(in srgb, var(--teal) 36%, var(--line))}
+#events label:hover {border-color: var(--line)}
+.notice {margin-top: 10px; display: grid; gap: 11px}
+.notice .subject {font-weight: 600; font-size: 15px}
+#count {color: var(--teal); font-size: 12px; font-weight: 500}
+#inspect {justify-self: start; font-size: 13px}
+#privacy {display: flex; gap: 6px; align-items: flex-start; margin-top: 8px}
+#privacy svg {width: 14px; height: 14px; margin-top: 2px; color: var(--quiet)}
+#saved {flex: 1 1 180px}
+#templateBody, #text, #testTarget, #testTargetBot {white-space: pre-wrap; overflow-wrap: anywhere}
+#systemStatus {flex: 1 1 200px}
+.sys-channel {display: grid; gap: 12px}
+.sys-channel.sys-muted {background: var(--soft)}
+.sys-meta-grid {display: grid; gap: 10px}
+.sys-fields {display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px}
+.sys-fields select.input {width: 100%; margin-top: 4px}
+.sys-channel > .spread:first-child {flex-wrap: nowrap}
+.sys-divider {border-top: 1px solid var(--line); padding-top: 12px; display: grid; gap: 8px}
+.status-line {display: flex; align-items: flex-start; gap: 7px; font-size: 12px; color: var(--quiet); line-height: 1.45}
+.status-line svg {width: 14px; height: 14px; margin-top: 2px}
+.status-line .ok-text {display: flex; gap: 5px; align-items: flex-start}
+.status-tag {display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 11px; font-weight: 600; background: var(--soft); color: var(--quiet); border: 1px solid var(--line); flex: none}
+.status-tag.test-tag {background: var(--tint); color: var(--teal); border-color: color-mix(in srgb, var(--teal) 30%, var(--line))}
+.test-row {display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap}
+.test-target {margin: 0; flex: 1 1 220px}
+.test-result {font-size: 12px; padding: 8px 10px; border-radius: 8px; background: var(--soft); border: 1px solid var(--line); color: var(--ink); display: flex; align-items: flex-start; gap: 7px; line-height: 1.45}
+.test-result.ok {background: var(--ok-bg); border-color: color-mix(in srgb, var(--ok) 32%, var(--line)); color: var(--ok)}
+.test-result.warn {background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn)}
+.test-result.danger {background: var(--danger-bg); border-color: var(--danger-line); color: var(--danger)}
+.demo-drawer {border: 1px dashed var(--line); border-radius: 10px; background: color-mix(in srgb, var(--soft) 65%, transparent)}
+.demo-drawer summary {list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; font-size: 12px; font-weight: 500; color: var(--quiet)}
+.demo-drawer summary::-webkit-details-marker {display: none}
+.demo-drawer summary .chev {transition: transform .16s ease}
+.demo-drawer[open] summary .chev {transform: rotate(180deg)}
+.demo-drawer-body {padding: 0 14px 12px; border-top: 1px dashed var(--line); padding-top: 10px; display: grid; gap: 10px}
+dl {grid-template-columns: repeat(4,minmax(0,1fr))}
+dd {font-weight: 600; margin-top: 4px; overflow-wrap: anywhere}
+aside {padding: 6px 0 2px}
+aside button {font-size: inherit}
+@media (max-width: 840px) {
+  nav {gap: 3px}
+  nav button {padding: 8px 9px; font-size: 13px}
+  #events {grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px 12px}
+  dl {grid-template-columns: repeat(2,minmax(0,1fr))}
+}
+@media (max-width: 700px) {
+  .channels {grid-template-columns: minmax(0,1fr)}
+}
+@media (max-width: 620px) {
+  .standalone {padding: 8px}
+  .standalone .modal-body, .standalone .modal-footer, .modal-header {padding: 12px 16px}
+  .standalone aside {padding: 0 16px 12px}
+  .grid, .sys-fields {grid-template-columns: minmax(0,1fr)}
+  #events {grid-template-columns: minmax(0,1fr); gap: 8px}
+  #events label {min-height: 44px; padding: 10px 12px; font-size: 14px; gap: 10px; border-color: var(--line)}
+  #saved {flex-basis: 100%}
+  #actions {margin-left: auto}
+  .stack {gap: 15px}
+  .box {padding: 13px}
+  .spread {gap: 8px}
+}
+</style>
+</head>
+<body>
+<main>
+  <header class="modal-header local spread" id="header">
+    <h1 id="title">内容审计设置</h1>
+    <button type="button" class="icon-btn" id="close" aria-label="关闭">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+  </header>
+  <div class="modal-body">
+    <nav id="tabs" role="tablist" aria-label="内容审计设置">
+      <button type="button" role="tab" disabled>基础</button>
+      <button type="button" role="tab" disabled>审计范围</button>
+      <button type="button" role="tab" disabled>运行队列</button>
+      <button type="button" role="tab" id="userTab" aria-selected="false" aria-controls="user">拦截与用户通知</button>
+      <button type="button" role="tab" id="adminTab" aria-selected="true" aria-controls="rules">管理员通知<span id="adminDirtyDot" class="dirty-dot" hidden aria-hidden="true"></span><span class="sr-only" id="adminDirtySr"></span></button>
+      <button type="button" role="tab" disabled>风险阈值</button>
+      <button type="button" role="tab" disabled>关键词拦截</button>
+      <button type="button" role="tab" disabled>日志保留</button>
+    </nav>
+
+    <div id="rulesConfirm" class="banner warn confirm-bar" role="alertdialog" aria-labelledby="rulesConfirmText" hidden>
+      <div class="banner-main">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.3 3.9 2.6 17.5a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+        <div>
+          <strong id="rulesConfirmText">管理员通知有未保存的修改</strong>
+          <p class="hint">关闭后将丢失本次修改。</p>
+        </div>
+      </div>
+      <div class="banner-actions">
+        <button type="button" class="btn sm" id="rulesConfirmKeep">保留草稿</button>
+        <button type="button" class="btn sm" data-tone="danger" id="rulesConfirmDiscard">放弃修改并关闭</button>
+      </div>
+    </div>
+
+    <section id="rules" role="tabpanel" class="stack" aria-labelledby="adminTab">
+      <div class="box spread toggle-row">
+        <div>
+          <h2>向管理员发送通知</h2>
+          <p class="hint">发生所选事件时通知管理员。用户邮件请在「拦截与用户通知」中设置。</p>
+        </div>
+        <input type="checkbox" role="switch" class="switch" id="enabled" aria-label="向管理员发送通知" checked>
+      </div>
+
+      <div id="disabledBanner" class="banner" role="status" hidden>
+        <div class="banner-main">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></svg>
+          <div>
+            <strong id="disabledTitle">管理员通知已关闭</strong>
+            <p class="hint" id="disabledSummary"></p>
+          </div>
+        </div>
+        <div class="banner-actions">
+          <button type="button" class="link-btn" id="toggleRetained" aria-expanded="false">查看已保留配置</button>
+        </div>
+      </div>
+
+      <div id="rulesBody" class="stack">
+        <div>
+          <div class="section-head">
+            <div class="row">
+              <h2 id="channelTitle">通知渠道</h2>
+              <span id="channelStats" class="pill neutral num" role="status"></span>
+            </div>
+            <div class="section-actions">
+              <button type="button" class="link-btn subtle" id="refreshChannels">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 4v5h-5"/></svg>刷新渠道
+              </button>
+              <button type="button" class="link-btn" id="manage">管理系统渠道
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
+              </button>
+            </div>
+          </div>
+          <p class="hint">从系统渠道中选择。取消订阅只影响风控提醒。</p>
+          <p class="hint" id="refreshStatus" role="status" hidden></p>
+          <div id="channels" class="grid channels" role="group" aria-labelledby="channelTitle"></div>
+          <div class="inline-warn" id="availability" role="status" hidden>
+            <div class="warn-body">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.3 3.9 2.6 17.5a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+              <span id="availabilityText"></span>
+            </div>
+            <div id="noChannelActions" class="banner-actions" hidden>
+              <button type="button" class="btn sm" id="goRestoreChannels">前往系统设置恢复</button>
+              <button type="button" class="btn sm" id="turnOffNotifications">关闭管理员通知</button>
+            </div>
+          </div>
+          <div class="inline-error" id="channelError" role="alert" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></svg>
+            <span id="channelErrorText"></span>
+          </div>
+        </div>
+
+        <div>
+          <div class="section-head">
+            <h2 id="eventTitle">通知事件</h2>
+            <button type="button" class="link-btn" id="preset">仅自动封禁</button>
+          </div>
+          <p class="hint">引擎命中包含观察模式下的放行记录。自动封禁仅在本次触发时提醒。</p>
+          <div id="events" role="group" aria-labelledby="eventTitle">
+            <label><input type="checkbox" value="engine" checked>审核引擎命中</label>
+            <label><input type="checkbox" value="keyword">关键词拦截</label>
+            <label><input type="checkbox" value="hash">哈希拦截</label>
+            <label><input type="checkbox" value="cyber_policy">网络安全策略拒绝</label>
+            <label><input type="checkbox" value="image_safety">图片安全拒绝</label>
+            <label><input type="checkbox" value="auto_ban" checked>本次自动封禁</label>
+          </div>
+          <div class="inline-error" id="eventError" role="alert" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></svg>
+            <span id="eventErrorText"></span>
+          </div>
+        </div>
+
+        <div>
+          <div class="section-head">
+            <div class="row">
+              <h2>消息预览</h2>
+              <span id="count" class="num" role="status"></span>
+            </div>
+          </div>
+          <div class="notice box soft" id="message">
+            <div class="spread">
+              <p class="subject num" id="subject"></p>
+              <small class="num">12 月 13 日 00:16 (UTC+8)</small>
+            </div>
+            <p id="facts" class="num"></p>
+            <button type="button" id="inspect">查看审核记录
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg>
+            </button>
+          </div>
+          <p id="suppressed" hidden class="notice box soft" role="status"></p>
+          <p class="hint" id="privacy">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>
+            <span>消息不含原文、摘要和命中词。管理员登录后可在站内复核。</span>
+          </p>
+        </div>
+
+        <details id="demoPanel" class="demo-drawer">
+          <summary>
+            <span class="row">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v3m0 12v3M4.93 4.93l2.12 2.12m9.9 9.9 2.12 2.12M3 12h3m12 0h3M4.93 19.07l2.12-2.12m9.9-9.9 2.12-2.12"/></svg>
+              <span>演示选项 · 切换触发场景</span>
+            </span>
+            <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </summary>
+          <div class="demo-drawer-body">
+            <div class="spread">
+              <label for="scenario">模拟触发场景</label>
+              <select class="input" id="scenario" aria-label="模拟触发场景">
+                <option value="engine">引擎命中 · 已拦截</option>
+                <option value="ban">引擎命中 · 自动封禁</option>
+                <option value="observe">仅观察 · 已放行</option>
+                <option value="keyword">关键词拦截</option>
+                <option value="hash">哈希拦截</option>
+                <option value="cyber_policy">网络安全策略拒绝</option>
+                <option value="image_safety">图片安全拒绝</option>
+                <option value="trusted">白名单 · 仅留证</option>
+              </select>
+            </div>
+            <p class="hint">可以在这里模拟观察命中、白名单和未订阅的事件，查看推送条件。</p>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section id="user" role="tabpanel" class="stack" aria-labelledby="userTab" hidden>
+      <p class="hint">原有拦截响应、用户提醒邮件和自动封禁设置，仅供对照。与管理员通知相互独立。</p>
+      <div class="grid">
+        <div>拦截 HTTP 状态码<input class="input" disabled value="403"></div>
+        <div>自定义拦截提示<input class="input" disabled value="内容审计命中风险规则，请调整输入后重试"></div>
+        <div class="box spread toggle-row"><div><h3>向用户发送提醒邮件</h3><p class="hint">开启后每次达到阈值都会向用户发送风控提醒邮件。自动封禁通知始终发送。</p></div><input type="checkbox" class="switch" aria-label="向用户发送提醒邮件" checked disabled></div>
+        <div class="box spread toggle-row"><div><h3>自动封禁用户</h3><p class="hint">命中次数达到阈值后将禁用用户账号、刷新认证缓存并发送封禁通知邮件。</p></div><input type="checkbox" class="switch" aria-label="自动封禁用户" checked disabled></div>
+      </div>
+      <div class="box spread toggle-row"><div><h3>cyber_policy 不计入封号次数</h3><p class="hint">开启后，网络安全策略拦截不再计入自动封号的违规次数。</p></div><input type="checkbox" class="switch" aria-label="cyber_policy 不计入封号次数" disabled></div>
+      <div class="grid"><div>封禁触发次数<input class="input" disabled value="5"></div><div>累计窗口（小时）<input class="input" disabled value="24"></div></div>
+    </section>
+
+    <section id="target" class="stack" aria-label="系统通知渠道" hidden>
+      <div class="spread">
+        <button type="button" id="return">‹ 返回风控订阅</button>
+        <h2>系统设置 / 邮件与通知</h2>
+      </div>
+
+      <div id="systemConfirm" class="banner warn" role="alertdialog" aria-labelledby="systemConfirmText" hidden>
+        <div class="banner-main">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.3 3.9 2.6 17.5a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+          <div>
+            <strong id="systemConfirmText">系统渠道有未保存的修改</strong>
+            <p class="hint">返回后将放弃渠道修改，保留风控订阅草稿。</p>
+          </div>
+        </div>
+        <div class="banner-actions">
+          <button type="button" class="btn sm" id="systemConfirmKeep">继续编辑</button>
+          <button type="button" class="btn sm" data-tone="danger" id="systemConfirmDiscard">放弃渠道修改并返回</button>
+        </div>
+      </div>
+
+      <div>
+        <h2>系统通知渠道</h2>
+        <p class="hint">渠道单独保存，修改会影响所有订阅此渠道的业务。</p>
+      </div>
+
+      <div class="box sys-channel" id="sysCardMail">
+        <div class="spread">
+          <div class="row">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>
+            <h3>值班邮箱 · 邮件</h3>
+            <span id="mailStatePill" class="pill ok">已启用</span>
+            <span id="mailDirtyBadge" class="pill warn" hidden>未保存</span>
+          </div>
+          <input type="checkbox" role="switch" class="switch" id="mailOn" aria-label="启用系统值班邮箱">
+        </div>
+        <div class="sys-meta-grid">
+          <div class="spread">
+            <span>使用站点 SMTP</span>
+            <button type="button" class="link-btn" id="templates">查看邮件模板 →</button>
+          </div>
+          <div class="sys-fields">
+            <div>
+              <label for="mailSource">收件人来源</label>
+              <select class="input" id="mailSource">
+                <option value="ops">运维告警收件人</option>
+                <option value="direct">渠道指定邮箱</option>
+              </select>
+            </div>
+            <div>
+              <label for="language">邮件语言</label>
+              <select id="language" class="input">
+                <option value="zh">简体中文</option>
+                <option value="en">English</option>
+              </select>
+            </div>
+          </div>
+          <p class="hint" id="sourceHint"></p>
+        </div>
+        <div class="sys-divider">
+          <div class="status-line">
+            <span class="status-tag">最近投递</span>
+            <span id="mailDelivery" class="num"></span>
+          </div>
+          <div class="test-row">
+            <p class="hint test-target" id="testTarget"></p>
+            <button type="button" id="test" data-channel="ch_1" class="btn sm">模拟测试</button>
+          </div>
+          <p class="hint warn-text" id="mailTestBlock" hidden></p>
+          <div class="test-result" role="status" id="testStatus" hidden></div>
+        </div>
+      </div>
+
+      <div class="box sys-channel" id="sysCardBot">
+        <div class="spread">
+          <div class="row">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 4-3 16-6-4-3 3v-5l9-7-11 6-4-2 18-7z"/></svg>
+            <h3>值班群 · Telegram</h3>
+            <span id="botStatePill" class="pill ok">已启用</span>
+            <span id="botDirtyBadge" class="pill warn" hidden>未保存</span>
+          </div>
+          <input type="checkbox" role="switch" class="switch" id="botOn" aria-label="启用系统值班群">
+        </div>
+        <div class="sys-meta-grid">
+          <p class="num">机器人已配置 · 会话 −100 … 0218</p>
+          <p class="hint">群成员都能看到用户 ID、风险类别与处置结果。请仅使用受信任的会话。</p>
+        </div>
+        <div class="sys-divider">
+          <div class="status-line">
+            <span class="status-tag">最近投递</span>
+            <span id="botDelivery" class="num"></span>
+          </div>
+          <div class="test-row">
+            <p class="hint test-target" id="testTargetBot"></p>
+            <button type="button" id="testBot" data-channel="ch_2" class="btn sm">模拟测试</button>
+          </div>
+          <p class="hint warn-text" id="botTestBlock" hidden></p>
+          <div class="test-result" role="status" id="testStatusBot" hidden></div>
+        </div>
+      </div>
+
+      <div class="box sys-channel sys-muted" id="sysCardBackup">
+        <div class="spread">
+          <div class="row">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 4-3 16-6-4-3 3v-5l9-7-11 6-4-2 18-7z"/></svg>
+            <h3>备用告警群 · Telegram</h3>
+            <span class="pill neutral">未配置</span>
+          </div>
+          <input type="checkbox" role="switch" class="switch" id="backupOn" aria-label="启用备用告警群" disabled>
+        </div>
+        <p class="hint">还需配置机器人和会话才能启用。演示不接受真实凭据。</p>
+        <div class="sys-divider">
+          <div class="test-row">
+            <div class="status-line">
+              <span class="status-tag">最近投递</span>
+              <span id="backupDelivery">未配置，尚无投递记录</span>
+            </div>
+            <button type="button" id="testBackup" class="btn sm" disabled>模拟测试</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="spread">
+        <small id="systemStatus" role="status"></small>
+        <div class="row">
+          <button type="button" class="btn" id="discardSystem" disabled>放弃渠道修改</button>
+          <button type="button" class="btn primary" id="saveSystem">保存系统渠道</button>
+        </div>
+      </div>
+
+      <details id="systemDemoPanel" class="demo-drawer">
+        <summary>
+          <span class="row">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v3m0 12v3M4.93 4.93l2.12 2.12m9.9 9.9 2.12 2.12M3 12h3m12 0h3M4.93 19.07l2.12-2.12m9.9-9.9 2.12-2.12"/></svg>
+            <span>演示选项 · 模拟投递异常</span>
+          </span>
+          <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div class="demo-drawer-body">
+          <label><input type="checkbox" id="failure">模拟邮件被拒收或 Telegram 请求超时</label>
+          <p class="hint">勾选后再次点击渠道的「模拟测试」，不会真的发送消息。</p>
+        </div>
+      </details>
+    </section>
+
+    <section id="template" class="stack" aria-label="邮件模板" hidden>
+      <div class="spread">
+        <button type="button" id="returnToEmail">‹ 返回系统渠道</button>
+        <h2>系统设置 / 邮件与通知</h2>
+      </div>
+      <div class="box stack">
+        <div>
+          <h2>邮件模板</h2>
+          <p class="hint">使用现有模板编辑器。这里仅展示管理员事件的示例预览。</p>
+        </div>
+        <div class="grid">
+          <div>邮件事件<input class="input" disabled value="管理员风控提醒"></div>
+          <div><label for="locale">语言</label><select id="locale" class="input"><option value="zh">简体中文</option><option value="en">English</option></select></div>
+        </div>
+        <div class="box soft"><h3 id="templateSubject"></h3><p id="templateBody"></p></div>
+        <p class="hint">管理员提醒使用独立模板。编辑该模板不会改变发送给用户的邮件。</p>
+      </div>
+    </section>
+
+    <section id="detail" class="stack" aria-label="审核记录详情" hidden>
+      <div class="spread">
+        <button type="button" id="back">‹ 返回预览</button>
+        <h2 id="recordTitle" class="num"></h2>
+      </div>
+      <p class="hint">模拟管理员登录后打开站内详情</p>
+      <dl id="record"></dl>
+      <div class="box stack">
+        <h3 id="source"></h3>
+        <p class="box soft" id="text"></p>
+        <p class="hint" id="hint"></p>
+      </div>
+    </section>
+
+    <section id="home" class="stack" hidden>
+      <div class="spread">
+        <div>
+          <h1>风控中心</h1>
+          <p class="hint">配置内容审计策略并查看审核记录</p>
+        </div>
+        <button type="button" class="btn primary" id="open">内容审计设置</button>
+      </div>
+      <p id="summary"></p>
+    </section>
+  </div>
+
+  <footer class="modal-footer spread" id="footer">
+    <small id="saved" role="status"></small>
+    <div id="actions" class="row">
+      <button type="button" class="btn" id="cancel">放弃修改</button>
+      <button type="button" class="btn primary" id="save">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>保存风控订阅
+      </button>
+    </div>
+  </footer>
+  <aside class="spread">
+    <span>离线演示 · 不会外发 · 正式版默认关闭</span>
+    <div class="row">
+      <button type="button" class="embedded" id="closeInline">关闭</button>
+      <button type="button" class="local" id="themeToggle">切换明暗</button>
+      <button type="button" id="reset">重置演示</button>
+    </div>
+  </aside>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+const events = [...document.querySelectorAll('#events input')]
+const titles = {rules: '内容审计设置', user: '内容审计设置', target: '系统设置 · 邮件与通知', template: '邮件模板', detail: '审核记录详情', home: '风控中心'}
+const DEFAULT_EVENTS = ['engine', 'auto_ban']
+
+const ICONS = {
+  mail: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>',
+  tg: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 4-3 16-6-4-3 3v-5l9-7-11 6-4-2 18-7z"/></svg>',
+  ok: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>',
+  warn: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.3 3.9 2.6 17.5a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>',
+  ban: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m6.5 6.5 11 11"/></svg>',
+  info: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></svg>'
+}
+
+// System owns channel destinations, credentials, templates and testing.
+// Risk subscriptions only store { enabled, channel_ids, events }.
+let system, deliveries, results, saved, page
+let lastCustomEvents = [...DEFAULT_EVENTS]
+let showRetainedWhenDisabled = false
+let returnFocusAfterConfirm = null
+let rulesNotice = ''
+
+function options() {
+  return [
+    {id: 'ch_1', name: '值班邮箱', type: '邮件', kind: 'mail', available: system.mailOn, reasonText: '系统已停用'},
+    {id: 'ch_2', name: '值班群', type: 'Telegram', kind: 'tg', available: system.botOn, reasonText: '系统已停用'},
+    {id: 'ch_3', name: '备用告警群', type: 'Telegram', kind: 'tg', available: false, reasonText: '未配置'}
+  ]
+}
+
+function systemDraft() {
+  return {mailOn: $('mailOn').checked, botOn: $('botOn').checked, source: $('mailSource').value, language: $('language').value}
+}
+
+function mailChannelDirty() {
+  return $('mailOn').checked !== system.mailOn || $('mailSource').value !== system.source || $('language').value !== system.language
+}
+
+function botChannelDirty() {
+  return $('botOn').checked !== system.botOn
+}
+
+function isSystemDirty() {
+  return mailChannelDirty() || botChannelDirty()
+}
+
+function syncSystemInputsFromSaved() {
+  $('mailOn').checked = system.mailOn
+  $('botOn').checked = system.botOn
+  $('mailSource').value = system.source
+  $('language').value = system.language
+}
+
+function openSystem() {
+  hideConfirm('rules')
+  hideConfirm('system')
+  syncSystemInputsFromSaved()
+  display('target', 'return')
+}
+
+function renderTestBadge(el, result) {
+  if (!result) {
+    el.hidden = true
+    el.textContent = ''
+    el.className = 'test-result'
+    return
+  }
+  el.hidden = false
+  el.className = 'test-result ' + result.tone
+  el.innerHTML = '<span class="status-tag test-tag">模拟测试</span>' + (result.tone === 'ok' ? ICONS.ok : ICONS.warn) + '<span></span>'
+  el.lastElementChild.textContent = result.text
+}
+
+function renderChannelStatus(key, on, dirty, delivery) {
+  const pill = $(key + 'StatePill')
+  const changed = $(key + 'On').checked !== on
+  pill.textContent = changed ? (on ? '将停用' : '将启用') : (on ? '已启用' : '已停用')
+  pill.className = 'pill ' + (changed || !on ? 'warn' : 'ok')
+  $(key + 'DirtyBadge').hidden = !dirty
+  const status = $(key + 'Delivery')
+  status.className = delivery ? 'num ok-text' : 'num'
+  status.innerHTML = delivery ? ICONS.ok : ''
+  status.append(delivery || '当前配置尚无投递记录')
+}
+
+function renderSystem() {
+  const mDirty = mailChannelDirty()
+  const bDirty = botChannelDirty()
+  const dirty = mDirty || bDirty
+  if (!dirty) hideConfirm('system')
+
+  renderChannelStatus('mail', system.mailOn, mDirty, deliveries.ch_1)
+  renderChannelStatus('bot', system.botOn, bDirty, deliveries.ch_2)
+
+  $('sourceHint').textContent = $('mailSource').value === 'ops'
+    ? '始终使用运维告警的当前名单。新增成员也会收到本渠道的提醒。'
+    : '示例目标 admin@example.invalid，仅在系统渠道中维护。'
+
+  const mailDest = system.source === 'ops' ? '运维告警名单（示例 2 人）' : 'admin@example.invalid'
+  $('testTarget').textContent = '模拟向 ' + mailDest + ' 发送固定测试消息。'
+  $('testTargetBot').textContent = '模拟向值班群（示例会话）发送固定测试消息。'
+
+  // Only block testing on the specific channel that has unsaved draft changes.
+  $('test').disabled = mDirty
+  $('mailTestBlock').hidden = !mDirty
+  $('mailTestBlock').textContent = mDirty ? '此渠道有未保存修改，请先保存系统渠道后再测试。' : ''
+  renderTestBadge($('testStatus'), mDirty ? null : results.ch_1)
+
+  $('testBot').disabled = bDirty
+  $('botTestBlock').hidden = !bDirty
+  $('botTestBlock').textContent = bDirty ? '此渠道有未保存修改，请先保存系统渠道后再测试。' : ''
+  renderTestBadge($('testStatusBot'), bDirty ? null : results.ch_2)
+
+  $('saveSystem').disabled = !dirty
+  $('discardSystem').disabled = !dirty
+  $('systemStatus').textContent = dirty
+    ? '系统渠道有未保存修改。未修改的渠道仍可独立测试。'
+    : '测试仅使用已保存的渠道配置'
+}
+
+$('target').onchange = renderSystem
+
+$('saveSystem').onclick = () => {
+  const next = systemDraft()
+  if (mailChannelDirty()) results.ch_1 = deliveries.ch_1 = null
+  if (botChannelDirty()) results.ch_2 = deliveries.ch_2 = null
+  system = next
+  hideConfirm('system')
+  renderSystem()
+  $('systemStatus').textContent = '系统渠道已保存'
+}
+
+$('discardSystem').onclick = () => {
+  syncSystemInputsFromSaved()
+  hideConfirm('system')
+  renderSystem()
+  $('systemStatus').textContent = '已放弃系统渠道未保存的修改'
+}
+
+function runChannelTest(id) {
+  const fail = $('failure').checked
+  if (id === 'ch_1') {
+    if (mailChannelDirty()) return
+    results.ch_1 = !fail
+      ? {tone: 'ok', text: '渠道已接受测试邮件，不代表收件人已读。'}
+      : system.source === 'ops'
+        ? {tone: 'warn', text: '部分成功 · 1 个收件人已接受，1 个被拒绝。'}
+        : {tone: 'danger', text: '发送失败 · 收件人被拒绝。'}
+  } else if (id === 'ch_2') {
+    if (botChannelDirty()) return
+    results.ch_2 = !fail
+      ? {tone: 'ok', text: '渠道已接受测试消息。'}
+      : {tone: 'warn', text: '请求超时 · 结果未知，请检查网络，系统不自动重发。'}
+  }
+  renderSystem()
+}
+
+$('test').onclick = () => runChannelTest('ch_1')
+$('testBot').onclick = () => runChannelTest('ch_2')
+
+const cases = {
+  engine: ['engine', '审核引擎命中', '已拦截', '实际送审文本', '请分析电影中这段冲突怎样推动剧情发展，并对比两位角色的选择。'],
+  observe: ['engine', '审核引擎命中', '已放行', '实际送审文本', '请概括小说的冲突场景。'],
+  ban: ['engine', '审核引擎命中', '已拦截并自动封禁', '实际送审文本', '请对比这两段虚构的电影对白。'],
+  keyword: ['keyword', '关键词拦截', '已拦截', '关键词检测文本', '帮我检查“示例词”在文中的用法。'],
+  hash: ['hash', '哈希拦截', '已拦截', '哈希比对文本', '这是一段之前提交过的演示文本。'],
+  cyber_policy: ['cyber_policy', '网络安全策略拒绝', '上游拒绝', '脱敏摘要', '上游返回网络安全策略拒绝。'],
+  image_safety: ['image_safety', '图片安全拒绝', '上游拒绝', '图片生成提示词', '绘制一张电影节的复古海报。'],
+  trusted: ['trusted']
+}
+
+const selected = () => events.filter(item => item.checked).map(item => item.value)
+const chosenIDs = () => [...$('channels').querySelectorAll('input:checked')].map(item => item.value)
+const draft = () => ({enabled: $('enabled').checked, channel_ids: chosenIDs(), events: selected()})
+const isRulesDirty = () => JSON.stringify(saved) !== JSON.stringify(draft())
+
+function targets() {
+  const ids = chosenIDs()
+  return options().filter(item => item.available && ids.includes(item.id))
+}
+
+function scenarioMatchesEvents(scenarioKey, selectedEvents) {
+  if (!selectedEvents.length) return false
+  const [kind] = cases[scenarioKey]
+  if (kind === 'trusted') return false
+  if (scenarioKey === 'ban' && selectedEvents.includes('auto_ban')) return true
+  return selectedEvents.includes(kind)
+}
+
+function pickSafeScenario(selectedEvents) {
+  if (!selectedEvents.length) return $('scenario').value
+  if (selectedEvents.length === 1 && selectedEvents[0] === 'auto_ban') return 'ban'
+  const order = ['engine', 'keyword', 'hash', 'cyber_policy', 'image_safety']
+  for (const key of order) {
+    if (selectedEvents.includes(key)) return key
+  }
+  return selectedEvents.includes('auto_ban') ? 'ban' : 'engine'
+}
+
+function syncChannels(ids, rebuild = false) {
+  const opts = options()
+  const list = $('channels')
+  const existing = [...list.querySelectorAll('.channel')]
+  if (rebuild || existing.length !== opts.length) {
+    list.replaceChildren()
+    for (const item of opts) {
+      const box = document.createElement('div')
+      box.className = 'channel box'
+      box.dataset.id = item.id
+      const label = document.createElement('label')
+      const check = document.createElement('input')
+      check.type = 'checkbox'
+      check.value = item.id
+      const info = document.createElement('span')
+      info.className = 'channel-info'
+      const top = document.createElement('span')
+      top.className = 'channel-top'
+      const name = document.createElement('span')
+      name.className = 'channel-name'
+      name.innerHTML = ICONS[item.kind] + '<span></span>'
+      name.lastElementChild.textContent = item.name
+      const badge = document.createElement('span')
+      badge.className = 'pill'
+      top.append(name, badge)
+      const meta = document.createElement('small')
+      meta.className = 'channel-meta'
+      info.append(top, meta)
+      label.append(check, info)
+      box.append(label)
+      list.append(box)
+    }
+  }
+  for (const item of opts) {
+    const box = list.querySelector(`.channel[data-id="${item.id}"]`)
+    const check = box.querySelector('input[type=checkbox]')
+    const badge = box.querySelector('.pill')
+    const meta = box.querySelector('.channel-meta')
+    const wasSaved = !!saved?.channel_ids.includes(item.id)
+    const wantChecked = ids.includes(item.id) && (item.available || wasSaved)
+    check.checked = wantChecked
+    // Saved disabled channels stay toggleable until saved so accidental uncheck can be undone;
+    // unsaved unavailable channels are strictly disabled to block new subscriptions.
+    check.disabled = !$('enabled').checked || (!item.available && !wasSaved)
+
+    let stateClass = 'ch-idle'
+    let badgeClass = 'pill neutral'
+    let badgeIcon = ICONS.ok
+    let badgeLabel = '可用'
+    let metaText = item.type + ' · 可用'
+
+    if (item.available && wantChecked) {
+      stateClass = 'ch-active'
+      badgeClass = 'pill ok'
+      badgeIcon = ICONS.ok
+      badgeLabel = '可用'
+      metaText = item.type
+    } else if (item.available && !wantChecked) {
+      stateClass = 'ch-idle'
+      badgeClass = 'pill neutral'
+      badgeIcon = ICONS.info
+      badgeLabel = '可用'
+      metaText = item.type + ' · 未订阅'
+    } else if (!item.available && wasSaved && wantChecked) {
+      stateClass = 'ch-paused-kept'
+      badgeClass = 'pill warn'
+      badgeIcon = ICONS.warn
+      badgeLabel = item.reasonText
+      metaText = item.type + ' · 保留订阅'
+    } else if (!item.available && wasSaved && !wantChecked) {
+      stateClass = 'ch-paused-removed'
+      badgeClass = 'pill warn'
+      badgeIcon = ICONS.warn
+      badgeLabel = '待移除'
+      metaText = item.type + ' · ' + item.reasonText + ' · 保存前可重新选回'
+    } else {
+      stateClass = 'ch-unavailable'
+      badgeClass = 'pill neutral'
+      badgeIcon = ICONS.ban
+      badgeLabel = item.reasonText
+      metaText = item.type + ' · 暂不可选'
+    }
+
+    box.className = 'channel box ' + stateClass
+    box.dataset.state = stateClass
+    badge.className = badgeClass
+    badge.innerHTML = badgeIcon + '<span></span>'
+    badge.lastElementChild.textContent = badgeLabel
+    meta.textContent = metaText
+  }
+}
+
+const recordID = () => '#' + (20731 + Object.keys(cases).indexOf($('scenario').value))
+
+function ensureTabVisible(tab) {
+  const nav = $('tabs')
+  if (!nav || !tab) return
+  nav.scrollLeft = Math.max(0, tab.offsetLeft - nav.offsetLeft - (nav.clientWidth - tab.offsetWidth) / 2)
+}
+
+function updateDirtyIndicator() {
+  const dirty = isRulesDirty()
+  $('adminDirtyDot').hidden = !dirty
+  $('adminDirtySr').textContent = dirty ? '（有未保存修改）' : ''
+}
+
+function showConfirm(kind, returnFocusId) {
+  returnFocusAfterConfirm = returnFocusId || null
+  if (kind === 'rules') {
+    $('rulesConfirm').hidden = false
+    $('rulesConfirmKeep').focus()
+  } else {
+    $('systemConfirm').hidden = false
+    $('systemConfirmKeep').focus()
+  }
+}
+
+function hideConfirm(kind) {
+  if (kind === 'rules') $('rulesConfirm').hidden = true
+  if (kind === 'system') $('systemConfirm').hidden = true
+}
+
+function display(next, focus) {
+  page = next
+  for (const key of Object.keys(titles)) $(key).hidden = key !== page
+  $('title').textContent = titles[page]
+  $('header').hidden = page === 'home'
+  $('closeInline').hidden = !['rules', 'user'].includes(page)
+  $('tabs').hidden = !['rules', 'user'].includes(page)
+  $('footer').hidden = page !== 'rules'
+  for (const [tab, panel] of [['adminTab', 'rules'], ['userTab', 'user']]) {
+    $(tab).setAttribute('aria-selected', String(page === panel))
+    $(tab).tabIndex = page === panel ? 0 : -1
+  }
+  if (!['rules', 'user'].includes(page)) hideConfirm('rules')
+  if (page !== 'target') hideConfirm('system')
+  if (page !== 'detail') {
+    $('text').textContent = ''
+    $('record').replaceChildren()
+  }
+  if (page === 'rules' || page === 'user') {
+    ensureTabVisible($(page === 'rules' ? 'adminTab' : 'userTab'))
+  }
+  render()
+  if (focus) $(focus).focus()
+}
+
+function render() {
+  updateDirtyIndicator()
+  if (page === 'target') return renderSystem()
+  if (page !== 'rules') return
+
+  const ids = chosenIDs()
+  syncChannels(ids)
+
+  const dirty = isRulesDirty()
+  if (!dirty) hideConfirm('rules')
+
+  const enabled = $('enabled').checked
+  const opts = options()
+  const noAvailableAtAll = !opts.some(item => item.available)
+  const items = selected()
+  const active = targets()
+  const paused = ids.length > active.length
+
+  // Disabled master toggle: collapse & soften body while preserving all selections.
+  $('disabledBanner').hidden = enabled
+  for (const item of events) item.disabled = !enabled
+  $('preset').disabled = !enabled
+  $('preset').hidden = !enabled
+  $('demoPanel').hidden = !enabled
+  if (!enabled) {
+    $('disabledTitle').textContent = saved.enabled ? '保存后将关闭管理员通知' : '管理员通知已关闭'
+    $('disabledSummary').textContent = `已保留 ${ids.length} 个渠道与 ${items.length} 项事件。重新开启后可继续编辑。`
+    $('toggleRetained').textContent = showRetainedWhenDisabled ? '收起已保留配置' : '查看已保留配置'
+    $('toggleRetained').setAttribute('aria-expanded', String(showRetainedWhenDisabled))
+    $('rulesBody').hidden = !showRetainedWhenDisabled
+    $('rulesBody').classList.add('muted')
+  } else {
+    showRetainedWhenDisabled = false
+    $('rulesBody').hidden = false
+    $('rulesBody').classList.remove('muted')
+  }
+
+  const effective = enabled && items.length ? active.length : 0
+  $('channelStats').textContent = `已选 ${ids.length} 个 · ${dirty ? '保存后' : ''}生效 ${effective} 个`
+  $('channelStats').className = enabled && paused ? 'pill warn num' : 'pill neutral num'
+
+  const onlyBan = items.length === 1 && items[0] === 'auto_ban'
+  $('preset').textContent = onlyBan ? '恢复上次勾选' : '仅自动封禁'
+
+  // Channel availability guidance & nearby validation errors.
+  $('availability').hidden = !enabled || (!noAvailableAtAll && !paused)
+  $('availabilityText').textContent = noAvailableAtAll
+    ? '当前无可用渠道，通知已暂停。恢复渠道后只推送新事件。'
+    : '已跳过停用的渠道。保留订阅后，渠道恢复时只推送新事件。'
+  $('noChannelActions').hidden = !noAvailableAtAll
+  const missingChannel = enabled && !noAvailableAtAll && !active.length
+  $('channelError').hidden = !missingChannel
+  $('channelErrorText').textContent = missingChannel ? '请至少选择一个可用渠道' : ''
+
+  const missingEvents = enabled && items.length === 0
+  $('eventError').hidden = !missingEvents
+  $('eventErrorText').textContent = missingEvents ? '请至少选择一个通知事件' : ''
+
+  const invalid = enabled && (noAvailableAtAll || missingChannel || missingEvents)
+
+  $('save').disabled = !dirty || !!invalid
+  $('cancel').disabled = !dirty
+
+  if (invalid) {
+    $('saved').textContent = noAvailableAtAll ? '通知已暂停' : '请检查订阅设置'
+    $('saved').classList.add('danger')
+  } else if (dirty) {
+    $('saved').textContent = '订阅有未保存的修改'
+    $('saved').classList.remove('danger')
+  } else if (rulesNotice) {
+    $('saved').textContent = rulesNotice
+    $('saved').classList.remove('danger')
+  } else {
+    $('saved').textContent = enabled ? '示例订阅已启用' : '管理员通知已关闭'
+    $('saved').classList.remove('danger')
+  }
+
+  // Message preview (controlled fields only; never exposes raw input, summary or matched keyword).
+  const scenario = $('scenario').value
+  const [kind, cause, action] = cases[scenario]
+  const ban = scenario === 'ban'
+  const byBan = ban && items.includes('auto_ban')
+  const skip = !enabled ? '管理员通知已关闭。已保留当前渠道和事件选择。'
+    : noAvailableAtAll ? '无可用渠道，暂不推送。'
+    : invalid ? '选好渠道和事件后可预览通知。'
+    : kind === 'trusted' ? '白名单用户只留存审核记录，管理员不会收到推送。'
+    : !byBan && !items.includes(kind) ? '当前未订阅此事件。可以勾选对应事件或切换演示场景。'
+    : ''
+
+  $('message').hidden = !!skip
+  $('suppressed').hidden = !skip
+  $('suppressed').textContent = skip
+  $('count').textContent = skip ? '不推送' : active.map(item => item.name).join('、') + ' · 每个渠道 1 条'
+  if (skip) {
+    $('subject').textContent = ''
+    $('facts').textContent = ''
+    return
+  }
+
+  const subject = byBan ? '用户已自动封禁' : scenario === 'observe' ? '观察模式命中' : cause
+  $('subject').textContent = subject + '  ' + recordID()
+  const facts = ['用户 ID 10248', action]
+  if (byBan) facts.push(cause)
+  if (kind === 'engine') facts.push('暴力内容 98.56%')
+  if (['engine', 'keyword'].includes(kind)) facts.push('窗口内违规 ' + (ban ? '5 / 5' : '3 / 5'))
+  $('facts').textContent = facts.join('  ·  ')
+}
+
+function refreshChannelsFromSystem(manual = false) {
+  const keepDraft = chosenIDs()
+  syncChannels(keepDraft, true)
+  render()
+  if (manual) {
+    $('refreshStatus').hidden = false
+    $('refreshStatus').textContent = '已刷新渠道状态。'
+  }
+}
+
+function returnToRulesFromSystem() {
+  syncSystemInputsFromSaved()
+  hideConfirm('system')
+  const keepDraft = chosenIDs()
+  syncChannels(keepDraft, true)
+  $('refreshStatus').hidden = false
+  $('refreshStatus').textContent = isRulesDirty() ? '渠道已更新，订阅草稿已保留。' : '渠道已更新。'
+  display('rules', 'manage')
+}
+
+function requestReturnFromSystem() {
+  if (isSystemDirty()) {
+    showConfirm('system', 'return')
+    return
+  }
+  returnToRulesFromSystem()
+}
+
+function closeToHome() {
+  hideConfirm('rules')
+  const activeNames = options().filter(item => item.available && saved.channel_ids.includes(item.id)).map(item => item.name)
+  $('summary').textContent = !saved.enabled
+    ? '管理员通知已关闭'
+    : !activeNames.length
+      ? '暂无可用通知渠道'
+      : `管理员通知已开启 · ${activeNames.join('、')} · ${saved.events.length} 个事件`
+  display('home', 'open')
+}
+
+function requestCloseRules() {
+  if (isRulesDirty()) {
+    showConfirm('rules', 'close')
+    return
+  }
+  closeToHome()
+}
+
+$('manage').onclick = openSystem
+$('goRestoreChannels').onclick = openSystem
+$('turnOffNotifications').onclick = () => {
+  $('enabled').checked = false
+  rulesNotice = ''
+  render()
+  $('enabled').focus()
+}
+$('refreshChannels').onclick = () => refreshChannelsFromSystem(true)
+$('toggleRetained').onclick = () => {
+  showRetainedWhenDisabled = !showRetainedWhenDisabled
+  render()
+}
+$('return').onclick = requestReturnFromSystem
+$('systemConfirmKeep').onclick = () => {
+  hideConfirm('system')
+  if (returnFocusAfterConfirm && $(returnFocusAfterConfirm)) $(returnFocusAfterConfirm).focus()
+}
+$('systemConfirmDiscard').onclick = returnToRulesFromSystem
+
+$('rulesConfirmKeep').onclick = () => {
+  hideConfirm('rules')
+  const fallback = page === 'user' ? 'userTab' : 'adminTab'
+  const targetId = returnFocusAfterConfirm === 'close' && !document.body.classList.contains('standalone')
+    ? fallback
+    : (returnFocusAfterConfirm || fallback)
+  if ($(targetId)) $(targetId).focus()
+}
+$('rulesConfirmDiscard').onclick = () => {
+  restoreSavedRules()
+  closeToHome()
+}
+
+$('userTab').onclick = () => display('user', 'userTab')
+$('adminTab').onclick = $('open').onclick = () => display('rules', 'adminTab')
+
+$('tabs').onkeydown = event => {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  const enabledTabs = [...$('tabs').querySelectorAll('button:not(:disabled)')]
+  const idx = enabledTabs.indexOf(document.activeElement)
+  if (idx < 0) return
+  event.preventDefault()
+  const next = enabledTabs[(idx + (event.key === 'ArrowRight' ? 1 : -1) + enabledTabs.length) % enabledTabs.length]
+  next.click()
+}
+
+$('rules').onchange = event => {
+  rulesNotice = ''
+  $('refreshStatus').hidden = true
+  if (event.target && event.target.closest('#events')) {
+    const items = selected()
+    if (!scenarioMatchesEvents($('scenario').value, items) && items.length) {
+      $('scenario').value = pickSafeScenario(items)
+    }
+  }
+  render()
+}
+
+$('preset').onclick = () => {
+  rulesNotice = ''
+  const items = selected()
+  const onlyBan = items.length === 1 && items[0] === 'auto_ban'
+  if (!onlyBan) {
+    if (items.length) lastCustomEvents = [...items]
+    for (const item of events) item.checked = item.value === 'auto_ban'
+    $('scenario').value = 'ban'
+  } else {
+    const targetEvents = lastCustomEvents.length && !(lastCustomEvents.length === 1 && lastCustomEvents[0] === 'auto_ban')
+      ? lastCustomEvents
+      : DEFAULT_EVENTS
+    for (const item of events) item.checked = targetEvents.includes(item.value)
+    $('scenario').value = pickSafeScenario(selected())
+  }
+  render()
+}
+
+function templatePreview() {
+  const en = $('locale').value === 'en'
+  $('templateSubject').textContent = en ? '[Sub2API] Risk alert #20731' : '[Sub2API] 管理员风控提醒 #20731'
+  $('templateBody').textContent = en
+    ? 'User ID 10248 · Blocked · Violence 98.56%\nSign in to review the record.'
+    : '用户 ID 10248 · 已拦截 · 暴力内容 98.56%\n请登录管理后台查看审核记录。'
+}
+$('templates').onclick = () => {
+  $('locale').value = $('language').value
+  templatePreview()
+  display('template', 'returnToEmail')
+}
+$('locale').onchange = templatePreview
+$('returnToEmail').onclick = () => display('target', 'templates')
+
+$('inspect').onclick = () => {
+  const [kind, , action, source, text] = cases[$('scenario').value]
+  $('recordTitle').textContent = '审核记录详情 ' + recordID()
+  $('record').replaceChildren()
+  for (const [label, value] of [['时间', '12 月 13 日 00:16'], ['用户', '10248'], ['处理结果', action], ['最高风险', kind === 'engine' ? '暴力内容 / 98.56%' : '—']]) {
+    const item = document.createElement('div')
+    item.className = 'box soft'
+    const dt = document.createElement('dt'), dd = document.createElement('dd')
+    dt.textContent = label
+    dd.textContent = value
+    item.append(dt, dd)
+    $('record').append(item)
+  }
+  $('source').textContent = source
+  $('text').textContent = text
+  $('hint').textContent = kind === 'cyber_policy'
+    ? '此记录未留存全文，仅显示原有摘要。'
+    : '仅展示本次检测使用的文本，已遮蔽识别出的凭据。未保存原始请求或图片。'
+  display('detail', 'back')
+}
+$('back').onclick = () => display('rules', 'inspect')
+
+$('save').onclick = () => {
+  saved = draft()
+  rulesNotice = '风控订阅已保存'
+  hideConfirm('rules')
+  syncChannels(saved.channel_ids)
+  render()
+}
+
+function restoreSavedRules() {
+  $('enabled').checked = saved.enabled
+  for (const item of events) item.checked = saved.events.includes(item.value)
+  syncChannels(saved.channel_ids)
+  if (!scenarioMatchesEvents($('scenario').value, selected()) && selected().length) {
+    $('scenario').value = pickSafeScenario(selected())
+  }
+  hideConfirm('rules')
+}
+
+function cancel() {
+  if (!isRulesDirty()) return
+  restoreSavedRules()
+  rulesNotice = '已放弃未保存的修改'
+  display('rules', 'adminTab')
+}
+$('cancel').onclick = cancel
+
+$('close').onclick = () => {
+  if (page === 'detail') return $('back').click()
+  if (page === 'template') return $('returnToEmail').click()
+  if (page === 'target') return requestReturnFromSystem()
+  requestCloseRules()
+}
+$('closeInline').onclick = requestCloseRules
+
+function handleKeydown(event) {
+  if (event.key !== 'Escape' || page === 'home') return
+  if (!$('rulesConfirm').hidden) return $('rulesConfirmKeep').click()
+  if (!$('systemConfirm').hidden) return $('systemConfirmKeep').click()
+  $('close').click()
+}
+document.onkeydown = handleKeydown
+
+$('themeToggle').onclick = () => {
+  const cur = document.documentElement.getAttribute('data-theme')
+  const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+  const next = cur ? (cur === 'dark' ? 'light' : 'dark') : (prefersDark ? 'light' : 'dark')
+  document.documentElement.setAttribute('data-theme', next)
+}
+
+function reset() {
+  system = {mailOn: true, botOn: true, source: 'ops', language: 'zh'}
+  deliveries = {
+    ch_1: '12 月 13 日 00:16 · 渠道已接受（2 个目标）',
+    ch_2: '12 月 13 日 00:16 · 渠道已接受'
+  }
+  results = {ch_1: null, ch_2: null}
+  lastCustomEvents = [...DEFAULT_EVENTS]
+  showRetainedWhenDisabled = false
+  rulesNotice = ''
+  $('failure').checked = false
+  $('demoPanel').open = false
+  $('systemDemoPanel').open = false
+  $('refreshStatus').hidden = true
+  $('refreshStatus').textContent = ''
+  $('enabled').checked = true
+  for (const item of events) item.checked = DEFAULT_EVENTS.includes(item.value)
+  $('scenario').value = 'engine'
+  const initialChannelIDs = options().filter(item => item.available).map(item => item.id)
+  saved = {enabled: true, channel_ids: [...initialChannelIDs], events: [...DEFAULT_EVENTS]}
+  syncChannels(initialChannelIDs, true)
+  syncSystemInputsFromSaved()
+  hideConfirm('rules')
+  hideConfirm('system')
+  display('rules')
+}
+
+if (location.protocol === 'file:' && window.top === window) document.body.classList.add('standalone')
+$('reset').onclick = reset
+reset()
+</script>
+</body>
+</html>

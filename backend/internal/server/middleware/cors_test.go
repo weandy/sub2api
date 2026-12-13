@@ -75,6 +75,19 @@ func TestCORS_DisallowedOrigin_NoAllowHeaders(t *testing.T) {
 	}
 }
 
+func TestCORSNotificationRevisionHeader(t *testing.T) {
+	cors := CORS(config.CORSConfig{AllowedOrigins: []string{"https://panel.example.org"}})
+	for _, path := range []string{"/api/v1/admin/settings/notification-channels", "/api/v1/admin/risk-control/admin-notifications"} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodOptions, path, nil)
+		c.Request.Header.Set("Origin", "https://panel.example.org")
+		cors(c)
+		assert.Contains(t, w.Header().Get("Access-Control-Allow-Headers"), "If-Match")
+		assert.Contains(t, w.Header().Get("Access-Control-Expose-Headers"), "ETag")
+	}
+}
+
 func TestCORS_AllowedOrigin_HasAllowHeaders(t *testing.T) {
 	cfg := config.CORSConfig{
 		AllowedOrigins:   []string{"https://allowed.example.com"},

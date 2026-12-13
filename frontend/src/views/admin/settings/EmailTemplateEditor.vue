@@ -15,7 +15,7 @@
         <button
           type="button"
           class="btn btn-secondary btn-sm"
-          :disabled="loadingTemplate || previewing || !canPreview"
+          :disabled="busy || !canPreview"
           @click="refreshPreview"
         >
           {{ previewing ? t("admin.settings.emailTemplates.previewing") : t("admin.settings.emailTemplates.preview") }}
@@ -23,7 +23,7 @@
         <button
           type="button"
           class="btn btn-secondary btn-sm"
-          :disabled="loadingTemplate || restoring || !selectedEvent || !selectedLocale"
+          :disabled="busy || !selectedEvent || !selectedLocale"
           @click="restoreOfficial"
         >
           {{ restoring ? t("admin.settings.emailTemplates.restoring") : t("admin.settings.emailTemplates.restoreOfficial") }}
@@ -31,7 +31,7 @@
         <button
           type="button"
           class="btn btn-primary btn-sm"
-          :disabled="loadingTemplate || saving || !canSave"
+          :disabled="busy || !canSave"
           @click="saveTemplate"
         >
           {{ saving ? t("admin.settings.emailTemplates.saving") : t("admin.settings.emailTemplates.save") }}
@@ -60,7 +60,7 @@
               id="email-template-event"
               v-model="selectedEvent"
               class="input"
-              :disabled="loadingTemplate || eventOptions.length === 0"
+              :disabled="busy || eventOptions.length === 0"
             >
               <option
                 v-for="option in eventOptions"
@@ -79,7 +79,7 @@
               id="email-template-locale"
               v-model="selectedLocale"
               class="input"
-              :disabled="loadingTemplate || localeOptions.length === 0"
+              :disabled="busy || localeOptions.length === 0"
             >
               <option
                 v-for="localeOption in localeOptions"
@@ -145,7 +145,8 @@
                 v-model="subject"
                 type="text"
                 class="input"
-                :disabled="loadingTemplate"
+                :disabled="loadingTemplate || saving || restoring"
+                @keydown.enter.prevent
                 :placeholder="t('admin.settings.emailTemplates.subjectPlaceholder')"
               />
             </div>
@@ -159,7 +160,7 @@
                 v-model="html"
                 rows="18"
                 class="input min-h-[28rem] resize-y font-mono text-sm leading-6"
-                :disabled="loadingTemplate"
+                :disabled="loadingTemplate || saving || restoring"
                 :placeholder="t('admin.settings.emailTemplates.htmlPlaceholder')"
               ></textarea>
             </div>
@@ -238,10 +239,18 @@ import type {
   EmailTemplateOption,
 } from "@/api/admin/settings";
 import { useAppStore } from "@/stores";
-import { extractApiErrorMessage } from "@/utils/apiError";
+import type { StepUpController } from "@/composables/useStepUp";
+import { notificationError } from "../notificationFeedback";
 
+const props = defineProps<{ stepUp: StepUpController }>();
 const { t, locale } = useI18n();
 const appStore = useAppStore();
+const adminAlert = "content_moderation.admin_alert";
+
+function showTemplateError(error: unknown) {
+  const message = notificationError(error, "admin.settings.notifications.templateFailed");
+  if (message) appStore.showError(t(message));
+}
 
 const fallbackPlaceholders = [
   "{{site_name}}",
@@ -317,6 +326,7 @@ const loadingTemplate = ref(false);
 const saving = ref(false);
 const previewing = ref(false);
 const restoring = ref(false);
+const busy = computed(() => loadingList.value || loadingTemplate.value || saving.value || restoring.value || previewing.value);
 const eventOptions = ref<EmailTemplateOption[]>([]);
 const localeOptions = ref<string[]>([]);
 const selectedEvent = ref("");
@@ -362,7 +372,7 @@ const eventDisplayMeta: Record<string, EventDisplayMeta> = {
   },
   "subscription.expiry_reminder": {
     label: "订阅到期提醒",
-    timing: "后台任务在订阅仍有效且距离到期剩余 7 天、3 天、1 天时各发送一次，可通过邮件设置中的开关关闭。",
+    timing: "订阅到期前 7 天、3 天、1 天各发送一次，可在「邮件与通知」中关闭。",
     categoryLabel: "订阅",
   },
   "balance.low": {
@@ -381,14 +391,19 @@ const eventDisplayMeta: Record<string, EventDisplayMeta> = {
     categoryLabel: "管理告警",
   },
   "content_moderation.violation_notice": {
-    label: "内容审计违规提醒",
-    timing: "用户请求命中内容审计或风控规则、但尚未被禁用时发送。",
+    label: "用户风控提醒",
+    timing: "用户请求命中内容审计或风控规则、账号尚未禁用时，按用户提醒设置发给该用户。",
     categoryLabel: "风控",
   },
   "content_moderation.account_disabled": {
-    label: "内容审计禁用账号",
-    timing: "内容审计违规次数达到封禁阈值并自动禁用用户账号时发送。",
+    label: "用户账号禁用通知",
+    timing: "内容审计违规次数达到封禁阈值并自动禁用账号时发给该用户。",
     categoryLabel: "风控",
+  },
+  [adminAlert]: {
+    label: "管理员风控提醒",
+    timing: "审核记录写入后，按风控订阅通过所选邮件渠道通知管理员。修改此模板不影响用户邮件。",
+    categoryLabel: "管理告警",
   },
   "ops.alert": {
     label: "运维告警",
@@ -425,7 +440,7 @@ const eventDisplayMetaEn: Record<string, EventDisplayMeta> = {
   },
   "subscription.expiry_reminder": {
     label: "Subscription Expiry Reminder",
-    timing: "Sent by the background job when an active subscription has 7, 3, or 1 day remaining. It can be disabled in Email settings.",
+    timing: "Sent 7, 3, and 1 day before expiry. You can turn this off under Email & Notifications.",
     categoryLabel: "Subscription",
   },
   "balance.low": {
@@ -444,14 +459,19 @@ const eventDisplayMetaEn: Record<string, EventDisplayMeta> = {
     categoryLabel: "Admin",
   },
   "content_moderation.violation_notice": {
-    label: "Risk Control Violation Notice",
-    timing: "Sent when a user request triggers content moderation or risk-control rules but the account is not disabled yet.",
+    label: "User Risk Warning",
+    timing: "Sent to the user when a request triggers moderation rules and the account remains active, if user warnings are enabled.",
     categoryLabel: "Risk Control",
   },
   "content_moderation.account_disabled": {
-    label: "Risk Control Account Disabled",
-    timing: "Sent when content moderation reaches the ban threshold and automatically disables the user account.",
+    label: "User Account Disabled",
+    timing: "Sent to the user when their account is automatically disabled at the violation threshold.",
     categoryLabel: "Risk Control",
+  },
+  [adminAlert]: {
+    label: "Admin Risk Alert",
+    timing: "Sent to admins through subscribed email channels after an audit record is saved. Editing this template leaves user emails unchanged.",
+    categoryLabel: "Admin",
   },
   "ops.alert": {
     label: "Ops Alert",
@@ -522,13 +542,14 @@ const selectedEventOption = computed(() => {
 const selectedEventMeta = computed(() => eventMetaFor(selectedEventOption.value));
 
 const selectedEventDescription = computed(() => {
+  if (selectedEvent.value.startsWith("content_moderation.")) return "";
   return (
     selectedEventOption.value?.description || ""
   );
 });
 
 const placeholderList = computed(() => {
-  const combined = placeholders.value.length
+  const combined = placeholders.value.length || selectedEvent.value === adminAlert
     ? placeholders.value
     : fallbackPlaceholders;
   return Array.from(
@@ -600,6 +621,9 @@ function applyTemplate(template: {
 async function loadTemplate() {
   if (!selectedEvent.value || !selectedLocale.value) return;
   loadingTemplate.value = true;
+  applyTemplate({ subject: "", html: "" });
+  previewSubject.value = "";
+  previewHtml.value = "";
   try {
     const template = await adminAPI.settings.getEmailTemplate(
       selectedEvent.value,
@@ -608,7 +632,7 @@ async function loadTemplate() {
     applyTemplate(template);
     await refreshPreview();
   } catch (err: unknown) {
-    appStore.showError(extractApiErrorMessage(err, t("common.error")));
+    showTemplateError(err);
   } finally {
     loadingTemplate.value = false;
   }
@@ -628,7 +652,7 @@ async function loadTemplateList() {
     initializingSelection.value = false;
   } catch (err: unknown) {
     initializingSelection.value = false;
-    appStore.showError(extractApiErrorMessage(err, t("common.error")));
+    showTemplateError(err);
   } finally {
     loadingList.value = false;
   }
@@ -641,19 +665,17 @@ async function saveTemplate() {
   }
   saving.value = true;
   try {
-    const template = await adminAPI.settings.updateEmailTemplate(
-      selectedEvent.value,
-      selectedLocale.value,
-      {
-        subject: subject.value,
-        html: html.value,
-      },
+    const event = selectedEvent.value;
+    const language = selectedLocale.value;
+    const request = { subject: subject.value, html: html.value };
+    const template = await props.stepUp.run(() =>
+      adminAPI.settings.updateEmailTemplate(event, language, request),
     );
     applyTemplate(template);
     await refreshPreview();
     appStore.showSuccess(t("admin.settings.emailTemplates.saveSuccess"));
   } catch (err: unknown) {
-    appStore.showError(extractApiErrorMessage(err, t("common.error")));
+    showTemplateError(err);
   } finally {
     saving.value = false;
   }
@@ -676,7 +698,9 @@ async function refreshPreview() {
     previewSubject.value = preview.subject;
     previewHtml.value = preview.html;
   } catch (err: unknown) {
-    appStore.showError(extractApiErrorMessage(err, t("common.error")));
+    previewSubject.value = "";
+    previewHtml.value = "";
+    showTemplateError(err);
   } finally {
     previewing.value = false;
   }
@@ -688,15 +712,16 @@ async function restoreOfficial() {
 
   restoring.value = true;
   try {
-    const template = await adminAPI.settings.restoreOfficialEmailTemplate(
-      selectedEvent.value,
-      selectedLocale.value,
+    const event = selectedEvent.value;
+    const language = selectedLocale.value;
+    const template = await props.stepUp.run(() =>
+      adminAPI.settings.restoreOfficialEmailTemplate(event, language),
     );
     applyTemplate(template);
     await refreshPreview();
     appStore.showSuccess(t("admin.settings.emailTemplates.restoreSuccess"));
   } catch (err: unknown) {
-    appStore.showError(extractApiErrorMessage(err, t("common.error")));
+    showTemplateError(err);
   } finally {
     restoring.value = false;
   }

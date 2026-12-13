@@ -41,10 +41,18 @@ func (s *OpsService) GetEmailNotificationConfig(ctx context.Context) (*OpsEmailN
 		return nil, err
 	}
 
-	cfg := &OpsEmailNotificationConfig{}
-	if err := json.Unmarshal([]byte(raw), cfg); err != nil {
+	cfg, err := parseOpsEmailNotificationConfig(raw)
+	if err != nil {
 		// Corrupted JSON should not break ops UI; fall back to defaults.
 		return defaultCfg, nil
+	}
+	return cfg, nil
+}
+
+func parseOpsEmailNotificationConfig(raw string) (*OpsEmailNotificationConfig, error) {
+	cfg := &OpsEmailNotificationConfig{}
+	if err := json.Unmarshal([]byte(raw), cfg); err != nil {
+		return nil, err
 	}
 	normalizeOpsEmailNotificationConfig(cfg)
 	return cfg, nil

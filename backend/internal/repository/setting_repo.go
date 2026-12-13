@@ -130,7 +130,10 @@ func (r *settingRepository) SetMultiple(ctx context.Context, settings map[string
 }
 
 func (r *settingRepository) GetAll(ctx context.Context) (map[string]string, error) {
-	settings, err := r.client.Setting.Query().All(ctx)
+	// The general settings page has no access to notification destinations.
+	settings, err := r.client.Setting.Query().Where(setting.KeyNotIn(
+		service.SettingKeyAdminNotificationChannels, service.SettingKeyRiskControlAdminNotifications,
+	)).All(ctx)
 	if err != nil {
 		return nil, err
 	}

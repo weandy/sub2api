@@ -414,6 +414,8 @@ type ContentModerationLog struct {
 	CategoryScores    map[string]float64           `json:"category_scores"`
 	ThresholdSnapshot map[string]float64           `json:"threshold_snapshot"`
 	InputExcerpt      string                       `json:"input_excerpt"`
+	HasFullText       bool                         `json:"has_full_text"`
+	EncryptedInput    string                       `json:"-"`
 	UpstreamLatencyMS *int                         `json:"upstream_latency_ms,omitempty"`
 	Error             string                       `json:"error"`
 	ViolationCount    int                          `json:"violation_count"`
@@ -426,6 +428,7 @@ type ContentModerationLog struct {
 
 type ContentModerationLogFilter struct {
 	Pagination pagination.PaginationParams
+	LogID      int64
 	Result     string
 	GroupID    *int64
 	Endpoint   string
@@ -490,6 +493,7 @@ type ContentModerationClearHashesResult struct {
 type ContentModerationRepository interface {
 	CreateLog(ctx context.Context, log *ContentModerationLog) error
 	ListLogs(ctx context.Context, filter ContentModerationLogFilter) ([]ContentModerationLog, *pagination.PaginationResult, error)
+	GetLogInputCiphertext(ctx context.Context, id int64) (string, error)
 	// CountFlaggedByUserSince 统计窗口内计入封号的违规次数（排除 hash_block；
 	// excludeCyberPolicy 为 true 时额外排除 cyber_policy 行）。
 	CountFlaggedByUserSince(ctx context.Context, userID int64, since time.Time, excludeCyberPolicy bool) (int, error)
@@ -513,12 +517,14 @@ type ContentModerationHashCache interface {
 type ContentModerationService struct {
 	settingRepo              SettingRepository
 	repo                     ContentModerationRepository
+	inputEncryptor           SecretEncryptor
 	hashCache                ContentModerationHashCache
 	groupRepo                GroupRepository
 	userRepo                 UserRepository
 	proxyRepo                ProxyRepository
 	authCacheInvalidator     APIKeyAuthCacheInvalidator
 	emailService             *EmailService
+	riskAdminNotifier        atomic.Pointer[func(RiskAdminEvent)]
 	httpClient               *http.Client
 	moderationProxyCache     atomic.Pointer[moderationProxyURLCacheEntry]
 	asyncQueueMu             sync.RWMutex
@@ -607,9 +613,24 @@ func NewContentModerationService(
 	authCacheInvalidator APIKeyAuthCacheInvalidator,
 	emailService *EmailService,
 ) *ContentModerationService {
+	return ProvideContentModerationService(settingRepo, repo, hashCache, groupRepo, userRepo, proxyRepo, authCacheInvalidator, emailService, nil)
+}
+
+func ProvideContentModerationService(
+	settingRepo SettingRepository,
+	repo ContentModerationRepository,
+	hashCache ContentModerationHashCache,
+	groupRepo GroupRepository,
+	userRepo UserRepository,
+	proxyRepo ProxyRepository,
+	authCacheInvalidator APIKeyAuthCacheInvalidator,
+	emailService *EmailService,
+	inputEncryptor SecretEncryptor,
+) *ContentModerationService {
 	svc := &ContentModerationService{
 		settingRepo:          settingRepo,
 		repo:                 repo,
+		inputEncryptor:       inputEncryptor,
 		hashCache:            hashCache,
 		groupRepo:            groupRepo,
 		userRepo:             userRepo,
@@ -956,7 +977,6 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 			"user_id", input.UserID,
 			"api_key_id", input.APIKeyID,
 			"group_id", contentModerationLogGroupID(input.GroupID),
-			"group_name", input.GroupName,
 			"endpoint", input.Endpoint,
 			"protocol", input.Protocol)
 		return allow, nil
@@ -966,10 +986,8 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 			"user_id", input.UserID,
 			"api_key_id", input.APIKeyID,
 			"group_id", contentModerationLogGroupID(input.GroupID),
-			"group_name", input.GroupName,
 			"endpoint", input.Endpoint,
-			"protocol", input.Protocol,
-			"model", input.Model)
+			"protocol", input.Protocol)
 		return allow, nil
 	}
 	_, input.riskControlLogOnly = runtimeSnapshot.allowlistedUsers[input.UserID]
@@ -1009,11 +1027,10 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 					"group_id", contentModerationLogGroupID(input.GroupID),
 					"endpoint", input.Endpoint,
 					"protocol", input.Protocol,
-					"keyword_blocking_mode", cfg.KeywordBlockingMode,
-					"keyword", keyword)
+					"keyword_blocking_mode", cfg.KeywordBlockingMode)
 				scores := map[string]float64{contentModerationKeywordCategory: 1.0}
 				log := s.buildLog(input, cfg, ContentModerationActionKeywordBlock, true, contentModerationKeywordCategory, 1.0, scores, keywordText, nil, nil, "")
-				log.MatchedKeyword = keyword
+				log.MatchedKeyword = redactModerationCredentials(keyword)
 				s.enqueueRecord(input, cfg, log, (ContentModerationInput{Text: keywordText}).Hash(), false, true)
 				return &ContentModerationDecision{
 					Allowed:         false,
@@ -1234,7 +1251,6 @@ func (s *ContentModerationService) checkSync(ctx context.Context, input ContentM
 			"user_id", input.UserID,
 			"api_key_id", input.APIKeyID,
 			"group_id", contentModerationLogGroupID(input.GroupID),
-			"group_name", input.GroupName,
 			"endpoint", input.Endpoint,
 			"protocol", input.Protocol,
 			"mode", cfg.Mode,
@@ -2096,9 +2112,8 @@ func (s *ContentModerationService) callModerationOnceWithInput(ctx context.Conte
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("moderation api status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("moderation api status %d", resp.StatusCode)
 	}
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxModerationAPIResponseBytes+1))
 	if err != nil {
@@ -2208,6 +2223,18 @@ func (s *ContentModerationService) buildLog(input ContentModerationCheckInput, c
 		apiKeyID = &input.APIKeyID
 	}
 	mode := cfg.Mode
+	var encryptedInput string
+	if flagged {
+		source := "moderation"
+		switch action {
+		case ContentModerationActionKeywordBlock:
+			source = "keyword"
+		case ContentModerationActionHashBlock:
+			source = "hash"
+		}
+		text = redactModerationCredentials(text)
+		encryptedInput = s.encryptLogInput(source, text)
+	}
 	if input.riskControlLogOnly {
 		mode = ContentModerationModeRiskControlLogOnly
 		action = ContentModerationActionAllow
@@ -2231,6 +2258,7 @@ func (s *ContentModerationService) buildLog(input ContentModerationCheckInput, c
 		CategoryScores:    cloneFloatMap(scores),
 		ThresholdSnapshot: cloneFloatMap(cfg.Thresholds),
 		InputExcerpt:      trimRunes(redactContentModerationSecrets(text), maxModerationExcerptRunes),
+		EncryptedInput:    encryptedInput,
 		UpstreamLatencyMS: latency,
 		QueueDelayMS:      queueDelay,
 		Error:             errText,
@@ -2256,9 +2284,10 @@ func (s *ContentModerationService) persistContentModerationLog(ctx context.Conte
 	}
 	if s.repo != nil {
 		if err := s.repo.CreateLog(ctx, log); err != nil {
-			slog.Warn("content_moderation.create_log_failed", "user_id", contentModerationEmailUserID(log), "endpoint", log.Endpoint, "action", log.Action, "error", err)
+			slog.Warn("content_moderation.create_log_failed", "user_id", contentModerationEmailUserID(log), "action", log.Action)
 			return
 		}
+		s.notifyRiskAdmin(log, cfg, autoBanJustApplied, log.Mode == ContentModerationModeRiskControlLogOnly)
 	}
 }
 
@@ -2312,14 +2341,14 @@ func (s *ContentModerationService) sendFlaggedNotificationSideEffects(ctx contex
 	emailSent := false
 	if cfg.EmailOnHit {
 		if err := s.sendViolationEmail(ctx, cfg, log); err != nil {
-			slog.Warn("content_moderation.email_failed", "user_id", *log.UserID, "email", log.UserEmail, "error", err)
+			slog.Warn("content_moderation.email_failed", "user_id", contentModerationEmailUserID(log))
 		} else {
 			emailSent = true
 		}
 	}
 	if autoBanJustApplied {
 		if err := s.sendAccountDisabledEmail(ctx, cfg, log); err != nil {
-			slog.Warn("content_moderation.ban_email_failed", "user_id", *log.UserID, "email", log.UserEmail, "error", err)
+			slog.Warn("content_moderation.ban_email_failed", "user_id", contentModerationEmailUserID(log))
 		} else {
 			emailSent = true
 		}
@@ -2344,7 +2373,7 @@ func (s *ContentModerationService) sendViolationEmail(ctx context.Context, cfg *
 			if !shouldFallbackNotificationEmail(err) {
 				return err
 			}
-			slog.Warn("template content moderation violation email failed; falling back to built-in body", "log_id", log.ID, "recipient_hash", notificationEmailHash(log.UserEmail), "err", err.Error())
+			slog.Warn("template content moderation violation email failed; falling back to built-in body", "log_id", log.ID)
 		}
 	}
 	subject := fmt.Sprintf("[%s] 账户风控提醒 / Risk Control Notice", sanitizeEmailHeader(siteName))
@@ -2369,7 +2398,7 @@ func (s *ContentModerationService) sendAccountDisabledEmail(ctx context.Context,
 			if !shouldFallbackNotificationEmail(err) {
 				return err
 			}
-			slog.Warn("template content moderation disabled email failed; falling back to built-in body", "log_id", log.ID, "recipient_hash", notificationEmailHash(log.UserEmail), "err", err.Error())
+			slog.Warn("template content moderation disabled email failed; falling back to built-in body", "log_id", log.ID)
 		}
 	}
 	subject := fmt.Sprintf("[%s] 账户已被禁用 / Account Disabled", sanitizeEmailHeader(siteName))
@@ -3425,9 +3454,9 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 		Flagged:         true,
 		HighestCategory: "cyber_policy",
 		HighestScore:    1.0,
-		Error:           trimRunes(redactContentModerationSecrets(errBody), maxModerationExcerptRunes*4),
-		CreatedAt:       time.Now(),
+		Error:           trimRunes(redactContentModerationSecrets(redactModerationCredentials(errBody)), maxModerationExcerptRunes*4),
 	}
+	recordedAt := time.Now()
 	// 开关开时 cyber_policy 不参与封号计数：当次不判定（此处跳过），
 	// 历史行由 CountFlaggedByUserSince 的 excludeCyberPolicy 排除。
 	autoBanned := false
@@ -3441,18 +3470,24 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 	logPersisted := true
 	if err := s.repo.CreateLog(ctx, log); err != nil {
 		logPersisted = false
-		slog.Warn("content_moderation.cyber_create_log_failed", "user_id", in.UserID, "error", err)
+		slog.Warn("content_moderation.cyber_create_log_failed", "user_id", in.UserID)
+	} else if !in.LogOnly {
+		_, trusted := runtimeSnapshot.allowlistedUsers[in.UserID]
+		s.notifyRiskAdmin(log, cfg, autoBanned, trusted)
 	}
 	emailSent := false
 	if !in.LogOnly && s.emailService != nil && strings.TrimSpace(log.UserEmail) != "" {
+		if log.CreatedAt.IsZero() {
+			log.CreatedAt = recordedAt
+		}
 		if err := s.sendCyberPolicyEmail(ctx, log); err != nil {
-			slog.Warn("content_moderation.cyber_email_failed", "user_id", in.UserID, "error", err)
+			slog.Warn("content_moderation.cyber_email_failed", "user_id", in.UserID)
 		} else {
 			emailSent = true
 		}
 		if autoBanned {
 			if err := s.sendAccountDisabledEmail(ctx, cfg, log); err != nil {
-				slog.Warn("content_moderation.cyber_ban_email_failed", "user_id", in.UserID, "error", err)
+				slog.Warn("content_moderation.cyber_ban_email_failed", "user_id", in.UserID)
 			} else {
 				emailSent = true
 			}
@@ -3489,7 +3524,7 @@ func (s *ContentModerationService) sendCyberPolicyEmail(ctx context.Context, log
 		if !shouldFallbackNotificationEmail(err) {
 			return err
 		}
-		slog.Warn("template cyber policy email failed; falling back", "err", err.Error())
+		slog.Warn("template cyber policy email failed; falling back", "log_id", log.ID)
 	}
 	subject := fmt.Sprintf("[%s] 网络安全策略拦截 / Cyber Policy Notice", sanitizeEmailHeader(siteName))
 	return s.emailService.SendEmail(ctx, log.UserEmail, subject, buildCyberPolicyNoticeEmailBody(siteName, log))

@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	ratelimit "github.com/Wei-Shaw/sub2api/internal/middleware"
 	"github.com/gin-gonic/gin"
 	"github.com/google/wire"
 )
@@ -25,4 +26,5 @@ var ProviderSet = wire.NewSet(
 	NewAPIKeyAuthMiddleware,
 	NewAuditLogMiddleware,
 	NewStepUpAuthMiddleware,
+	ratelimit.NewRateLimiter,
 )

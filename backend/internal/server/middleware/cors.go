@@ -104,7 +104,12 @@ func CORS(cfg config.CORSConfig) gin.HandlerFunc {
 			if allowCredentials {
 				c.Writer.Header().Set("Access-Control-Allow-Credentials", "true")
 			}
-			c.Writer.Header().Set("Access-Control-Allow-Headers", allowHeadersValue)
+			headers := allowHeadersValue
+			switch c.Request.URL.Path {
+			case "/api/v1/admin/settings/notification-channels", "/api/v1/admin/risk-control/admin-notifications":
+				headers += ", If-Match"
+			}
+			c.Writer.Header().Set("Access-Control-Allow-Headers", headers)
 			c.Writer.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT, DELETE, PATCH")
 			c.Writer.Header().Set("Access-Control-Expose-Headers", "ETag, Server-Timing, WWW-Authenticate")
 			c.Writer.Header().Set("Access-Control-Max-Age", "86400")

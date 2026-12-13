@@ -330,6 +330,28 @@ describe('API Client', () => {
   // --- 401 Token 刷新 ---
 
   describe('401 Token 刷新', () => {
+    it.each([false, true])('会话失效只保留本站审核记录编号（有刷新凭据 %s）', async (hasRefresh) => {
+      const original = window.location
+      const location = { ...original, pathname: '/admin/risk-control', search: '?extra=private&log_id=7', href: '' }
+      Object.defineProperty(window, 'location', { value: location, writable: true })
+      try {
+        localStorage.setItem('auth_token', 'expired')
+        if (hasRefresh) {
+          localStorage.setItem('refresh_token', 'expired')
+          const refresh = await import('@/api/tokenRefresh')
+          vi.spyOn(refresh, 'refreshAuthTokens').mockRejectedValueOnce(new Error('Refresh refused'))
+        }
+        apiClient.defaults.adapter = vi.fn().mockRejectedValueOnce({
+          response: { status: 401, data: { code: 'TOKEN_EXPIRED' } },
+          config: { url: '/admin/risk-control/logs', headers: {} },
+        })
+        await expect(apiClient.get('/admin/risk-control/logs')).rejects.toMatchObject({ status: 401 })
+        expect(location.href).toBe('/login?redirect=%2Fadmin%2Frisk-control%3Flog_id%3D7')
+      } finally {
+        Object.defineProperty(window, 'location', { value: original, writable: true })
+      }
+    })
+
     it('无 refresh_token 时 401 清除 localStorage', async () => {
       localStorage.setItem('auth_token', 'expired-token')
       // 不设置 refresh_token

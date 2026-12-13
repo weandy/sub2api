@@ -85,6 +85,10 @@ func (r *contentModerationTestRepo) CreateLog(ctx context.Context, log *ContentM
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if log != nil {
+		log.ID = int64(len(r.logs) + 1)
+		if log.CreatedAt.IsZero() {
+			log.CreatedAt = time.Now()
+		}
 		r.logs = append(r.logs, *log)
 	}
 	return nil
@@ -92,6 +96,15 @@ func (r *contentModerationTestRepo) CreateLog(ctx context.Context, log *ContentM
 
 func (r *contentModerationTestRepo) ListLogs(ctx context.Context, filter ContentModerationLogFilter) ([]ContentModerationLog, *pagination.PaginationResult, error) {
 	return nil, nil, nil
+}
+
+func (r *contentModerationTestRepo) GetLogInputCiphertext(_ context.Context, id int64) (string, error) {
+	for _, log := range r.snapshotLogs() {
+		if log.ID == id && log.Flagged {
+			return log.EncryptedInput, nil
+		}
+	}
+	return "", nil
 }
 
 func (r *contentModerationTestRepo) CountFlaggedByUserSince(ctx context.Context, userID int64, since time.Time, excludeCyberPolicy bool) (int, error) {

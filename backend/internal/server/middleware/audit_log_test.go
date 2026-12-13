@@ -62,6 +62,64 @@ func (r *auditCaptureRepository) DeleteBefore(context.Context, time.Time, int) (
 	return 0, nil
 }
 
+func TestContentModerationLogInputReadAuditsIDOnly(t *testing.T) {
+	repo := &auditCaptureRepository{}
+	audit := service.NewAuditLogService(repo, nil)
+	audit.Start()
+	router := gin.New()
+	router.Use(gin.HandlerFunc(NewAuditLogMiddleware(audit)))
+	router.GET("/api/v1/admin/risk-control/logs/:id/input", func(ctx *gin.Context) {
+		ctx.Set(string(ContextKeyUser), AuthSubject{UserID: 77})
+		ctx.JSON(http.StatusOK, gin.H{"text": "private-canary"})
+	})
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/admin/risk-control/logs/42/input", nil))
+	audit.Stop()
+	require.Len(t, repo.logs, 1)
+	entry := repo.logs[0]
+	require.Equal(t, "admin.risk_control.input.read", entry.Action)
+	require.EqualValues(t, 77, *entry.ActorUserID)
+	require.Empty(t, entry.RequestBody)
+	require.Equal(t, map[string]string{"id": "42"}, entry.Extra["params"])
+	require.NotContains(t, entry.Extra, "text")
+}
+
+func TestAdminNotificationsAuditReadsAndOmitWriteBodies(t *testing.T) {
+	repo := &auditCaptureRepository{}
+	audit := service.NewAuditLogService(repo, nil)
+	audit.Start()
+	r := gin.New()
+	r.Use(gin.HandlerFunc(NewAuditLogMiddleware(audit)))
+	endpoints := []struct{ method, path, query string }{
+		{"GET", "/settings/notification-channels", ""},
+		{"GET", "/settings/notification-channels/options", ""},
+		{"GET", "/risk-control/admin-notifications", ""},
+		{"GET", "/risk-control/logs", "?log_id=8"},
+		{"PUT", "/settings/notification-channels", ""},
+		{"PUT", "/risk-control/admin-notifications", ""},
+		{"POST", "/settings/notification-channels/:id/test", ""},
+	}
+	for _, endpoint := range endpoints {
+		path := "/api/v1/admin" + endpoint.path
+		r.Handle(endpoint.method, path, func(c *gin.Context) {
+			c.JSON(200, gin.H{"value": "private-canary"})
+		})
+		body := bytes.NewBufferString(`{"bot_token":"private-canary","other":"private-canary"}`)
+		req := httptest.NewRequest(endpoint.method, path+endpoint.query, body)
+		r.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	audit.Stop()
+	require.Len(t, repo.logs, len(endpoints))
+	for _, entry := range repo.logs {
+		require.NotEmpty(t, entry.Action)
+		if entry.Method != http.MethodGet {
+			require.Equal(t, "<credential-bearing body omitted>", entry.RequestBody)
+		} else {
+			require.Empty(t, entry.RequestBody)
+		}
+		require.NotContains(t, entry.Extra, "value")
+	}
+}
+
 func TestPromptAuditAdminOperationsUseOmittedBodiesAndAllowlistedDetails(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	repository := &auditCaptureRepository{}

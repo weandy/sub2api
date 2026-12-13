@@ -224,6 +224,7 @@ export interface ContentModerationLog {
   category_scores: Record<string, number>
   threshold_snapshot: Record<string, number>
   input_excerpt: string
+  has_full_text?: boolean
   upstream_latency_ms: number | null
   error: string
   violation_count: number
@@ -234,11 +235,17 @@ export interface ContentModerationLog {
   created_at: string
 }
 
+export interface ContentModerationLogInput {
+  source: 'moderation' | 'keyword' | 'hash' | 'image_prompt'
+  text: string
+}
+
 export type UpdateModerationEngineConfig = Pick<UpdateContentModerationConfig,
   'base_url' | 'model' | 'proxy_id' | 'api_keys' | 'api_keys_mode' | 'delete_api_key_hashes' |
   'clear_api_key' | 'timeout_ms' | 'retry_count' | 'thresholds'>
 
 export interface ListContentModerationLogsParams {
+  log_id?: number
   page?: number
   page_size?: number
   result?: string
@@ -313,11 +320,17 @@ export async function testAPIKeys(
 }
 
 export async function listLogs(
-  params: ListContentModerationLogsParams = {}
+  params: ListContentModerationLogsParams = {},
+  signal?: AbortSignal
 ): Promise<ContentModerationLogsResponse> {
   const { data } = await apiClient.get<ContentModerationLogsResponse>('/admin/risk-control/logs', {
-    params,
+    params, signal,
   })
+  return data
+}
+
+export async function getLogInput(id: number, signal: AbortSignal): Promise<ContentModerationLogInput> {
+  const { data } = await apiClient.get<ContentModerationLogInput>(`/admin/risk-control/logs/${id}/input`, { signal })
   return data
 }
 
@@ -347,6 +360,7 @@ export const riskControlAPI = {
   getStatus,
   testAPIKeys,
   listLogs,
+  getLogInput,
   unbanUser,
   deleteFlaggedHash,
   clearFlaggedHashes,

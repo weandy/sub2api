@@ -6,12 +6,21 @@ import type { DOMWrapper, VueWrapper } from '@vue/test-utils'
 import RiskControlView from '../RiskControlView.vue'
 import type { ContentModerationAPIKeyStatus, ContentModerationConfig, ContentModerationLog, UpdateContentModerationConfig } from '@/api/admin/riskControl'
 
+vi.mock('vue-router', async importOriginal => ({
+  ...await importOriginal<typeof import('vue-router')>(),
+  useRoute: () => ({ query: {} }),
+  useRouter: () => ({ replace: vi.fn() }),
+  onBeforeRouteLeave: vi.fn()
+}))
+vi.mock('@/stores/adminCompliance', () => ({ useAdminComplianceStore: () => ({ shouldShow: false }) }))
+
 const {
   getConfig,
   updateConfig,
   searchAccounts,
   getStatus,
   listLogs,
+  getLogInput,
   getGroups,
   getProxies,
   testAPIKeys,
@@ -23,6 +32,7 @@ const {
   searchAccounts: vi.fn(),
   getStatus: vi.fn(),
   listLogs: vi.fn(),
+  getLogInput: vi.fn(),
   getGroups: vi.fn(),
   getProxies: vi.fn(),
   testAPIKeys: vi.fn(),
@@ -30,14 +40,22 @@ const {
   showSuccess: vi.fn(),
 }))
 
+const notifications = vi.hoisted(() => ({
+  getSubscription: vi.fn(),
+  listOptions: vi.fn(),
+  saveSubscription: vi.fn(),
+}))
+
 vi.mock('@/api/admin', () => ({
   adminAPI: {
+    notifications,
     riskControl: {
       getConfig,
       updateConfig,
       searchAccounts,
       getStatus,
       listLogs,
+      getLogInput,
       testAPIKeys,
       deleteFlaggedHash: vi.fn(),
       clearFlaggedHashes: vi.fn(),
@@ -204,6 +222,7 @@ describe('admin RiskControlView', () => {
     searchAccounts.mockReset()
     getStatus.mockReset()
     listLogs.mockReset()
+    getLogInput.mockReset()
     getGroups.mockReset()
     showError.mockReset()
     showSuccess.mockReset()
@@ -224,6 +243,51 @@ describe('admin RiskControlView', () => {
       api_key_masks: [],
       api_key_statuses: [],
     }))
+  })
+
+  it('preserves drafts across arrow navigation and independent saves, and guards closing from any tab', async () => {
+    notifications.getSubscription.mockResolvedValue({
+      data: { enabled: true, channel_ids: ['ch_1'], events: ['engine', 'auto_ban'] }, etag: '"5"',
+    })
+    notifications.listOptions.mockResolvedValue([{ id: 'ch_1', name: 'Team', type: 'telegram', available: true }])
+    notifications.saveSubscription.mockImplementation(async data => ({ data, etag: '"6"' }))
+    const wrapper = mount(RiskControlView, {
+      global: { stubs: { AppLayout: AppLayoutStub, BaseDialog: BaseDialogStub, Icon: true, Select: true,
+        Toggle: true, Pagination: true, ProxySelector: true, TotpStepUpDialog: true, ConfirmDialog: true } },
+    })
+    await flushPromises()
+    await findButtonByText(wrapper, 'admin.riskControl.openSettings').trigger('click')
+    await wrapper.get('[data-test="audit-model"]').setValue('draft-model')
+    await wrapper.get('#moderation-tab-response').trigger('click')
+    await wrapper.get('#moderation-tab-response').trigger('keydown', { key: 'ArrowRight' })
+    await flushPromises()
+    const adminTab = wrapper.get('#moderation-tab-adminNotifications')
+    expect(adminTab.attributes('aria-selected')).toBe('true')
+    await wrapper.get('input[value="keyword"]').setValue(true)
+    expect(wrapper.findAll('[data-test="draft-indicator"]')).toHaveLength(2)
+    await wrapper.get('[data-test="save-subscription"]').trigger('click')
+    await flushPromises()
+    expect(updateConfig).not.toHaveBeenCalled()
+    expect(notifications.saveSubscription).toHaveBeenCalledWith({
+      enabled: true, channel_ids: ['ch_1'], events: ['engine', 'keyword', 'auto_ban'],
+    }, '"5"')
+    await wrapper.get('input[value="hash"]').setValue(true)
+    await adminTab.trigger('keydown', { key: 'Home' })
+    expect(wrapper.get<HTMLInputElement>('[data-test="audit-model"]').element.value).toBe('draft-model')
+    await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
+    await flushPromises()
+    expect(updateConfig.mock.lastCall?.[0]).not.toHaveProperty('channel_ids')
+    expect(adminTab.get('[data-test="draft-indicator"]').exists()).toBe(true)
+    await findButtonByText(wrapper, 'common.cancel').trigger('click')
+    const confirm = wrapper.getComponent({ name: 'ConfirmDialog' })
+    expect(confirm.props('show')).toBe(true)
+    confirm.vm.$emit('cancel')
+    await adminTab.trigger('click')
+    expect(wrapper.get<HTMLInputElement>('input[value="hash"]').element.checked).toBe(true)
+    await wrapper.get('[data-test="discard-subscription"]').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('input[value="hash"]').element.checked).toBe(false)
+    expect(wrapper.get<HTMLInputElement>('input[value="keyword"]').element.checked).toBe(true)
+    wrapper.unmount()
   })
 
   it.each(['openai', 'typesafe'] as const)('shows the selected draft engine keys while %s remains active', async (activeEngine) => {
@@ -260,6 +324,57 @@ describe('admin RiskControlView', () => {
     expect(keyPanel().text()).toContain(profiles[activeEngine].api_key_statuses[0].masked)
     expect(keyPanel().text()).not.toContain(profiles[otherEngine].api_key_statuses[0].masked)
     expect(updateConfig).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('loads text only for the selected hit and clears it on close', async () => {
+    const records = [
+      { id: 1, flagged: true, has_full_text: true, input_excerpt: 'hit summary' },
+      { id: 2, flagged: true, input_excerpt: 'legacy summary' },
+      { id: 3, flagged: false, input_excerpt: 'pass summary' },
+    ].map(row => ({ ...row, action: 'allow', highest_score: 0, created_at: '2026-11-27T00:00:00Z' }))
+    listLogs.mockResolvedValue({ items: records, total: 3, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mount(RiskControlView, { global: { stubs: { AppLayout: AppLayoutStub, BaseDialog: BaseDialogStub, Icon: true, Select: true, Toggle: true, Pagination: true, ModelWhitelistSelector: ModelWhitelistSelectorStub, ProxySelector: true } } })
+    await flushPromises()
+    expect(getLogInput).not.toHaveBeenCalled()
+    const text = '字'.repeat(300) + '<b>private-canary</b>'
+    getLogInput.mockResolvedValueOnce({ source: 'keyword', text })
+    await findButtonByText(wrapper, 'hit summary').trigger('click')
+    await flushPromises()
+    expect(getLogInput).toHaveBeenCalledWith(1, expect.any(AbortSignal))
+    expect(wrapper.text()).toContain('admin.riskControl.inputSource.keyword')
+    expect(wrapper.get('pre').text()).toBe(text)
+    expect(wrapper.find('pre b').exists()).toBe(false)
+    expect(wrapper.get('table').text()).not.toContain('private-canary')
+    await findButtonByText(wrapper, 'common.close').trigger('click')
+    expect(wrapper.text()).not.toContain('private-canary')
+
+    await findButtonByText(wrapper, 'legacy summary').trigger('click')
+    expect(wrapper.text()).toContain('admin.riskControl.inputSummaryOnly')
+    expect(wrapper.get('pre').text()).toBe('legacy summary')
+    await findButtonByText(wrapper, 'common.close').trigger('click')
+    await findButtonByText(wrapper, 'pass summary').trigger('click')
+    expect(wrapper.get('pre').text()).toBe('pass summary')
+    expect(getLogInput).toHaveBeenCalledTimes(1)
+    await findButtonByText(wrapper, 'common.close').trigger('click')
+
+    getLogInput.mockRejectedValueOnce(new Error('unavailable'))
+    await findButtonByText(wrapper, 'hit summary').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('admin.riskControl.inputLoadFailed')
+    expect(wrapper.get('pre').text()).toBe('hit summary')
+    await findButtonByText(wrapper, 'common.close').trigger('click')
+
+    let finish!: (result: { source: string; text: string }) => void
+    getLogInput.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await findButtonByText(wrapper, 'hit summary').trigger('click')
+    expect(wrapper.text()).toContain('admin.riskControl.inputLoading')
+    await findButtonByText(wrapper, 'common.close').trigger('click')
+    expect(getLogInput.mock.lastCall?.[1].aborted).toBe(true)
+    await findButtonByText(wrapper, 'legacy summary').trigger('click')
+    finish({ source: 'keyword', text })
+    await flushPromises()
+    expect(wrapper.get('pre').text()).toBe('legacy summary')
     wrapper.unmount()
   })
 

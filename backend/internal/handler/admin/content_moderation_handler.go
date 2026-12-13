@@ -7,6 +7,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
@@ -167,6 +168,21 @@ func (h *ContentModerationHandler) GetStatus(c *gin.Context) {
 }
 
 func (h *ContentModerationHandler) ListLogs(c *gin.Context) {
+	if ids, exists := c.GetQueryArray("log_id"); exists {
+		if !requireModerationAdminSession(c) {
+			return
+		}
+		id, err := strconv.ParseInt(ids[0], 10, 64)
+		if len(ids) != 1 || err != nil || id <= 0 || id > 1<<53-1 || strconv.FormatInt(id, 10) != ids[0] {
+			response.BadRequest(c, "Invalid log ID")
+			return
+		}
+		h.respondLogs(c, service.ContentModerationLogFilter{
+			LogID:      id,
+			Pagination: pagination.PaginationParams{Page: 1, PageSize: 1, SortOrder: pagination.SortOrderDesc},
+		})
+		return
+	}
 	page, pageSize := response.ParsePagination(c)
 	filter := service.ContentModerationLogFilter{
 		Pagination: pagination.PaginationParams{
@@ -205,12 +221,43 @@ func (h *ContentModerationHandler) ListLogs(c *gin.Context) {
 		}
 		filter.To = &t
 	}
+	h.respondLogs(c, filter)
+}
+
+func (h *ContentModerationHandler) respondLogs(c *gin.Context, filter service.ContentModerationLogFilter) {
 	items, pageResult, err := h.service.ListLogs(c.Request.Context(), filter)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 	response.Paginated(c, items, pageResult.Total, pageResult.Page, pageResult.PageSize)
+}
+
+func requireModerationAdminSession(c *gin.Context) bool {
+	c.Header("Cache-Control", "no-store")
+	role, ok := middleware.GetUserRoleFromContext(c)
+	if !ok || role != service.RoleAdmin || c.GetString("auth_method") != service.AuditAuthMethodJWT {
+		response.Forbidden(c, "Admin session required")
+		return false
+	}
+	return true
+}
+
+func (h *ContentModerationHandler) GetLogInput(c *gin.Context) {
+	if !requireModerationAdminSession(c) {
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid log ID")
+		return
+	}
+	input, err := h.service.GetLogInput(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, input)
 }
 
 func (h *ContentModerationHandler) UnbanUser(c *gin.Context) {
