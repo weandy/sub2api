@@ -24,6 +24,14 @@ type notificationHandlerStub struct {
 	sent, saved      int
 }
 
+func (s *notificationHandlerStub) Channels(context.Context) (service.NotificationChannelsView, int64, error) {
+	return service.NotificationChannelsView{Channels: []service.NotificationChannelView{}}, 3, nil
+}
+
+func (s *notificationHandlerStub) Subscription(context.Context) (service.RiskNotificationSubscription, int64, error) {
+	return service.RiskNotificationSubscription{ChannelIDs: []string{}, Events: []string{"engine", "auto_ban"}}, 0, nil
+}
+
 func (s *notificationHandlerStub) SaveSubscription(_ context.Context, version int64, input service.RiskNotificationSubscription) (service.RiskNotificationSubscription, int64, error) {
 	if version != 0 {
 		return service.RiskNotificationSubscription{}, 0, infraerrors.Conflict("CHANGED", "Reload")
@@ -88,7 +96,25 @@ func TestAdminNotificationHandlerStrictWritesAndTestLimits(t *testing.T) {
 	require.Zero(t, stub.saved)
 	rec := request("/subscription", `"0"`, sub, 200)
 	require.Equal(t, `"1"`, rec.Header().Get("ETag"))
+	require.Equal(t, "1", rec.Header().Get("X-Notification-Version"))
 	require.JSONEq(t, `{"code":0,"message":"success","data":`+sub+`}`, rec.Body.String())
+
+	r.GET("/subscription", h.Subscription)
+	r.GET("/channels", h.Channels)
+	for _, tc := range []struct {
+		path    string
+		etag    string
+		version string
+	}{
+		{path: "/subscription", etag: `"0"`, version: "0"},
+		{path: "/channels", etag: `"3"`, version: "3"},
+	} {
+		getRec := httptest.NewRecorder()
+		r.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		require.Equal(t, http.StatusOK, getRec.Code)
+		require.Equal(t, tc.etag, getRec.Header().Get("ETag"))
+		require.Equal(t, tc.version, getRec.Header().Get("X-Notification-Version"))
+	}
 	const id = "ch_0123456789abcdef0123456789abcdef"
 	const testPath = "/channels/" + id + "/test"
 	request("/channels/ch_2/test", "", `{"version":2}`, 400)

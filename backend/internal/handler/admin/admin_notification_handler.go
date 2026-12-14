@@ -45,8 +45,15 @@ func notificationInput(c *gin.Context, target any) bool {
 	return decoder.Decode(target) == nil && decoder.Decode(new(any)) == io.EOF
 }
 
+const notificationVersionHeader = "X-Notification-Version"
+
 func notificationETag(version int64) string {
 	return `"` + strconv.FormatInt(version, 10) + `"`
+}
+
+func writeNotificationVersion(c *gin.Context, version int64) {
+	c.Header("ETag", notificationETag(version))
+	c.Header(notificationVersionHeader, strconv.FormatInt(version, 10))
 }
 
 func notificationVersion(c *gin.Context) (int64, bool) {
@@ -98,7 +105,7 @@ func (h *AdminNotificationHandler) channelResponse(c *gin.Context, view service.
 		notificationError(c, err)
 		return
 	}
-	c.Header("ETag", notificationETag(version))
+	writeNotificationVersion(c, version)
 	response.Success(c, struct {
 		service.NotificationChannelsView
 		LastResults map[string]service.NotificationDeliveryResult `json:"last_results"`
@@ -111,7 +118,7 @@ func (h *AdminNotificationHandler) Subscription(c *gin.Context) {
 		notificationError(c, err)
 		return
 	}
-	c.Header("ETag", notificationETag(version))
+	writeNotificationVersion(c, version)
 	response.Success(c, sub)
 }
 
@@ -127,7 +134,7 @@ func (h *AdminNotificationHandler) SaveSubscription(c *gin.Context) {
 		notificationError(c, err)
 		return
 	}
-	c.Header("ETag", notificationETag(version))
+	writeNotificationVersion(c, version)
 	response.Success(c, sub)
 }
 

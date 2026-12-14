@@ -55,8 +55,38 @@ describe('admin notification wire contract', () => {
     expect(updated.etag).toBe('"9007199254740994"')
   })
 
-  it.each([undefined, '0', 'W/"1"', '"-1"', '""'])('rejects a missing or malformed ETag %s', async etag => {
+  it('normalizes proxy-weakened ETags back to strong If-Match headers', async () => {
+    client.get.mockResolvedValueOnce({ headers: { etag: 'W/"0"' }, data: { enabled: false, channel_ids: [], events: [] } })
+    client.put.mockResolvedValueOnce({ headers: { etag: 'W/"1"' }, data: { enabled: true, channel_ids: ['ch_1'], events: ['engine'] } })
+    const initial = await notificationsAPI.getSubscription()
+    expect(initial.etag).toBe('"0"')
+    const updated = await notificationsAPI.saveSubscription(
+      { enabled: true, channel_ids: ['ch_1'], events: ['engine'] }, initial.etag
+    )
+    expect(client.put).toHaveBeenCalledWith(
+      subscription, { enabled: true, channel_ids: ['ch_1'], events: ['engine'] }, { headers: { 'If-Match': '"0"' } }
+    )
+    expect(updated.etag).toBe('"1"')
+  })
+
+  it('falls back to X-Notification-Version when a proxy strips ETag', async () => {
+    client.get
+      .mockResolvedValueOnce({ headers: { 'x-notification-version': '0' }, data: { enabled: false, channel_ids: [], events: [] } })
+      .mockResolvedValueOnce({ headers: { 'X-Notification-Version': '12' }, data: { channels: [] } })
+    const sub = await notificationsAPI.getSubscription()
+    const ch = await notificationsAPI.getChannels()
+    expect(sub.etag).toBe('"0"')
+    expect(ch.etag).toBe('"12"')
+  })
+
+  it.each([undefined, '0', '"-1"', '""', '"01"', 'W/"-1"', 'W/"01"'])('rejects a missing or malformed ETag %s', async etag => {
     client.get.mockResolvedValue({ headers: { etag }, data: {} })
+    await expect(notificationsAPI.getSubscription()).rejects.toThrow()
+    await expect(notificationsAPI.getChannels()).rejects.toThrow()
+  })
+
+  it.each(['', '-1', '01', 'abc'])('rejects a malformed X-Notification-Version %s when ETag is stripped', async version => {
+    client.get.mockResolvedValue({ headers: { 'x-notification-version': version }, data: {} })
     await expect(notificationsAPI.getSubscription()).rejects.toThrow()
     await expect(notificationsAPI.getChannels()).rejects.toThrow()
   })

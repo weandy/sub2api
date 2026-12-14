@@ -85,6 +85,7 @@ func TestCORSNotificationRevisionHeader(t *testing.T) {
 		cors(c)
 		assert.Contains(t, w.Header().Get("Access-Control-Allow-Headers"), "If-Match")
 		assert.Contains(t, w.Header().Get("Access-Control-Expose-Headers"), "ETag")
+		assert.Contains(t, w.Header().Get("Access-Control-Expose-Headers"), "X-Notification-Version")
 	}
 }
 

@@ -58,10 +58,21 @@ export interface Versioned<T> {
 const channelsPath = '/admin/settings/notification-channels'
 const subscriptionPath = '/admin/risk-control/admin-notifications'
 
+const strongOrWeakVersionTag = /^(?:W\/)?"(0|[1-9]\d*)"$/
+const numericVersionHeader = /^(0|[1-9]\d*)$/
+
 function versioned<T>({ headers, data }: AxiosResponse<T>): Versioned<T> {
-  const etag = headers.etag ?? headers.ETag
-  if (typeof etag !== 'string' || !/^"\d+"$/.test(etag)) throw new Error('Invalid notification ETag')
-  return { data, etag }
+  const rawEtag = headers.etag ?? headers.ETag
+  if (rawEtag !== undefined && rawEtag !== null) {
+    const match = typeof rawEtag === 'string' ? strongOrWeakVersionTag.exec(rawEtag.trim()) : null
+    if (!match) throw new Error('Invalid notification ETag')
+    return { data, etag: `"${match[1]}"` }
+  }
+  const rawVersion = headers['x-notification-version'] ?? headers['X-Notification-Version']
+  if (typeof rawVersion === 'string' && numericVersionHeader.test(rawVersion.trim())) {
+    return { data, etag: `"${rawVersion.trim()}"` }
+  }
+  throw new Error('Invalid notification ETag')
 }
 
 function channelPayload(channel: NotificationChannelInput): NotificationChannelInput {
