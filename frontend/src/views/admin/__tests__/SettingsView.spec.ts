@@ -148,6 +148,9 @@ vi.mock("@/stores", () => ({
     showInfo: vi.fn(),
     fetchPublicSettings,
   }),
+  useAuthStore: () => ({
+    user: { email: "admin@example.invalid" },
+  }),
 }));
 
 vi.mock("@/stores/adminSettings", () => ({

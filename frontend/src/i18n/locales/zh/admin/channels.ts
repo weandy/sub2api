@@ -293,7 +293,7 @@ export default {
         missing: '已移除或无权访问的渠道 {index}',
         paused: '已跳过不可用的渠道。保留订阅后，渠道恢复时只推送新事件。',
         noneAvailable: '当前无可用渠道，通知已暂停。恢复渠道后只推送新事件。',
-        empty: '暂无系统渠道。请先在系统设置中添加并启用渠道。',
+        empty: '暂无系统渠道。请先在系统设置中快速创建并启用邮件或 Telegram 渠道。',
         restore: '前往系统设置',
         turnOff: '关闭管理员通知',
         needChannel: '请至少选择一个可用渠道。',

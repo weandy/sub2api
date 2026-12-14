@@ -293,7 +293,7 @@ export default {
         missing: 'Removed or inaccessible channel {index}',
         paused: 'Unavailable channels are skipped. Retained subscriptions resume with new events only.',
         noneAvailable: 'No available channels. Alerts are paused. Restored channels will receive new events only.',
-        empty: 'No system channels. Add and enable a channel in system settings first.',
+        empty: 'No system channels. Create and enable an email or Telegram channel in system settings first.',
         restore: 'Open system settings',
         turnOff: 'Turn off admin notifications',
         needChannel: 'Select at least one available channel.',

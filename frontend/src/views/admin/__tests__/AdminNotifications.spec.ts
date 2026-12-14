@@ -232,6 +232,55 @@ describe('system channels', () => {
     expect(wrapper.vm.dirty).toBe(true)
     wrapper.unmount()
   })
+
+  it('offers one-click site SMTP email channel setup when empty and appends deduplicated quick emails', async () => {
+    api.getChannels.mockResolvedValueOnce({
+      data: { channels: [], ops_available: false, smtp_configured: true, token_storage_available: true, last_results: {} },
+      etag: '"0"',
+    })
+    const stepUp = useStepUp()
+    const wrapper = mount(NotificationChannelsEditor, {
+      props: {
+        stepUp,
+        smtpDirty: false,
+        adminEmail: 'owner@shengqian.de',
+        smtpFromEmail: 'noreply@shengqian.de',
+      },
+      global: { plugins: plugins(), stubs: { Select: true } },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-test="smtp-quick-setup"]').exists()).toBe(true)
+    await wrapper.get('[data-test="quick-add-smtp-email"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('#channel-name-0').element.value).toBe('站点邮件')
+    expect(wrapper.get<HTMLInputElement>('#channel-recipients-0').element.value).toBe('owner@shengqian.de')
+    expect(wrapper.get('[data-test^="channel-new-"] [role="switch"]').attributes('aria-checked')).toBe('true')
+    expect(wrapper.find('[data-test="fill-admin-email"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="fill-smtp-email"]').exists()).toBe(true)
+    await wrapper.get('[data-test="fill-smtp-email"]').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('#channel-recipients-0').element.value).toBe('owner@shengqian.de, noreply@shengqian.de')
+    expect(wrapper.find('[data-test="fill-smtp-email"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('does not prefill placeholder admin emails and hides quick SMTP setup when SMTP is unconfigured', async () => {
+    api.getChannels.mockResolvedValueOnce({
+      data: { channels: [], ops_available: false, smtp_configured: false, token_storage_available: true, last_results: {} },
+      etag: '"0"',
+    })
+    const stepUp = useStepUp()
+    const wrapper = mount(NotificationChannelsEditor, {
+      props: { stepUp, smtpDirty: false, adminEmail: 'admin@example.com', smtpFromEmail: 'admin@example.com' },
+      global: { plugins: plugins(), stubs: { Select: true } },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-test="smtp-quick-setup"]').exists()).toBe(false)
+    await wrapper.get('[data-test="add-email"]').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('#channel-recipients-0').element.value).toBe('')
+    expect(wrapper.find('[data-test="fill-admin-email"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="fill-smtp-email"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })
 
 describe('admin alert template', () => {

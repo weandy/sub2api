@@ -27,8 +27,30 @@
         <p v-if="smtpDirty" class="flex items-start gap-2 text-amber-700 dark:text-amber-300" role="status">
           <Icon name="exclamationTriangle" size="sm" class="shrink-0" /> {{ t('admin.settings.notifications.smtpDirty') }}
         </p>
-        <p v-if="!rows.length" class="rounded-lg bg-gray-50 p-4 dark:bg-dark-700" role="status">
-          {{ t('admin.settings.notifications.empty') }}
+        <div v-if="!rows.length && saved.data.smtp_configured"
+          class="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-gray-50 p-4 dark:bg-dark-700"
+          role="status" data-test="smtp-quick-setup">
+          <div class="flex min-w-0 items-start gap-2.5">
+            <Icon name="mail" size="sm" class="mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <strong class="text-gray-900 dark:text-white">{{ t('admin.settings.notifications.smtpReadyTitle') }}</strong>
+                <span class="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
+                  {{ t('admin.settings.notifications.smtpReusedBadge') }}
+                </span>
+              </div>
+              <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
+                {{ t('admin.settings.notifications.smtpReadyDescription') }}
+              </p>
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm shrink-0" data-test="quick-add-smtp-email"
+            :disabled="busy" @click="addSiteEmail">
+            <Icon name="plus" size="sm" /> {{ t('admin.settings.notifications.quickAddEmail') }}
+          </button>
+        </div>
+        <p v-else-if="!rows.length" class="rounded-lg bg-gray-50 p-4 dark:bg-dark-700" role="status">
+          {{ t('admin.settings.notifications.emptyNoSmtp') }}
         </p>
         <fieldset v-for="({ draft, original, changed, problem, test, last, testable }, index) in rows"
           :key="draft.key" class="min-w-0 space-y-3 rounded-xl border border-gray-200 p-4 dark:border-dark-600"
@@ -76,13 +98,23 @@
                   :disabled="busy" :aria-label="t('admin.settings.notifications.language')" />
               </div>
               <div v-if="draft.source === 'direct'" class="md:col-span-3">
-                <label class="input-label" :for="`channel-recipients-${index}`">{{ t('admin.settings.notifications.recipients') }}</label>
+                <div class="mb-1 flex flex-wrap items-center justify-between gap-2">
+                  <label class="input-label !mb-0" :for="`channel-recipients-${index}`">{{ t('admin.settings.notifications.recipients') }}</label>
+                  <div v-if="quickEmails(draft).length" class="flex flex-wrap items-center gap-3 text-xs font-medium">
+                    <button v-for="item in quickEmails(draft)" :key="item.kind" type="button"
+                      :data-test="`fill-${item.kind}-email`" :disabled="busy"
+                      class="text-primary-700 hover:underline disabled:cursor-not-allowed disabled:opacity-50 dark:text-primary-300"
+                      @click="appendRecipient(draft, item.email)">
+                      + {{ t(`admin.settings.notifications.fill.${item.kind}`) }}
+                    </button>
+                  </div>
+                </div>
                 <input :id="`channel-recipients-${index}`" v-model="draft.recipients" form="notification-channels-form"
                   class="input" type="text" autocomplete="off" @keydown.enter.prevent />
               </div>
               <div class="flex flex-wrap items-center justify-between gap-2 text-xs md:col-span-3">
-                <p class="text-gray-500 dark:text-gray-400">
-                  {{ t('admin.settings.notifications.smtp') }}
+                <p :class="saved.data.smtp_configured ? 'text-gray-500 dark:text-gray-400' : 'text-amber-700 dark:text-amber-300'">
+                  {{ t(saved.data.smtp_configured ? 'admin.settings.notifications.smtp' : 'admin.settings.notifications.smtpMissingHint') }}
                   {{ draft.source === 'ops' ? t('admin.settings.notifications.opsHint') : '' }}
                 </p>
                 <button type="button" class="font-medium text-primary-700 hover:underline dark:text-primary-300" @click="focusTemplates">
@@ -187,9 +219,31 @@ import Toggle from '@/components/common/Toggle.vue'
 import { notificationError, notificationReason } from '../notificationFeedback'
 import NotificationDeliveryResult from './NotificationDeliveryResult.vue'
 
-const props = defineProps<{ stepUp: StepUpController; smtpDirty: boolean }>()
+const props = defineProps<{
+  stepUp: StepUpController
+  smtpDirty: boolean
+  adminEmail?: string
+  smtpFromEmail?: string
+}>()
 const { t, locale } = useI18n()
 const channelTypes = ['email', 'telegram'] as const
+const validEmailPattern = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/
+const placeholderEmailPattern = /@(?:example\.(?:com|net|org|invalid)|[^@\s]+\.invalid)$/i
+
+function normalizedEmail(value?: string) {
+  const trimmed = value?.trim() ?? ''
+  return validEmailPattern.test(trimmed) ? trimmed : ''
+}
+
+function isPlaceholderEmail(email: string) {
+  return placeholderEmailPattern.test(email)
+}
+
+const adminRecipient = computed(() => normalizedEmail(props.adminEmail))
+const smtpFromRecipient = computed(() => {
+  const email = normalizedEmail(props.smtpFromEmail)
+  return email && email.toLowerCase() !== adminRecipient.value.toLowerCase() ? email : ''
+})
 const saved = ref<Versioned<NotificationChannels>>()
 const loading = ref(false)
 const loadFailed = ref(false)
@@ -237,6 +291,24 @@ function changed(draft: Draft, original?: NotificationChannel) {
 
 function recipients(text: string) {
   return [...new Set(text.split(/[,，;]/).map(address => address.trim()).filter(Boolean))]
+}
+
+function quickEmails(draft: Draft) {
+  const existing = new Set(recipients(draft.recipients).map(item => item.toLowerCase()))
+  const suggestions: Array<{ kind: 'admin' | 'smtp'; email: string }> = []
+  if (adminRecipient.value && !existing.has(adminRecipient.value.toLowerCase())) {
+    suggestions.push({ kind: 'admin', email: adminRecipient.value })
+  }
+  if (smtpFromRecipient.value && !existing.has(smtpFromRecipient.value.toLowerCase())) {
+    suggestions.push({ kind: 'smtp', email: smtpFromRecipient.value })
+  }
+  return suggestions
+}
+
+function appendRecipient(draft: Draft, email: string) {
+  const current = recipients(draft.recipients)
+  if (current.some(item => item.toLowerCase() === email.toLowerCase())) return
+  draft.recipients = [...current, email].join(', ')
 }
 
 function validate(draft: Draft, original?: NotificationChannel) {
@@ -327,6 +399,18 @@ async function refresh() {
 function add(type: NotificationChannelType) {
   drafts.value.push(makeDraft(type))
   nextTick(() => document.getElementById(`channel-name-${drafts.value.length - 1}`)?.focus())
+}
+
+function addSiteEmail() {
+  const draft = makeDraft('email')
+  draft.name = t('admin.settings.notifications.defaultEmailName')
+  draft.enabled = true
+  if (adminRecipient.value && !isPlaceholderEmail(adminRecipient.value)) {
+    draft.recipients = adminRecipient.value
+  }
+  drafts.value.push(draft)
+  const index = drafts.value.length - 1
+  nextTick(() => document.getElementById(`channel-recipients-${index}`)?.focus())
 }
 
 function remove(index: number) {
