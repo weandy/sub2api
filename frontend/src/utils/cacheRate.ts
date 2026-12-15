@@ -42,8 +42,11 @@ export function formatAccountCacheRate(
   return percent > 0 && tenths === 0 ? '<0.1%' : `${(tenths / 10).toFixed(1)}%`
 }
 
-export function accountCacheRateTone(stats?: CacheRateStats | null): string {
-  const percent = stats?.avg_pct
+export function accountCacheRateTone(
+  stats?: CacheRateStats | null,
+  metric: 'avg_pct' | 'weighted_pct' = 'avg_pct'
+): string {
+  const percent = stats?.[metric]
   if (!stats || stats.n <= 0 || percent == null || !Number.isFinite(percent) || percent < 0) return gray
   return percent < 50 ? red : percent < 75 ? amber : emerald
 }

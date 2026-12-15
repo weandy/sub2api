@@ -1848,6 +1848,7 @@ export default {
         periodWindow: '近30天',
         average: '单请求平均（主）',
         weighted: 'Token 加权总缓存率',
+        weightedShort: '加权',
         tokenTotals: '读 / 写 / 未缓存',
         samples: '有效样本 n={count}',
         notCollected: '未采集',

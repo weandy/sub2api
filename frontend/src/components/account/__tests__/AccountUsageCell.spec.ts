@@ -144,8 +144,8 @@ describe('AccountUsageCell', () => {
       expect(rows).toHaveLength(1)
       expect(root.lastElementChild).toBe(rows[0].element)
       expect(Array.from(rows[0].element.children, cell => cell.textContent)).toEqual([
-        'admin.accounts.cacheRate.last60m', '41.5%', 'n=28',
-        'admin.accounts.cacheRate.today', 'admin.accounts.cacheRate.notCollected', ''
+        'admin.accounts.cacheRate.last60m', '41.5%', 'admin.accounts.cacheRate.weightedShort 1.0%', 'n=28',
+        'admin.accounts.cacheRate.today', 'admin.accounts.cacheRate.notCollected', '', ''
       ])
       requestBatchedUsage.mockClear()
       await wrapper.setProps({ todayStatsLoading: true })

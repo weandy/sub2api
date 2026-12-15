@@ -613,71 +613,114 @@ func (r *usageLogRepository) getGroupStatsWithFilters(ctx context.Context, start
 
 // GetUserBreakdownStats returns per-user usage breakdown within a specific dimension.
 func (r *usageLogRepository) GetUserBreakdownStats(ctx context.Context, startTime, endTime time.Time, dim usagestats.UserBreakdownDimension, limit int) (results []usagestats.UserBreakdownItem, err error) {
-	query := `
-		SELECT
-			COALESCE(ul.user_id, 0) as user_id,
-			COALESCE(u.email, '') as email,
-			COUNT(*) as requests,
-			COALESCE(SUM(ul.input_tokens), 0) as input_tokens,
-			COALESCE(SUM(ul.output_tokens), 0) as output_tokens,
-			COALESCE(SUM(ul.cache_creation_tokens + ul.cache_read_tokens), 0) as cache_tokens,
-			COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0) as total_tokens,
-			COALESCE(SUM(ul.total_cost), 0) as cost,
-			COALESCE(SUM(ul.actual_cost), 0) as actual_cost,
-			COALESCE(SUM(COALESCE(ul.account_stats_cost, ul.total_cost) * COALESCE(ul.account_rate_multiplier, 1)), 0) as account_cost
-		FROM usage_logs ul
-		LEFT JOIN users u ON u.id = ul.user_id
-		WHERE ul.created_at >= $1 AND ul.created_at < $2
-	`
+	whereClause := " WHERE ul.created_at >= $1 AND ul.created_at < $2"
 	args := []any{startTime, endTime}
 
 	if dim.GroupID > 0 {
-		query += fmt.Sprintf(" AND ul.group_id = $%d", len(args)+1)
+		whereClause += fmt.Sprintf(" AND ul.group_id = $%d", len(args)+1)
 		args = append(args, dim.GroupID)
 	}
 	if dim.Model != "" {
-		query += fmt.Sprintf(" AND %s = $%d", resolveModelDimensionExpression(dim.ModelType), len(args)+1)
+		whereClause += fmt.Sprintf(" AND %s = $%d", resolveModelDimensionExpression(dim.ModelType), len(args)+1)
 		args = append(args, dim.Model)
 	}
 	if dim.Endpoint != "" {
 		col := resolveEndpointColumn(dim.EndpointType)
-		query += fmt.Sprintf(" AND %s = $%d", col, len(args)+1)
+		whereClause += fmt.Sprintf(" AND %s = $%d", col, len(args)+1)
 		args = append(args, dim.Endpoint)
 	}
 	if dim.UserID > 0 {
-		query += fmt.Sprintf(" AND ul.user_id = $%d", len(args)+1)
+		whereClause += fmt.Sprintf(" AND ul.user_id = $%d", len(args)+1)
 		args = append(args, dim.UserID)
 	}
 	if dim.APIKeyID > 0 {
-		query += fmt.Sprintf(" AND ul.api_key_id = $%d", len(args)+1)
+		whereClause += fmt.Sprintf(" AND ul.api_key_id = $%d", len(args)+1)
 		args = append(args, dim.APIKeyID)
 	}
 	if dim.AccountID > 0 {
-		query += fmt.Sprintf(" AND ul.account_id = $%d", len(args)+1)
+		whereClause += fmt.Sprintf(" AND ul.account_id = $%d", len(args)+1)
 		args = append(args, dim.AccountID)
 	}
 	if dim.RequestType != nil {
 		condition, conditionArgs := buildRequestTypeFilterConditionWithAlias(len(args)+1, *dim.RequestType, "ul")
-		query += " AND " + condition
+		whereClause += " AND " + condition
 		args = append(args, conditionArgs...)
 	}
 	if dim.Stream != nil {
-		query += fmt.Sprintf(" AND ul.stream = $%d", len(args)+1)
+		whereClause += fmt.Sprintf(" AND ul.stream = $%d", len(args)+1)
 		args = append(args, *dim.Stream)
 	}
-	query, args = appendNativeCompactionV2QueryFilter(query, args, dim.NativeCompactionV2, "ul")
+	whereClause, args = appendNativeCompactionV2QueryFilter(whereClause, args, dim.NativeCompactionV2, "ul")
 	if dim.BillingType != nil {
-		query += fmt.Sprintf(" AND ul.billing_type = $%d", len(args)+1)
+		whereClause += fmt.Sprintf(" AND ul.billing_type = $%d", len(args)+1)
 		args = append(args, *dim.BillingType)
 	}
 
-	// ORDER BY 列来自固定 allowlist(非用户原样字符串),避免 SQL 注入。
+	// ORDER BY 列与排序方向来自固定 allowlist(非用户原样字符串),避免 SQL 注入。
 	orderBy := "actual_cost"
+	nullsLast := false
 	switch dim.SortBy {
 	case "total_tokens", "input_tokens", "output_tokens", "cache_tokens", "requests", "cost", "actual_cost":
 		orderBy = dim.SortBy
+	case "cache_rate_avg", "cache_rate_weighted":
+		orderBy = dim.SortBy
+		nullsLast = true
 	}
-	query += " GROUP BY ul.user_id, u.email ORDER BY " + orderBy + " DESC"
+	orderDir := "DESC"
+	if strings.EqualFold(strings.TrimSpace(dim.SortOrder), "asc") {
+		orderDir = "ASC"
+	}
+	orderClause := orderBy + " " + orderDir
+	if nullsLast {
+		orderClause += " NULLS LAST"
+	}
+	if orderBy != "total_tokens" {
+		orderClause += ", total_tokens DESC"
+	}
+	orderClause += ", user_id ASC"
+
+	query := `
+		WITH base AS (
+			SELECT
+				COALESCE(ul.user_id, 0) AS user_id,
+				COALESCE(u.email, '') AS email,
+				COALESCE(ul.input_tokens, 0) AS inp,
+				COALESCE(ul.output_tokens, 0) AS out_tok,
+				COALESCE(ul.cache_read_tokens, 0) AS rd,
+				COALESCE(ul.cache_creation_tokens, 0) AS wr,
+				COALESCE(ul.image_count, 0) = 0 AS no_image,
+				ul.total_cost,
+				ul.actual_cost,
+				COALESCE(ul.account_stats_cost, ul.total_cost) * COALESCE(ul.account_rate_multiplier, 1) AS account_cost
+			FROM usage_logs ul
+			LEFT JOIN users u ON u.id = ul.user_id` + whereClause + `
+		), measured AS (
+			SELECT base.*, inp::numeric + rd + wr AS den
+			FROM base
+		), marked AS (
+			SELECT measured.*, no_image AND den > 0 AS ok
+			FROM measured
+		)
+		SELECT
+			user_id,
+			email,
+			COUNT(*) AS requests,
+			COALESCE(SUM(inp::bigint), 0)::bigint AS input_tokens,
+			COALESCE(SUM(out_tok::bigint), 0)::bigint AS output_tokens,
+			COALESCE(SUM(wr::bigint + rd::bigint), 0)::bigint AS cache_tokens,
+			COALESCE(SUM(inp::bigint + out_tok + wr + rd), 0)::bigint AS total_tokens,
+			COALESCE(SUM(total_cost), 0) AS cost,
+			COALESCE(SUM(actual_cost), 0) AS actual_cost,
+			COALESCE(SUM(account_cost), 0) AS account_cost,
+			COUNT(*) FILTER (WHERE ok) AS cache_n,
+			(AVG(100.0 * rd / NULLIF(den, 0)) FILTER (WHERE ok))::double precision AS cache_rate_avg,
+			(100.0 * (SUM(rd) FILTER (WHERE ok)) / NULLIF(SUM(den) FILTER (WHERE ok), 0))::double precision AS cache_rate_weighted,
+			COALESCE(SUM(rd) FILTER (WHERE ok), 0)::bigint AS cache_read_tokens,
+			COALESCE(SUM(wr) FILTER (WHERE ok), 0)::bigint AS cache_creation_tokens,
+			COALESCE(SUM(inp) FILTER (WHERE ok), 0)::bigint AS cache_input_tokens
+		FROM marked
+		GROUP BY user_id, email
+		ORDER BY ` + orderClause
 	if limit > 0 {
 		query += fmt.Sprintf(" LIMIT %d", limit)
 	}
@@ -696,7 +739,9 @@ func (r *usageLogRepository) GetUserBreakdownStats(ctx context.Context, startTim
 	results = make([]usagestats.UserBreakdownItem, 0)
 	for rows.Next() {
 		var row usagestats.UserBreakdownItem
-		if err := rows.Scan(
+		cacheRate := &usagestats.CacheRateStats{}
+		row.CacheRate = cacheRate
+		dest := []any{
 			&row.UserID,
 			&row.Email,
 			&row.Requests,
@@ -707,7 +752,8 @@ func (r *usageLogRepository) GetUserBreakdownStats(ctx context.Context, startTim
 			&row.Cost,
 			&row.ActualCost,
 			&row.AccountCost,
-		); err != nil {
+		}
+		if err := rows.Scan(cacheRateScanTargets(dest, cacheRate)...); err != nil {
 			return nil, err
 		}
 		results = append(results, row)

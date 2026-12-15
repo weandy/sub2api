@@ -2157,6 +2157,7 @@ export interface UserBreakdownItem {
   cost: number
   actual_cost: number
   account_cost: number
+  cache_rate?: CacheRateStats | null
 }
 
 export interface UserUsageTrendPoint {

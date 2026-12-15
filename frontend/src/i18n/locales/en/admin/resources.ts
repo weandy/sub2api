@@ -573,6 +573,8 @@ export default {
           inputTokens: 'Input Tokens',
           outputTokens: 'Output Tokens',
           cacheTokens: 'Cache Tokens',
+          avgCacheRate: 'Avg. Cache Rate',
+          weightedCacheRate: 'Weighted Cache',
           totalTokens: 'Total Tokens',
           cost: 'Cost'
         }

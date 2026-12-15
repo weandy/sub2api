@@ -32,4 +32,13 @@ it.each([
   expect(formatAccountCacheRate(stats, 'avg_pct')).toBe(expected)
   expect(formatAccountCacheRate(stats, 'weighted_pct')).toBe(n ? '1.0%' : null)
   expect(accountCacheRateTone(stats)).toContain(tone)
+  expect(accountCacheRateTone(stats, 'weighted_pct')).toContain(n ? 'red' : 'gray')
+})
+
+it('CacheRate tones weighted_pct independently from avg_pct', () => {
+  const base = { n: 10, avg_pct: 85, cache_read_tokens: 1, cache_creation_tokens: 0, input_tokens: 99 }
+  expect(accountCacheRateTone({ ...base, weighted_pct: 30 }, 'weighted_pct')).toContain('red')
+  expect(accountCacheRateTone({ ...base, weighted_pct: 60 }, 'weighted_pct')).toContain('amber')
+  expect(accountCacheRateTone({ ...base, weighted_pct: 92 }, 'weighted_pct')).toContain('emerald')
+  expect(accountCacheRateTone({ ...base, weighted_pct: null }, 'weighted_pct')).toContain('gray')
 })

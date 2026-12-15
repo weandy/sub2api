@@ -26,14 +26,19 @@ afterEach(() => {
   expect(tooltip()).toBeNull()
 })
 
-it('CacheRate list stacks six grid cells and describes both windows in one tooltip', async () => {
+it('CacheRate list stacks eight grid cells with weighted rates and describes both windows in one tooltip', async () => {
   vi.stubGlobal('innerWidth', 320)
   const wrapper = mountRows('list')
   try {
     const trigger = wrapper.get('[tabindex="0"]')
-    expect(trigger.classes()).toContain('grid-cols-[max-content_max-content_minmax(max-content,1fr)]')
-    expect(Array.from(trigger.element.children, cell => cell.textContent)).toEqual(['近60m', '50.0%', 'n=2,000', '今日', '未采集', ''])
-    expect(trigger.element.children[2].classList.contains('justify-self-end')).toBe(true)
+    expect(trigger.classes()).toContain('grid-cols-[max-content_max-content_max-content_minmax(max-content,1fr)]')
+    expect(Array.from(trigger.element.children, cell => cell.textContent)).toEqual([
+      '近60m', '50.0%', '加权 1.0%', 'n=2,000',
+      '今日', '未采集', '', ''
+    ])
+    expect(trigger.element.children[1].className).toContain('amber')
+    expect(trigger.element.children[2].lastElementChild?.className).toContain('red')
+    expect(trigger.element.children[3].classList.contains('justify-self-end')).toBe(true)
     expect(tooltip()).toBeNull()
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       return this.role === 'tooltip' ? new DOMRect(0, 0, 300, 180) : new DOMRect(290, 20, 20, 30)
@@ -75,12 +80,17 @@ it('CacheRate list stacks six grid cells and describes both windows in one toolt
   }
 })
 
-it.each(['overview', 'period'] as const)('CacheRate %s uses the correct English windows', async variant => {
+it.each(['list', 'overview', 'period'] as const)('CacheRate %s uses the correct English windows', async variant => {
   const wrapper = mountRows(variant, 'en')
   try {
     const trigger = wrapper.get('[tabindex="0"]')
     await trigger.trigger('mouseenter')
-    if (variant === 'overview') {
+    if (variant === 'list') {
+      expect(Array.from(trigger.element.children, cell => cell.textContent)).toEqual([
+        'Last 60m', '50.0%', 'Weighted 1.0%', 'n=2,000',
+        'Today', 'Not collected', '', ''
+      ])
+    } else if (variant === 'overview') {
       expect(trigger.text()).toContain('Avg. Cache Rate (60m)')
       expect(trigger.text()).toContain('Avg. Cache Rate Today')
       expect(tooltip()?.textContent).toContain('Today So Far')

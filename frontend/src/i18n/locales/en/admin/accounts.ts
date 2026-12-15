@@ -1749,6 +1749,7 @@ export default {
         periodWindow: 'Last 30 Days',
         average: 'Per-request average (primary)',
         weighted: 'Token-weighted cache rate',
+        weightedShort: 'Weighted',
         tokenTotals: 'Read / Created / Uncached',
         samples: 'Valid samples: n={count}',
         notCollected: 'Not collected',

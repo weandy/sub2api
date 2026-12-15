@@ -570,6 +570,8 @@ export default {
           inputTokens: '输入 Token',
           outputTokens: '输出 Token',
           cacheTokens: '缓存 Token',
+          avgCacheRate: '平均缓存率',
+          weightedCacheRate: '加权缓存率',
           totalTokens: '总 Token',
           cost: '费用'
         }

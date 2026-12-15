@@ -74,6 +74,64 @@ func TestGetUserBreakdown_SortBy(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Equal(t, "total_tokens", repo.capturedDim.SortBy)
+	require.Empty(t, repo.capturedDim.SortOrder)
+}
+
+func TestGetUserBreakdown_SortOrderAndCacheRateResponse(t *testing.T) {
+	avg := 42.5
+	weighted := 0.0
+	repo := &userBreakdownRepoCapture{
+		result: []usagestats.UserBreakdownItem{
+			{
+				UserID:      1,
+				Email:       "alice@test.com",
+				Requests:    10,
+				TotalTokens: 1000,
+				CacheRate: &usagestats.CacheRateStats{
+					N:                   8,
+					AvgPct:              &avg,
+					WeightedPct:         &weighted,
+					CacheReadTokens:     500,
+					CacheCreationTokens: 100,
+					InputTokens:         400,
+				},
+			},
+			{
+				UserID:    2,
+				Email:     "img@test.com",
+				Requests:  2,
+				CacheRate: &usagestats.CacheRateStats{N: 0},
+			},
+		},
+	}
+	router := newUserBreakdownRouter(repo)
+
+	req := httptest.NewRequest(http.MethodGet,
+		"/admin/dashboard/user-breakdown?start_date=2026-03-01&end_date=2026-03-16&sort_by=cache_rate_avg&sort_order=asc", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "cache_rate_avg", repo.capturedDim.SortBy)
+	require.Equal(t, "asc", repo.capturedDim.SortOrder)
+
+	var resp struct {
+		Code int `json:"code"`
+		Data struct {
+			Users []usagestats.UserBreakdownItem `json:"users"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Len(t, resp.Data.Users, 2)
+	require.NotNil(t, resp.Data.Users[0].CacheRate)
+	require.Equal(t, int64(8), resp.Data.Users[0].CacheRate.N)
+	require.NotNil(t, resp.Data.Users[0].CacheRate.AvgPct)
+	require.InDelta(t, 42.5, *resp.Data.Users[0].CacheRate.AvgPct, 1e-9)
+	require.NotNil(t, resp.Data.Users[0].CacheRate.WeightedPct)
+	require.Equal(t, 0.0, *resp.Data.Users[0].CacheRate.WeightedPct)
+	require.NotNil(t, resp.Data.Users[1].CacheRate)
+	require.Equal(t, int64(0), resp.Data.Users[1].CacheRate.N)
+	require.Nil(t, resp.Data.Users[1].CacheRate.AvgPct)
 }
 
 func TestGetUserBreakdown_ModelFilter(t *testing.T) {

@@ -1899,3 +1899,66 @@ func (s *UsageLogRepoSuite) TestListWithFilters_CombinedFilters() {
 	s.Require().Len(logs, 2)
 	s.Require().Equal(int64(2), page.Total)
 }
+
+func (s *UsageLogRepoSuite) TestGetUserBreakdownStatsCacheRateAndSortOrder() {
+	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-user-cr-" + uuid.NewString()})
+	base := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	insert := func(user *service.User, key *service.APIKey, sample cacheRateSample) {
+		_, err := s.tx.ExecContext(s.ctx, `
+			INSERT INTO usage_logs(user_id,api_key_id,account_id,request_id,model,created_at,
+				input_tokens,cache_read_tokens,cache_creation_tokens,output_tokens,image_count,image_size,
+				duration_ms,account_stats_cost,account_rate_multiplier,total_cost,actual_cost)
+			VALUES ($1,$2,$3,$4,'cache-model',$5,$6,$7,$8,$9,$10,'1K',$11,$12,$13,$14,$15)`,
+			user.ID, key.ID, account.ID, uuid.NewString(), sample.at, sample.input, sample.read, sample.write,
+			sample.output, sample.images, sample.duration, sample.price, sample.multiplier, sample.total, sample.actual)
+		s.Require().NoError(err)
+	}
+	makeUser := func(prefix string) (*service.User, *service.APIKey) {
+		u := mustCreateUser(s.T(), s.client, &service.User{Email: prefix + "-" + uuid.NewString() + "@test.com"})
+		k := mustCreateApiKey(s.T(), s.client, &service.APIKey{UserID: u.ID, Key: "sk-" + uuid.NewString(), Name: prefix})
+		return u, k
+	}
+
+	uMixed, kMixed := makeUser("mixed")
+	// req1: 0/100=0%, req2: 900/1000=90% => avg=45%, weighted=900/1100=81.818...%; image req excluded from rate
+	insert(uMixed, kMixed, cacheRateSample{at: base, input: 100, total: 1, actual: 1})
+	insert(uMixed, kMixed, cacheRateSample{at: base.Add(time.Minute), input: 100, read: 900, total: 2, actual: 2})
+	insert(uMixed, kMixed, cacheRateSample{at: base.Add(2 * time.Minute), input: 1, read: 99, images: 1, total: 3, actual: 3})
+
+	uZeroBig, kZeroBig := makeUser("zerobig")
+	insert(uZeroBig, kZeroBig, cacheRateSample{at: base, input: 500, total: 1, actual: 1})
+
+	uZeroSmall, kZeroSmall := makeUser("zerosmall")
+	insert(uZeroSmall, kZeroSmall, cacheRateSample{at: base, input: 10, total: 1, actual: 1})
+
+	uImg, kImg := makeUser("imgonly")
+	insert(uImg, kImg, cacheRateSample{at: base, input: 1, read: 99, images: 1, total: 1, actual: 1})
+
+	start, end := base.Add(-time.Hour), base.Add(time.Hour)
+	ascRows, err := s.repo.GetUserBreakdownStats(s.ctx, start, end, usagestats.UserBreakdownDimension{
+		AccountID: account.ID,
+		SortBy:    "cache_rate_avg",
+		SortOrder: "asc",
+	}, 10)
+	s.Require().NoError(err)
+	s.Require().Len(ascRows, 4)
+	// Same 0% breaks tie by total_tokens DESC (uZeroBig before uZeroSmall); image-only NULLS LAST
+	s.Require().Equal([]int64{uZeroBig.ID, uZeroSmall.ID, uMixed.ID, uImg.ID}, []int64{
+		ascRows[0].UserID, ascRows[1].UserID, ascRows[2].UserID, ascRows[3].UserID,
+	})
+	s.Require().Equal(int64(2), ascRows[2].CacheRate.N)
+	s.Require().InDelta(45.0, *ascRows[2].CacheRate.AvgPct, 1e-6)
+	s.Require().InDelta(90000.0/1100.0, *ascRows[2].CacheRate.WeightedPct, 1e-6)
+	s.Require().Equal(int64(0), ascRows[3].CacheRate.N)
+	s.Require().Nil(ascRows[3].CacheRate.AvgPct)
+
+	descRows, err := s.repo.GetUserBreakdownStats(s.ctx, start, end, usagestats.UserBreakdownDimension{
+		AccountID: account.ID,
+		SortBy:    "cache_rate_weighted",
+		SortOrder: "desc",
+	}, 10)
+	s.Require().NoError(err)
+	s.Require().Equal([]int64{uMixed.ID, uZeroBig.ID, uZeroSmall.ID, uImg.ID}, []int64{
+		descRows[0].UserID, descRows[1].UserID, descRows[2].UserID, descRows[3].UserID,
+	})
+}

@@ -5,7 +5,7 @@
     :data-testid="`account-cache-rate-${variant}`"
     class="grid cursor-help items-baseline gap-x-1.5 text-xs text-gray-500 focus-visible:outline-primary-500 dark:text-gray-400"
     :class="variant === 'list'
-      ? 'mt-[5px] grid-cols-[max-content_max-content_minmax(max-content,1fr)] gap-y-0.5 border-t border-gray-100 pt-1 dark:border-dark-700'
+      ? 'mt-[5px] grid-cols-[max-content_max-content_max-content_minmax(max-content,1fr)] gap-y-0.5 border-t border-gray-100 pt-1 dark:border-dark-700'
       : hasSuffixColumn
         ? 'grid-cols-[minmax(0,1fr)_max-content_auto] gap-y-2'
         : 'grid-cols-[minmax(0,1fr)_max-content] gap-y-2'"
@@ -21,6 +21,11 @@
       <span>{{ row.label }}</span>
       <span class="font-semibold tabular-nums" :class="[accountCacheRateTone(row.stats), { 'text-sm': variant !== 'list', 'justify-self-end': variant !== 'list' && !hasSuffixColumn }]">
         {{ row.average ?? t('admin.accounts.cacheRate.notCollected') }}
+      </span>
+      <span v-if="variant === 'list'" class="whitespace-nowrap tabular-nums">
+        <template v-if="row.weighted">
+          <span class="pl-1.5 text-gray-400 dark:text-gray-500">{{ t('admin.accounts.cacheRate.weightedShort') }}</span>{{ ' ' }}<span class="font-medium" :class="accountCacheRateTone(row.stats, 'weighted_pct')">{{ row.weighted }}</span>
+        </template>
       </span>
       <span v-if="hasSuffixColumn" class="justify-self-end text-[11px] tabular-nums text-gray-400 dark:text-gray-500">
         <template v-if="variant === 'period'">
