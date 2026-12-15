@@ -59,11 +59,16 @@ jobs:
           INPUT_PLATFORMS: ${{ inputs.platforms || 'linux/amd64' }}
           EVENT_NAME: ${{ github.event_name }}
           OWNER: ${{ github.repository_owner }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           OWNER_LOWER="$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')"
           if [[ "$INPUT_TAG" == "latest" || -z "$INPUT_TAG" ]]; then
-            TAG="$(curl -fsSL https://api.github.com/repos/Wei-Shaw/sub2api/releases/latest | jq -r '.tag_name')"
+            TAG="$(curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              https://api.github.com/repos/Wei-Shaw/sub2api/releases/latest | jq -r '.tag_name')"
           else
             TAG="$INPUT_TAG"
           fi
