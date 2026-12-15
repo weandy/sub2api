@@ -19,82 +19,156 @@ const (
 )
 
 type persistentProbeAPIError struct {
-	Param   string `json:"param"`
-	Code    string `json:"code"`
-	Type    string `json:"type"`
-	Value   string `json:"value"`
-	Message string `json:"message"`
+	Param   string
+	Code    string
+	Type    string
+	Value   string
+	Message string
 }
 
-type persistentProbeEnvelope struct {
-	persistentProbeAPIError
+type persistentProbeStreamHeader struct {
+	Type     string          `json:"type"`
 	Error    json.RawMessage `json:"error"`
-	Response *struct {
-		Status            string          `json:"status"`
-		Error             json.RawMessage `json:"error"`
-		IncompleteDetails json.RawMessage `json:"incomplete_details"`
-	} `json:"response"`
+	Response json.RawMessage `json:"response"`
+}
+
+type persistentProbeResponseObj struct {
+	Status            string          `json:"status"`
+	Error             json.RawMessage `json:"error"`
+	IncompleteDetails json.RawMessage `json:"incomplete_details"`
 }
 
 func classifyPersistentProbe(actualModel string, status int, contentType string, body io.Reader) (string, string) {
+	verdict, reason, _, _ := classifyPersistentProbeWithDiag(actualModel, status, contentType, body)
+	return verdict, reason
+}
+
+func classifyPersistentProbeWithDiag(actualModel string, status int, contentType string, body io.Reader) (string, string, string, string) {
 	switch status {
 	case http.StatusOK:
-		mediaType, _, err := mime.ParseMediaType(contentType)
-		if err != nil || mediaType != "text/event-stream" {
-			return persistentInconclusive, "invalid_response"
+		limit := &io.LimitedReader{R: body, N: persistentProbeResponseLimit + 1}
+		ct := strings.TrimSpace(contentType)
+		if ct == "" {
+			return classifyPersistentProbe200Auto(actualModel, limit)
 		}
-		return classifyPersistentProbeStream(actualModel, &io.LimitedReader{R: body, N: persistentProbeResponseLimit + 1})
+		mediaType, _, err := mime.ParseMediaType(ct)
+		if err != nil {
+			return persistentInconclusive, "invalid_response", "invalid_content_type", ""
+		}
+		switch {
+		case mediaType == "text/event-stream":
+			return classifyPersistentProbeStream(actualModel, bufio.NewReader(limit), limit)
+		case mediaType == "application/json" || strings.HasSuffix(mediaType, "+json"):
+			return classifyPersistentProbe200JSON(actualModel, limit, limit)
+		default:
+			return persistentInconclusive, "invalid_response", "unexpected_content_type", mediaType
+		}
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:
-		return classifyPersistentProbeJSON(actualModel, &io.LimitedReader{R: body, N: persistentProbeResponseLimit + 1})
+		return classifyPersistentProbeErrorJSON(actualModel, &io.LimitedReader{R: body, N: persistentProbeResponseLimit + 1})
 	default:
-		return persistentInconclusive, "upstream_http"
+		return persistentInconclusive, "upstream_http", "http_status", ""
 	}
 }
 
-func classifyPersistentProbeJSON(actualModel string, limit *io.LimitedReader) (string, string) {
-	data, err := io.ReadAll(limit)
+func classifyPersistentProbe200Auto(actualModel string, limit *io.LimitedReader) (string, string, string, string) {
+	reader := bufio.NewReader(limit)
+	for {
+		b, err := reader.ReadByte()
+		if limit.N == 0 {
+			return persistentInconclusive, "response_too_large", "auto_too_large", ""
+		}
+		if err != nil {
+			return persistentInconclusive, "stream_incomplete", "auto_eof", ""
+		}
+		if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+			continue
+		}
+		_ = reader.UnreadByte()
+		if b == '{' {
+			return classifyPersistentProbe200JSON(actualModel, reader, limit)
+		}
+		return classifyPersistentProbeStream(actualModel, reader, limit)
+	}
+}
+
+func classifyPersistentProbe200JSON(actualModel string, r io.Reader, limit *io.LimitedReader) (string, string, string, string) {
+	data, err := io.ReadAll(r)
 	if limit.N == 0 {
-		return persistentInconclusive, "response_too_large"
+		return persistentInconclusive, "response_too_large", "json_too_large", ""
 	}
 	if err != nil {
-		return persistentInconclusive, "stream_incomplete"
+		return persistentInconclusive, "stream_incomplete", "json_read_error", ""
 	}
-	var envelope *persistentProbeEnvelope
-	if json.Unmarshal(data, &envelope) != nil || envelope == nil {
-		return persistentInconclusive, "invalid_response"
+	var root map[string]json.RawMessage
+	if json.Unmarshal(data, &root) != nil || root == nil {
+		return persistentInconclusive, "invalid_response", "json_decode_error", ""
 	}
-	apiError := decodePersistentProbeError(envelope.Error)
-	if apiError == nil && persistentProbeEmptyField(envelope.Error) && envelope.Param != "" &&
-		(envelope.Type != "" || envelope.Code != "") {
-		apiError = &envelope.persistentProbeAPIError
+	if apiError := extractPersistentProbeJSONError(data, root); apiError != nil {
+		if matchesPersistentDisabledError(actualModel, *apiError) {
+			return persistentRejected, "disabled_unsupported", "json_200_rejected", ""
+		}
+		return persistentInconclusive, "stream_error", "json_200_other_error", ""
 	}
-	if apiError == nil {
-		return persistentInconclusive, "invalid_response"
+	var respObj persistentProbeResponseObj
+	if json.Unmarshal(data, &respObj) == nil && respObj.Status == "completed" &&
+		persistentProbeEmptyField(respObj.Error) && persistentProbeEmptyField(respObj.IncompleteDetails) {
+		return persistentAccepted, "completed", "json_200_completed", ""
 	}
-	if matchesPersistentDisabledError(actualModel, *apiError) {
-		return persistentRejected, "disabled_unsupported"
-	}
-	return persistentInconclusive, "upstream_http"
+	return persistentInconclusive, "invalid_response", "json_200_unrecognized", ""
 }
 
-func classifyPersistentProbeStream(actualModel string, limit *io.LimitedReader) (string, string) {
-	reader := bufio.NewReader(limit)
+func classifyPersistentProbeErrorJSON(actualModel string, limit *io.LimitedReader) (string, string, string, string) {
+	data, err := io.ReadAll(limit)
+	if limit.N == 0 {
+		return persistentInconclusive, "response_too_large", "error_json_too_large", ""
+	}
+	if err != nil {
+		return persistentInconclusive, "stream_incomplete", "error_json_read_error", ""
+	}
+	var root map[string]json.RawMessage
+	if json.Unmarshal(data, &root) != nil || root == nil {
+		return persistentInconclusive, "invalid_response", "error_json_decode_error", ""
+	}
+	apiError := extractPersistentProbeJSONError(data, root)
+	if apiError == nil {
+		return persistentInconclusive, "invalid_response", "error_json_missing_fields", ""
+	}
+	if matchesPersistentDisabledError(actualModel, *apiError) {
+		return persistentRejected, "disabled_unsupported", "http_error_rejected", ""
+	}
+	return persistentInconclusive, "upstream_http", "http_error_other", ""
+}
+
+func extractPersistentProbeJSONError(raw []byte, root map[string]json.RawMessage) *persistentProbeAPIError {
+	if errRaw, ok := root["error"]; ok && !persistentProbeEmptyField(errRaw) {
+		return decodePersistentProbeError(errRaw)
+	}
+	if _, hasErr := root["error"]; !hasErr || persistentProbeEmptyField(root["error"]) {
+		fields := decodePersistentProbeError(raw)
+		if fields != nil && fields.Param != "" && (fields.Type != "" || fields.Code != "" || fields.Message != "") {
+			return fields
+		}
+	}
+	return nil
+}
+
+func classifyPersistentProbeStream(actualModel string, reader *bufio.Reader, limit *io.LimitedReader) (string, string, string, string) {
 	var data strings.Builder
 	var event string
 	for {
 		line, err := reader.ReadString('\n')
 		if limit.N == 0 {
-			return persistentInconclusive, "response_too_large"
+			return persistentInconclusive, "response_too_large", "stream_too_large", ""
 		}
 		if err != nil {
-			return persistentInconclusive, "stream_incomplete"
+			return persistentInconclusive, "stream_incomplete", "stream_eof", event
 		}
 		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 		if line == "" {
 			if data.Len() != 0 {
-				verdict, reason := classifyPersistentProbeFrame(actualModel, event, strings.TrimSuffix(data.String(), "\n"))
+				verdict, reason, stage, ev := classifyPersistentProbeDataPayload(actualModel, event, strings.TrimSuffix(data.String(), "\n"))
 				if verdict != "" {
-					return verdict, reason
+					return verdict, reason, stage, ev
 				}
 			}
 			data.Reset()
@@ -108,61 +182,107 @@ func classifyPersistentProbeStream(actualModel string, limit *io.LimitedReader) 
 			data.WriteString(value)
 			data.WriteByte('\n')
 		case "event":
-			if event != "" && event != value {
-				return persistentInconclusive, "invalid_response"
+			trimmed := strings.TrimSpace(value)
+			if event != "" && event != trimmed {
+				return persistentInconclusive, "invalid_response", "duplicate_event_header", trimmed
 			}
-			event = value
+			event = trimmed
 		}
 	}
 }
 
-func classifyPersistentProbeFrame(actualModel, event, data string) (string, string) {
-	if strings.TrimSpace(data) == "" {
-		return "", ""
+func classifyPersistentProbeDataPayload(actualModel, event, data string) (string, string, string, string) {
+	trimmed := strings.TrimSpace(data)
+	if trimmed == "" {
+		return "", "", "", ""
 	}
-	if strings.TrimSpace(data) == "[DONE]" {
-		return persistentInconclusive, "stream_incomplete"
+	if trimmed == "[DONE]" {
+		return persistentInconclusive, "stream_incomplete", "done_without_completed", ""
 	}
-	var envelope *persistentProbeEnvelope
-	if json.Unmarshal([]byte(data), &envelope) != nil || envelope == nil {
-		return persistentInconclusive, "invalid_response"
+	if docs, split := splitOpenAIConcatenatedJSONDocuments([]byte(trimmed)); split {
+		for i, doc := range docs {
+			frameEvent := event
+			if i > 0 {
+				frameEvent = ""
+			}
+			verdict, reason, stage, ev := classifyPersistentProbeFrame(actualModel, frameEvent, string(doc))
+			if verdict != "" {
+				return verdict, reason, stage, ev
+			}
+		}
+		return "", "", "", ""
 	}
-	eventType := envelope.Type
-	if eventType == "" && event == "error" && decodePersistentProbeError(envelope.Error) != nil {
-		eventType = "error"
+	return classifyPersistentProbeFrame(actualModel, event, trimmed)
+}
+
+func classifyPersistentProbeFrame(actualModel, event, data string) (string, string, string, string) {
+	var rawObj map[string]json.RawMessage
+	if json.Unmarshal([]byte(data), &rawObj) != nil || rawObj == nil {
+		return persistentInconclusive, "invalid_response", "sse_json_decode_error", event
 	}
-	if eventType == "" || (event != "" && event != "message" && event != eventType) {
-		return persistentInconclusive, "invalid_response"
+	var header persistentProbeStreamHeader
+	if json.Unmarshal([]byte(data), &header) != nil {
+		// 仅提取安全的顶层字段，避免未知非字符串 type 字段导致误报。
+		header.Type = decodeJSONScalarString(rawObj["type"])
+		header.Error = rawObj["error"]
+		header.Response = rawObj["response"]
+	}
+	eventType := strings.TrimSpace(header.Type)
+	if eventType == "" {
+		if event == "error" {
+			if apiErr := decodePersistentProbeError(header.Error); apiErr != nil {
+				eventType = "error"
+			} else if flat := decodePersistentProbeError([]byte(data)); flat != nil && (flat.Message != "" || flat.Param != "") {
+				eventType = "error"
+			}
+		}
+		if eventType == "" {
+			switch event {
+			case "error", "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
+				return persistentInconclusive, "invalid_response", "sse_missing_type", event
+			default:
+				return "", "", "", ""
+			}
+		}
+	}
+	if event != "" && event != "message" && event != eventType {
+		return persistentInconclusive, "invalid_response", "sse_event_mismatch", event + "!=" + eventType
 	}
 	switch eventType {
 	case "response.completed", "response.done":
-		if envelope.Response != nil && envelope.Response.Status == "completed" &&
-			persistentProbeEmptyField(envelope.Error) && persistentProbeEmptyField(envelope.Response.Error) &&
-			persistentProbeEmptyField(envelope.Response.IncompleteDetails) {
-			return persistentAccepted, "completed"
+		var respObj persistentProbeResponseObj
+		if len(header.Response) > 0 && json.Unmarshal(header.Response, &respObj) == nil &&
+			respObj.Status == "completed" &&
+			persistentProbeEmptyField(header.Error) &&
+			persistentProbeEmptyField(respObj.Error) &&
+			persistentProbeEmptyField(respObj.IncompleteDetails) {
+			return persistentAccepted, "completed", "sse_completed", eventType
 		}
-		return persistentInconclusive, "stream_incomplete"
+		return persistentInconclusive, "stream_incomplete", "sse_completed_unverified", eventType
 	case "response.incomplete", "response.cancelled", "response.canceled":
-		return persistentInconclusive, "stream_incomplete"
+		return persistentInconclusive, "stream_incomplete", "sse_terminal_incomplete", eventType
 	case "error", "response.failed":
 		var apiError *persistentProbeAPIError
 		if eventType == "error" {
-			apiError = decodePersistentProbeError(envelope.Error)
-			if apiError == nil && persistentProbeEmptyField(envelope.Error) {
-				fields := envelope.persistentProbeAPIError
-				fields.Type = ""
-				apiError = &fields
+			apiError = decodePersistentProbeError(header.Error)
+			if apiError == nil && persistentProbeEmptyField(header.Error) {
+				if flat := decodePersistentProbeError([]byte(data)); flat != nil {
+					flat.Type = ""
+					apiError = flat
+				}
 			}
-		} else if envelope.Response != nil && (envelope.Response.Status == "" || envelope.Response.Status == "failed") &&
-			persistentProbeEmptyField(envelope.Error) {
-			apiError = decodePersistentProbeError(envelope.Response.Error)
+		} else if len(header.Response) > 0 && persistentProbeEmptyField(header.Error) {
+			var respObj persistentProbeResponseObj
+			if json.Unmarshal(header.Response, &respObj) == nil && (respObj.Status == "" || respObj.Status == "failed") {
+				apiError = decodePersistentProbeError(respObj.Error)
+			}
 		}
 		if apiError != nil && matchesPersistentDisabledError(actualModel, *apiError) {
-			return persistentRejected, "disabled_unsupported"
+			return persistentRejected, "disabled_unsupported", "sse_rejected", eventType
 		}
-		return persistentInconclusive, "stream_error"
+		return persistentInconclusive, "stream_error", "sse_other_error", eventType
 	default:
-		return "", ""
+		return "", "", "", ""
 	}
 }
 
@@ -175,12 +295,33 @@ func persistentProbeEmptyField(value json.RawMessage) bool {
 	}
 }
 
+func decodeJSONScalarString(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) == nil {
+		return s
+	}
+	return ""
+}
+
 func decodePersistentProbeError(raw json.RawMessage) *persistentProbeAPIError {
-	var fields *persistentProbeAPIError
-	if len(raw) == 0 || json.Unmarshal(raw, &fields) != nil {
+	if persistentProbeEmptyField(raw) {
 		return nil
 	}
-	return fields
+	var fieldsMap map[string]json.RawMessage
+	if json.Unmarshal(raw, &fieldsMap) != nil || fieldsMap == nil {
+		return nil
+	}
+	return &persistentProbeAPIError{
+		Param:   decodeJSONScalarString(fieldsMap["param"]),
+		Code:    decodeJSONScalarString(fieldsMap["code"]),
+		Type:    decodeJSONScalarString(fieldsMap["type"]),
+		Value:   decodeJSONScalarString(fieldsMap["value"]),
+		Message: decodeJSONScalarString(fieldsMap["message"]),
+	}
 }
 
 var persistentProbeQuotes = strings.NewReplacer("‘", "'", "’", "'", "“", "'", "”", "'", "\"", "'", "`", "'")

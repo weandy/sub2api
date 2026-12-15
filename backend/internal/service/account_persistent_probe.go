@@ -16,7 +16,9 @@ import (
 	"unicode/utf8"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
+	"go.uber.org/zap"
 )
 
 var (
@@ -109,9 +111,24 @@ func (s *AccountTestService) ProbeOpenAIPersistent(ctx context.Context, accountI
 		result.Reason = "response_too_large"
 		return result, nil
 	}
-	result.Verdict, result.Reason = classifyPersistentProbe(actual, resp.StatusCode, resp.Header.Get("Content-Type"), resp.Body)
+	contentType := resp.Header.Get("Content-Type")
+	var diagStage, diagEvent string
+	result.Verdict, result.Reason, diagStage, diagEvent = classifyPersistentProbeWithDiag(actual, resp.StatusCode, contentType, resp.Body)
 	if ctx.Err() != nil {
 		result.Verdict, result.Reason = persistentInconclusive, persistentProbeTransportReason(ctx, ctx.Err())
+		diagStage, diagEvent = "context_cancelled", ""
+	}
+	if result.Verdict == persistentInconclusive &&
+		(result.Reason == "invalid_response" || result.Reason == "stream_incomplete" || result.Reason == "stream_error") {
+		logger.L().Info("account.persistent_probe.inconclusive",
+			zap.Int64("account_id", account.ID),
+			zap.String("model", actual),
+			zap.Int("http_status", result.HTTPStatus),
+			zap.String("reason", result.Reason),
+			zap.String("content_type", sanitizePersistentProbeLogToken(contentType, 64)),
+			zap.String("diag_stage", diagStage),
+			zap.String("diag_event", sanitizePersistentProbeLogToken(diagEvent, 64)),
+		)
 	}
 	return result, nil
 }
@@ -208,4 +225,17 @@ func persistentProbeTransportReason(ctx context.Context, err error) string {
 		return "timeout"
 	}
 	return "transport_error"
+}
+
+func sanitizePersistentProbeLogToken(raw string, maxLen int) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(raw))
+	if len(cleaned) > maxLen {
+		return cleaned[:maxLen]
+	}
+	return cleaned
 }
