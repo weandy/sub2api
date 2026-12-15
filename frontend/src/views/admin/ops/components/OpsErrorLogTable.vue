@@ -113,7 +113,7 @@
             </span>
             <span
               v-if="(row.collapsed_count ?? 0) > 1"
-              class="rounded bg-gray-100 px-2 py-0.5 text-xs text-gray-700 dark:bg-dark-700 dark:text-gray-200"
+              class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-900/30 dark:text-amber-300"
               :title="t('admin.usage.errorInsights.collapsedHint')"
             >
               {{ t('admin.usage.errorInsights.collapsed', { count: row.collapsed_count }) }}

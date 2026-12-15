@@ -1,11 +1,46 @@
 <template>
   <section class="space-y-4">
     <div class="space-y-2">
-      <label class="input-label" for="persistent-probe-source">{{ t(key('model')) }}</label>
-      <select id="persistent-probe-source" v-model="source" class="input" :disabled="busy">
-        <option value="catalog">{{ t(key('catalog')) }}</option>
-        <option value="manual">{{ t(key('manual')) }}</option>
-      </select>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+          {{ t(key('model')) }}
+        </label>
+        <div
+          role="group"
+          :aria-label="t(key('model'))"
+          class="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5 dark:border-dark-600 dark:bg-dark-800"
+        >
+          <button
+            type="button"
+            data-testid="persistent-probe-source-catalog"
+            :disabled="busy"
+            class="rounded-md px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50"
+            :class="
+              source === 'catalog'
+                ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
+                : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
+            "
+            @click="source = 'catalog'"
+          >
+            {{ t(key('catalog')) }}
+          </button>
+          <button
+            type="button"
+            data-testid="persistent-probe-source-manual"
+            :disabled="busy"
+            class="rounded-md px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50"
+            :class="
+              source === 'manual'
+                ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
+                : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
+            "
+            @click="source = 'manual'"
+          >
+            {{ t(key('manual')) }}
+          </button>
+        </div>
+      </div>
+
       <Select
         v-if="source === 'catalog'"
         v-model="selectedModel"
@@ -16,6 +51,7 @@
       <input
         v-else
         v-model="manualModel"
+        data-testid="persistent-probe-manual-input"
         type="text"
         class="input"
         :aria-label="t(key('model'))"
@@ -23,39 +59,63 @@
         :disabled="busy"
         autocomplete="off"
       />
-      <p v-if="source === 'catalog' && !loadingModels && models.length === 0" class="text-sm text-gray-500 dark:text-gray-400">
+      <p v-if="source === 'catalog' && !loadingModels && models.length === 0" class="text-xs text-gray-500 dark:text-gray-400">
         {{ t(key('catalogUnavailable')) }}
       </p>
     </div>
 
-    <button type="button" class="btn btn-primary" :disabled="busy || !modelID" @click="run">
+    <button
+      type="button"
+      data-testid="persistent-probe-run"
+      class="btn btn-primary w-full sm:w-auto"
+      :disabled="busy || !modelID"
+      @click="run"
+    >
       {{ t(key(busy ? 'running' : 'run')) }}
     </button>
 
     <div aria-live="polite">
-      <p v-if="errorKey" class="text-sm text-red-700 dark:text-red-300">{{ t(key(errorKey)) }}</p>
-      <dl v-if="result" class="space-y-2 rounded-lg bg-gray-50 p-3 text-sm dark:bg-dark-800">
-        <div>
-          <dt class="font-medium">{{ t(key('actualModel')) }}</dt>
-          <dd class="break-all">{{ result.model }}</dd>
-        </div>
-        <div>
-          <dt class="sr-only">{{ t(key('title')) }}</dt>
-          <dd class="inline-block rounded-full px-2 py-1 font-medium" :class="verdictClasses[result.verdict]">
+      <p
+        v-if="errorKey"
+        class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300"
+      >
+        {{ t(key(errorKey)) }}
+      </p>
+      <div
+        v-if="result"
+        class="rounded-lg border border-gray-200 bg-gray-50/70 p-4 text-sm dark:border-dark-600 dark:bg-dark-800/70"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-gray-200/80 dark:border-dark-700">
+          <span
+            class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold"
+            :class="verdictClasses[result.verdict]"
+          >
             {{ t(key(`verdict.${result.verdict}`)) }}
-          </dd>
+          </span>
+          <span class="text-xs text-gray-500 dark:text-gray-400 tabular-nums">
+            {{ t(key('httpStatus')) }}:
+            <strong class="font-semibold text-gray-900 dark:text-white">
+              {{ result.http_status || t(key('noResponse')) }}
+            </strong>
+          </span>
         </div>
-        <div>
-          <dt class="font-medium">{{ t(key('httpStatus')) }}</dt>
-          <dd>{{ result.http_status || t(key('noResponse')) }}</dd>
-        </div>
-        <div>
-          <dt class="font-medium">{{ t(key('reason')) }}</dt>
-          <dd>{{ t(key(`reasons.${result.reason}`)) }}</dd>
-        </div>
-      </dl>
+        <dl class="mt-3 space-y-2 text-xs">
+          <div class="flex items-start justify-between gap-4">
+            <dt class="shrink-0 text-gray-500 dark:text-gray-400">{{ t(key('actualModel')) }}</dt>
+            <dd class="break-all text-right font-mono font-medium text-gray-900 dark:text-white">
+              {{ result.model }}
+            </dd>
+          </div>
+          <div class="flex items-start justify-between gap-4">
+            <dt class="shrink-0 text-gray-500 dark:text-gray-400">{{ t(key('reason')) }}</dt>
+            <dd class="text-right font-medium text-gray-900 dark:text-white">
+              {{ t(key(`reasons.${result.reason}`)) }}
+            </dd>
+          </div>
+        </dl>
+      </div>
     </div>
-    <p class="text-sm text-gray-500 dark:text-gray-400">{{ t(key('comparison')) }}</p>
+    <p class="text-xs text-gray-500 dark:text-gray-400">{{ t(key('comparison')) }}</p>
   </section>
 </template>
 
@@ -73,15 +133,15 @@ const emit = defineEmits<{ 'busy-change': [busy: boolean] }>()
 const { t } = useI18n()
 const key = (name: string) => `admin.accounts.openai.persistentProbe.${name}`
 const verdictClasses = {
-  accepted: 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300',
-  rejected: 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300',
-  inconclusive: 'bg-gray-200 text-gray-800 dark:bg-dark-600 dark:text-gray-200'
+  accepted: 'bg-green-100 text-green-800 dark:bg-green-950/60 dark:text-green-300',
+  rejected: 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300',
+  inconclusive: 'bg-gray-200 text-gray-800 dark:bg-dark-600 dark:text-gray-200',
 }
 const errorKeys: Record<string, string> = {
   PERSISTENT_PROBE_BUSY: 'busy',
   PERSISTENT_PROBE_ACCOUNT_UNSUPPORTED: 'unsupportedAccount',
   PERSISTENT_PROBE_MODEL_UNSUPPORTED: 'unsupportedModel',
-  INVALID_PROBE_MODEL: 'invalidModel'
+  INVALID_PROBE_MODEL: 'invalidModel',
 }
 const source = ref<'catalog' | 'manual'>(props.models.length || props.loadingModels ? 'catalog' : 'manual')
 const catalogOptions = computed(() => props.models.map(model => ({ value: model.id, label: model.display_name })))

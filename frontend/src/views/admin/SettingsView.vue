@@ -7272,24 +7272,59 @@
           </div>
         </div>
 
-        <fieldset class="card p-4 sm:p-6" aria-describedby="error-requests-balance-hint">
-          <legend class="px-1 font-medium text-gray-900 dark:text-white">
-            {{ t('admin.settings.features.errorRequestsBalance.title') }}
-          </legend>
-          <p id="error-requests-balance-hint" class="mb-3 text-sm text-gray-500 dark:text-gray-400">
-            {{ t('admin.settings.features.errorRequestsBalance.hint') }}
-          </p>
-          <div class="space-y-2">
-            <label class="flex items-center gap-2">
-              <input v-model="form.error_requests_balance_mode" type="radio" name="error-requests-balance" value="hide" />
-              {{ t('admin.settings.features.errorRequestsBalance.hide') }}
-            </label>
-            <label class="flex items-center gap-2">
-              <input v-model="form.error_requests_balance_mode" type="radio" name="error-requests-balance" value="collapse" />
-              {{ t('admin.settings.features.errorRequestsBalance.collapse') }}
-            </label>
+        <div class="card">
+          <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+            <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+              {{ t('admin.settings.features.errorRequestsBalance.title') }}
+            </h2>
+            <p id="error-requests-balance-hint" class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+              {{ t('admin.settings.features.errorRequestsBalance.hint') }}
+            </p>
           </div>
-        </fieldset>
+          <div class="p-6">
+            <div
+              role="radiogroup"
+              :aria-label="t('admin.settings.features.errorRequestsBalance.title')"
+              aria-describedby="error-requests-balance-hint"
+              class="grid grid-cols-1 gap-3 sm:grid-cols-2"
+            >
+              <label
+                class="flex cursor-pointer items-center gap-3 rounded-lg border px-4 py-3 text-sm transition-colors"
+                :class="
+                  form.error_requests_balance_mode === 'hide'
+                    ? 'border-primary-500 bg-primary-50/60 text-primary-700 dark:border-primary-400 dark:bg-primary-900/20 dark:text-primary-300'
+                    : 'border-gray-200 bg-white text-gray-700 hover:border-gray-300 hover:bg-gray-50 dark:border-dark-600 dark:bg-dark-800/40 dark:text-gray-300 dark:hover:border-dark-500 dark:hover:bg-dark-700/40'
+                "
+              >
+                <input
+                  v-model="form.error_requests_balance_mode"
+                  type="radio"
+                  name="error-requests-balance"
+                  value="hide"
+                  class="h-4 w-4 border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500 dark:bg-dark-700"
+                />
+                <span class="font-medium">{{ t('admin.settings.features.errorRequestsBalance.hide') }}</span>
+              </label>
+              <label
+                class="flex cursor-pointer items-center gap-3 rounded-lg border px-4 py-3 text-sm transition-colors"
+                :class="
+                  form.error_requests_balance_mode === 'collapse'
+                    ? 'border-primary-500 bg-primary-50/60 text-primary-700 dark:border-primary-400 dark:bg-primary-900/20 dark:text-primary-300'
+                    : 'border-gray-200 bg-white text-gray-700 hover:border-gray-300 hover:bg-gray-50 dark:border-dark-600 dark:bg-dark-800/40 dark:text-gray-300 dark:hover:border-dark-500 dark:hover:bg-dark-700/40'
+                "
+              >
+                <input
+                  v-model="form.error_requests_balance_mode"
+                  type="radio"
+                  name="error-requests-balance"
+                  value="collapse"
+                  class="h-4 w-4 border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500 dark:bg-dark-700"
+                />
+                <span class="font-medium">{{ t('admin.settings.features.errorRequestsBalance.collapse') }}</span>
+              </label>
+            </div>
+          </div>
+        </div>
 
         <div class="card">
           <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">

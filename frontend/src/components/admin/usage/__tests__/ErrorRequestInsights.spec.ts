@@ -8,8 +8,10 @@ vi.mock('vue-chartjs', () => ({
 }))
 
 vi.mock('vue-i18n', () => ({
-  useI18n: () => ({ t: (key: string, values?: Record<string, string>) =>
-    values ? `${key} ${Object.values(values).join(' ')}` : key }),
+  useI18n: () => ({
+    t: (key: string, values?: Record<string, string>) =>
+      values ? `${key} ${Object.values(values).join(' ')}` : key,
+  }),
 }))
 
 const insights: OpsUsageInsights = {
@@ -18,26 +20,32 @@ const insights: OpsUsageInsights = {
   by_account: [
     { kind: 'value', key: '1', label: 'Same', count: 2 },
     { kind: 'value', key: '2', label: 'Same', count: 2 },
-    { kind: 'unassigned', key: '', label: '', count: 1 }
+    { kind: 'unassigned', key: '', label: '', count: 1 },
   ],
   by_group: [{ kind: 'unassigned', key: '', label: '', count: 5 }],
   by_model: [
     { kind: 'value', key: 'other', label: 'other', count: 3 },
     { kind: 'unknown', key: '', label: '', count: 1 },
-    { kind: 'other', key: '', label: '', count: 1 }
+    { kind: 'other', key: '', label: '', count: 1 },
   ],
 }
 
-function mountInsights() {
+function mountInsights(visibleTotal = 0) {
   return mount(ErrorRequestInsights, {
-    props: { insights, loading: false, failed: false, visibleTotal: 0 },
+    props: { insights, loading: false, failed: false, visibleTotal },
+    global: {
+      stubs: {
+        LoadingSpinner: { template: '<div class="spinner-stub" />' },
+      },
+    },
   })
 }
 
 describe('ErrorRequestInsights', () => {
-  it('全隐藏时仍画四个维度并使用原始条数计算占比', () => {
-    const wrapper = mountInsights()
+  it('全隐藏时仍按左圆右表画四个维度并使用原始条数计算占比', () => {
+    const wrapper = mountInsights(0)
     expect(wrapper.findAll('.chart-stub').map(chart => chart.text())).toEqual(['5', '2,2,1', '5', '3,1,1'])
+    expect(wrapper.findAll('table')).toHaveLength(4)
     expect(wrapper.text()).toContain('scopeHint')
     expect(wrapper.text()).toContain('Same #1')
     expect(wrapper.text()).toContain('Same #2')
@@ -46,10 +54,18 @@ describe('ErrorRequestInsights', () => {
     wrapper.unmount()
   })
 
+  it('无隐藏降噪时不显示 scopeHint 提示', () => {
+    const wrapper = mountInsights(5)
+    expect(wrapper.text()).toContain('rawTotal 5')
+    expect(wrapper.text()).not.toContain('scopeHint')
+    wrapper.unmount()
+  })
+
   it('按加载、失败和空集顺序展示状态，失败可重试', async () => {
-    const wrapper = mountInsights()
+    const wrapper = mountInsights(0)
     await wrapper.setProps({ loading: true, failed: true })
     expect(wrapper.text()).toContain('errorInsights.loading')
+    expect(wrapper.findAll('.spinner-stub')).toHaveLength(4)
     await wrapper.setProps({ loading: false })
     await wrapper.get('button').trigger('click')
     expect(wrapper.emitted('retry')).toEqual([[]])
