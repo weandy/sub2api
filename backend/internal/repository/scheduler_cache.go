@@ -1758,6 +1758,8 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"grok_billing_snapshot",
 		"grok_usage_snapshot",
 	}
+	projectionKeys := service.OpenCodeGoSchedulingExtraKeys()
+	keys = append(keys, projectionKeys[:]...)
 	filtered := make(map[string]any)
 	for _, key := range keys {
 		if value, ok := extra[key]; ok && value != nil {

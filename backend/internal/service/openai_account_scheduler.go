@@ -140,6 +140,8 @@ type openAIAccountSchedulerMetrics struct {
 }
 
 type openAIAccountLoadPlan struct {
+	selectionTime             time.Time
+	compositePool             bool
 	allCandidates             []openAIAccountCandidateScore
 	candidates                []openAIAccountCandidateScore
 	staleSnapshotCompactRetry []openAIAccountCandidateScore
@@ -482,7 +484,10 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		}
 		if selection != nil && selection.Account != nil {
 			decision.Layer = openAIAccountScheduleLayerSessionSticky
-			decision.StickySessionHit = true
+			decision.StickySessionHit = !selection.OpenCodeGoBorrowed
+			if selection.OpenCodeGoBorrowed {
+				decision.Layer = openAIAccountScheduleLayerLoadBalance
+			}
 			decision.SelectedAccountID = selection.Account.ID
 			decision.SelectedAccountType = selection.Account.Type
 			return selection, decision, nil
@@ -503,7 +508,7 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	if selection != nil && selection.Account != nil {
 		decision.SelectedAccountID = selection.Account.ID
 		decision.SelectedAccountType = selection.Account.Type
-		if req.StickyWeighted {
+		if req.StickyWeighted && !selection.OpenCodeGoBorrowed {
 			if req.StickyPreviousAccountID > 0 && selection.Account.ID == req.StickyPreviousAccountID {
 				decision.StickyPreviousHit = true
 			}
@@ -619,6 +624,10 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	cfg := s.service.schedulingConfig()
 	// WaitPlan.MaxConcurrency 使用 Concurrency（非 EffectiveLoadFactor），因为 WaitPlan 控制的是 Redis 实际并发槽位等待。
 	if s.service.concurrencyService != nil {
+		if acquireErr == nil && result != nil && !result.Acquired && s.service.openCodeGoOverflowAllowed(ctx, req, account) {
+			selection, err := s.borrowOrWaitOpenCodeGo(ctx, req, account)
+			return selection, false, err
+		}
 		if escapeCfg.enabled && !req.DisableStickyEscape && acquireErr == nil && result != nil && !result.Acquired {
 			errorRate, ttft, _ := s.stats.snapshot(accountID)
 			slog.Info("sticky_escape_triggered",
@@ -956,6 +965,8 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 
 	weights := s.service.openAIWSSchedulerWeightsForRequest(ctx)
 	now := time.Now()
+	plan.selectionTime = now
+	plan.compositePool = openAICompositePoolActive(ctx)
 	upstreamCostFactors := map[int64]float64(nil)
 	if req.UseUpstreamTokenCost && weights.UpstreamCost > 0 {
 		accounts := make([]*Account, 0, len(candidates))
@@ -1073,7 +1084,21 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAISelectionOrder(
 		if groupTopK > len(pool) {
 			groupTopK = len(pool)
 		}
-		ranked := selectTopKOpenAICandidates(pool, groupTopK)
+		var ordered, ranked []openAIAccountCandidateScore
+		if req.Platform == PlatformOpenCodeGo && !plan.compositePool {
+			if plan.selectionTime.IsZero() {
+				plan.selectionTime = time.Now()
+			}
+			ordered, _ = rankOpenCodeGoPool(pool, req, plan.selectionTime, deriveOpenAISelectionSeed(req), s.service.openAIStickyEscapeConfig(), openAILegacyUpstreamRateOrder{})
+		}
+		if ordered != nil {
+			if groupTopK > len(ordered) {
+				groupTopK = len(ordered)
+			}
+			ranked = ordered[:groupTopK]
+		} else {
+			ranked = selectTopKOpenAICandidates(pool, groupTopK)
+		}
 		var primary []openAIAccountCandidateScore
 		if req.StickyWeighted {
 			for _, stickyID := range []int64{req.StickyPreviousAccountID, req.StickyAccountID} {
@@ -1091,6 +1116,15 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAISelectionOrder(
 					break
 				}
 			}
+		}
+		if ordered != nil {
+			if len(primary) == 0 {
+				primary = ranked
+			}
+			if plan.includeOverflowFallback {
+				return append(primary, ordered[groupTopK:]...)
+			}
+			return primary
 		}
 		if len(primary) == 0 {
 			primary = buildOpenAIWeightedSelectionOrder(ranked, req)
@@ -1208,6 +1242,35 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 			return nil, compactBlocked, acquireErr
 		}
 		if result == nil || !result.Acquired {
+			if result != nil && req.StickyWeighted && candidate.account.ID == req.StickyAccountID && s.service.openCodeGoOverflowAllowed(ctx, req, candidate.account) {
+				clearSticky := func() {
+					if strings.TrimSpace(req.SessionHash) != "" {
+						_ = s.service.deleteStickySessionAccountID(ctx, req.GroupID, req.SessionHash)
+					}
+				}
+				fresh := s.service.resolveFreshSchedulableOpenAIAccount(ctx, candidate.account, req.Platform, req.RequestedModel, false, req.RequiredCapability)
+				if fresh == nil || !s.isAccountTransportCompatible(fresh, req.RequiredTransport) || !s.isAccountRequestCompatible(ctx, fresh, req) {
+					clearSticky()
+					continue
+				}
+				if !s.consumeOpenAISelectionDBRecheck(budget) {
+					break
+				}
+				fresh = s.service.recheckSelectedOpenAIAccountFromDB(ctx, fresh, req.GroupID, req.Platform, req.RequestedModel, false, req.RequiredCapability)
+				if fresh == nil || !s.service.openAIAccountMatchesSchedulingGroup(fresh, req.GroupID) || !s.isAccountTransportCompatible(fresh, req.RequiredTransport) || !s.isAccountRequestCompatible(ctx, fresh, req) {
+					clearSticky()
+					continue
+				}
+				if req.RequireCompact && openAICompactSupportTier(fresh) == 0 {
+					compactBlocked = true
+					continue
+				}
+				if !s.service.openCodeGoOverflowAllowed(ctx, req, fresh) {
+					continue
+				}
+				selection, err := s.borrowOrWaitOpenCodeGo(ctx, req, fresh)
+				return selection, compactBlocked, err
+			}
 			continue
 		}
 
@@ -1348,6 +1411,9 @@ func (s *defaultOpenAIAccountScheduler) tryFallbackToWeightedSticky(
 				Acquired:    true,
 				ReleaseFunc: result.ReleaseFunc,
 			}), nil
+		}
+		if result != nil && accountID == req.StickyAccountID && s.service.openCodeGoOverflowAllowed(ctx, req, account) {
+			return s.borrowOrWaitOpenCodeGo(ctx, req, account)
 		}
 		if s.service.concurrencyService != nil {
 			cfg := s.service.schedulingConfig()
@@ -1623,6 +1689,31 @@ func (s *defaultOpenAIAccountScheduler) trySelectByLoadBalancePool(
 		return attempt
 	}
 
+	tryFullSticky := func(candidates []openAIAccountCandidateScore) bool {
+		if !req.StickyWeighted || req.StickyAccountID <= 0 || req.Platform != PlatformOpenCodeGo {
+			return false
+		}
+		for _, candidate := range candidates {
+			if candidate.account.ID != req.StickyAccountID || !candidate.loadKnown ||
+				candidate.loadInfo.CurrentConcurrency < candidate.account.Concurrency && candidate.loadInfo.LoadRate < 100 ||
+				!s.service.openCodeGoOverflowAllowed(ctx, req, candidate.account) {
+				continue
+			}
+			selection, escaped, err := s.selectBySessionHash(ctx, req)
+			if selection != nil || err != nil {
+				attempt.result, attempt.err = selection, err
+				return true
+			}
+			if escaped {
+				req.PreserveStickyBinding = true
+			}
+			break
+		}
+		return false
+	}
+	if tryFullSticky(plan.candidates) {
+		return attempt
+	}
 	result, compactBlocked, acquireErr := s.tryAcquireOpenAISelectionOrderWithBudget(ctx, req, attempt.selectionOrder, budget)
 	attempt.compactBlocked = compactBlocked
 	if acquireErr != nil {
@@ -1642,6 +1733,9 @@ func (s *defaultOpenAIAccountScheduler) trySelectByLoadBalancePool(
 				budget.enableLimit()
 			}
 			if len(freshPlan.selectionOrder) > 0 {
+				if tryFullSticky(freshPlan.candidates) {
+					return attempt
+				}
 				freshResult, freshCompactBlocked, freshAcquireErr := s.tryAcquireOpenAISelectionOrderWithBudget(ctx, req, freshPlan.selectionOrder, budget)
 				if freshAcquireErr != nil {
 					attempt.err = freshAcquireErr
@@ -2481,6 +2575,11 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 			if attempted && pinSelection != nil && pinSelection.Account != nil {
 				return pinSelection, decision, nil
 			}
+		}
+		if platform == PlatformOpenCodeGo && (guardianParentAccountID > 0 || preserveStickyBinding || requiredImageCapability != "" ||
+			strings.TrimSpace(previousResponseID) != "" && !previousResponseCanMove ||
+			requiredTransport != OpenAIUpstreamTransportAny && requiredTransport != OpenAIUpstreamTransportHTTPSSE) {
+			ctx = context.WithValue(ctx, openCodeGoOverflowDisabledKey{}, true)
 		}
 		legacySessionHash := sessionHash
 		if preserveStickyBinding {

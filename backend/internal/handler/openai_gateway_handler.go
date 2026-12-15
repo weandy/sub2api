@@ -694,7 +694,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	defer inflightRelease()
 
 	// Generate session hash (header first; fallback to prompt_cache_key)
-	sessionHash := h.gatewayService.GenerateSessionHash(c, sessionHashBody)
+	var sessionHash string
+	if requestPlatform == service.PlatformOpenCodeGo {
+		sessionHash = h.gatewayService.PrepareOpenCodeGoSession(c, sessionHashBody, apiKey.ID, apiKey.GroupID)
+	} else {
+		sessionHash = h.gatewayService.GenerateSessionHash(c, sessionHashBody)
+	}
 	if h.rejectIfCyberSessionBlocked(c, apiKey, sessionHashBody, reqModel, cyberBlockFormatResponses) {
 		return
 	}
@@ -709,6 +714,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	profitVetoCount := 0
 	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
+	var pendingRetry pendingOpenCodeRetry
 	var lastFailoverErr *service.UpstreamFailoverError
 	var oauth429FailoverState service.OpenAIOAuth429FailoverState
 	var passthroughFailoverState openAIPassthroughFailoverState
@@ -837,6 +843,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			zap.Float64("load_skew", scheduleDecision.LoadSkew),
 		)
 		account := selection.Account
+		if failure := h.checkOpenCodeRetry(&pendingRetry, selection, failedAccountIDs, &switchCount, maxAccountSwitches); failure != nil {
+			h.handleFailoverExhausted(c, failure, streamStarted)
+			return
+		}
+		service.PrepareOpenCodeGoOutboundSession(c, account, sessionHash, apiKey.ID, apiKey.GroupID)
 		// composite 账号池状态归属守卫：携带 previous_response_id 的池请求必须
 		// 命中状态归属账号（StickyPreviousHit），否则在任何转发之前明确拒绝——
 		// 不区分候选平台（CN A→CN B / CN→OpenCode / CN→openai 的未 hit 转移
@@ -1136,6 +1147,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 								return
 							case <-time.After(retryDelay):
 							}
+							pendingRetry.remember(account.ID, failoverErr)
 							continue
 						}
 					}
@@ -1175,7 +1187,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
 				wroteFallback := false
 				if !upstreamErrorAlreadyCommunicated {
-					wroteFallback = h.ensureForwardErrorResponse(c, streamStarted)
+					wroteFallback = h.ensureOpenAIStreamReadErrorResponse(c, err, streamStarted)
+					if !wroteFallback {
+						wroteFallback = h.ensureForwardErrorResponse(c, streamStarted)
+					}
 				}
 				fields := []zap.Field{
 					zap.Int64("account_id", account.ID),
@@ -1493,9 +1508,14 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	}
 	defer inflightDone()
 
-	sessionHash := h.gatewayService.GenerateSessionHash(c, body)
+	var sessionHash string
 	promptCacheKey := h.gatewayService.ExtractSessionID(c, body)
-	sessionHash, promptCacheKey = resolveOpenAIMessagesMetadataSession(c, sessionHash, promptCacheKey, reqModel, body)
+	if requestPlatform == service.PlatformOpenCodeGo {
+		sessionHash = h.gatewayService.PrepareOpenCodeGoSession(c, body, apiKey.ID, apiKey.GroupID)
+	} else {
+		sessionHash = h.gatewayService.GenerateSessionHash(c, body)
+		sessionHash, promptCacheKey = resolveOpenAIMessagesMetadataSession(c, sessionHash, promptCacheKey, reqModel, body)
+	}
 	if h.rejectIfCyberSessionBlocked(c, apiKey, body, reqModel, cyberBlockFormatAnthropic) {
 		return
 	}
@@ -1505,6 +1525,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	profitVetoCount := 0
 	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
+	var pendingRetry pendingOpenCodeRetry
 	var lastFailoverErr *service.UpstreamFailoverError
 	var oauth429FailoverState service.OpenAIOAuth429FailoverState
 	effectiveMappedModel := preferredMappedModel
@@ -1583,6 +1604,11 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			return
 		}
 		account := selection.Account
+		if failure := h.checkOpenCodeRetry(&pendingRetry, selection, failedAccountIDs, &switchCount, maxAccountSwitches); failure != nil {
+			h.handleAnthropicFailoverExhausted(c, failure, streamStarted)
+			return
+		}
+		service.PrepareOpenCodeGoOutboundSession(c, account, sessionHash, apiKey.ID, apiKey.GroupID)
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.anthropicSecurityAuditError) {
 			return
 		}
@@ -1781,6 +1807,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 								return
 							case <-time.After(retryDelay):
 							}
+							pendingRetry.remember(account.ID, failoverErr)
 							continue
 						}
 					}
@@ -1816,7 +1843,13 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					return
 				}
 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), false, nil, err)
-				wroteFallback := h.ensureAnthropicErrorResponse(c, streamStarted)
+				wroteFallback := false
+				if _, message, typed := service.OpenAIUpstreamStreamReadErrorDetails(err); typed && c.Writer.Written() && !service.IsResponseCommitted(c) && !failoverClientGone(c) {
+					h.anthropicStreamingAwareError(c, http.StatusBadGateway, "api_error", message, true)
+					wroteFallback = true
+				} else {
+					wroteFallback = h.ensureAnthropicErrorResponse(c, streamStarted)
+				}
 				reqLog.Warn("openai_messages.forward_failed",
 					zap.Int64("account_id", account.ID),
 					zap.Bool("fallback_error_response_written", wroteFallback),
@@ -1839,6 +1872,38 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		)
 		return
 	}
+}
+
+type pendingOpenCodeRetry struct {
+	accountID int64
+	failure   *service.UpstreamFailoverError
+}
+
+func (pending *pendingOpenCodeRetry) remember(accountID int64, failure *service.UpstreamFailoverError) {
+	if failure.IsOpenCodeCapacityRefused() {
+		pending.accountID, pending.failure = accountID, failure
+	}
+}
+
+func (h *OpenAIGatewayHandler) checkOpenCodeRetry(pending *pendingOpenCodeRetry, selection *service.AccountSelectionResult, excluded map[int64]struct{}, switches *int, limit int) *service.UpstreamFailoverError {
+	if pending.failure == nil {
+		return nil
+	}
+	previous := *pending
+	*pending = pendingOpenCodeRetry{}
+	if previous.accountID == selection.Account.ID {
+		return nil
+	}
+	excluded[previous.accountID] = struct{}{}
+	if *switches >= limit {
+		if release := selectionReleaseFunc(selection); release != nil {
+			release()
+		}
+		return previous.failure
+	}
+	h.gatewayService.RecordOpenAIAccountSwitch()
+	*switches++
+	return nil
 }
 
 func resolveOpenAIMessagesMetadataSession(c *gin.Context, sessionHash, promptCacheKey, reqModel string, body []byte) (string, string) {
@@ -2813,7 +2878,7 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 		selection.Account = latest
 		// 调度器已抢槽路径无门时由选号内部完成 eager 绑定；门下选号内部
 		// 推迟绑定，这里在终检通过后补准入后绑定。
-		if selection.ProfitGateActive() {
+		if selection.ProfitGateActive() && !selection.OpenCodeGoBorrowed {
 			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, groupID, sessionHash, account.ID); err != nil {
 				reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
@@ -2850,8 +2915,10 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 		}
 		account = latest
 		selection.Account = latest
-		if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, groupID, sessionHash, account.ID); err != nil {
-			reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+		if !selection.OpenCodeGoBorrowed {
+			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, groupID, sessionHash, account.ID); err != nil {
+				reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+			}
 		}
 		return wrapReleaseOnDone(ctx, fastReleaseFunc), openAISlotAcquireOK
 	}
@@ -2906,8 +2973,10 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 	}
 	account = latest
 	selection.Account = latest
-	if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, groupID, sessionHash, account.ID); err != nil {
-		reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+	if !selection.OpenCodeGoBorrowed {
+		if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, groupID, sessionHash, account.ID); err != nil {
+			reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+		}
 	}
 	return wrapReleaseOnDone(ctx, accountReleaseFunc), openAISlotAcquireOK
 }

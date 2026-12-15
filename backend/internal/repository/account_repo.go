@@ -679,7 +679,9 @@ func lockAndMergeAccountProbeExtra(
 			extra -> 'opencode_go_usage_snapshot',
 			extra -> 'grok_observed_models',
 			extra -> 'upstream_model_metadata',
-			extra -> 'upstream_billing_group_sync_enabled'
+			extra -> 'upstream_billing_group_sync_enabled',
+			(SELECT jsonb_object_agg(key, value) FROM jsonb_each(COALESCE(extra, '{}'::jsonb))
+				WHERE key = ANY(`+openCodeGoProjectionKeysSQL()+`))
 		FROM accounts
 		WHERE id = $1 AND deleted_at IS NULL
 		FOR NO KEY UPDATE
@@ -709,6 +711,7 @@ func lockAndMergeAccountProbeExtra(
 		currentOllamaSnapshot          []byte
 		currentOpenCodeAutoRefresh     []byte
 		currentOpenCodeSnapshot        []byte
+		currentOpenCodeProjection      []byte
 		currentGrokObservedModels      []byte
 		currentUpstreamModelMetadata   []byte
 	)
@@ -728,6 +731,7 @@ func lockAndMergeAccountProbeExtra(
 		&currentGrokObservedModels,
 		&currentUpstreamModelMetadata,
 		&currentGroupSyncEnabled,
+		&currentOpenCodeProjection,
 	); err != nil {
 		return nil, err
 	}
@@ -736,6 +740,9 @@ func lockAndMergeAccountProbeExtra(
 	}
 
 	extra := copyJSONMap(normalizeJSONMap(account.Extra))
+	for _, key := range service.OpenCodeGoSchedulingExtraKeys() {
+		delete(extra, key)
+	}
 	for _, key := range []string{
 		service.UpstreamBillingProbeEnabledExtraKey,
 		service.UpstreamBillingRateSyncEnabledExtraKey,
@@ -827,6 +834,17 @@ func lockAndMergeAccountProbeExtra(
 			extra[service.OpenCodeGoUsageAutoRefreshExtraKey] = value
 		}
 		if ollamaProxyIdentityUnchanged {
+			if account.IsOpenCodeGoPlan() && len(currentOpenCodeProjection) > 0 {
+				var projection map[string]any
+				if err := json.Unmarshal(currentOpenCodeProjection, &projection); err != nil {
+					return nil, err
+				}
+				for _, key := range service.OpenCodeGoSchedulingExtraKeys() {
+					if value, ok := projection[key]; ok {
+						extra[key] = value
+					}
+				}
+			}
 			if snapshot, ok, err := decodeAccountExtraJSON(currentOpenCodeSnapshot); err != nil {
 				return nil, err
 			} else if ok {
@@ -926,6 +944,7 @@ func (r *accountRepository) UpdateCredentials(ctx context.Context, id int64, cre
 					- 'upstream_billing_probe'
 					- 'opencode_go_usage_auto_refresh'
 					- 'opencode_go_usage_snapshot'
+					`+dropOpenCodeGoProjectionSQL()+`
 					- 'ollama_cloud_usage_session'
 					- 'ollama_cloud_usage_auto_refresh'
 					- 'ollama_cloud_usage_snapshot'
@@ -3167,6 +3186,12 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		return 0, nil
 	}
 	updates.Extra = stripCodexFingerprintSeedFromExtraUpdate(updates.Extra)
+	if len(updates.Extra) > 0 {
+		updates.Extra = copyJSONMap(updates.Extra)
+		for _, key := range service.OpenCodeGoSchedulingExtraKeys() {
+			delete(updates.Extra, key)
+		}
+	}
 
 	setClauses := make([]string, 0, 8)
 	args := make([]any, 0, 8)
@@ -3363,11 +3388,11 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		caseBranches := make([]string, 0, 4)
 		if opencodeGroupIdentityChanged != "" {
 			caseBranches = append(caseBranches,
-				" WHEN "+opencodeGroupIdentityChanged+" THEN ("+extraExpression+") - 'opencode_go_usage_auto_refresh' - 'opencode_go_usage_snapshot'")
+				" WHEN "+opencodeGroupIdentityChanged+" THEN ("+extraExpression+") - 'opencode_go_usage_auto_refresh' - 'opencode_go_usage_snapshot'"+dropOpenCodeGoProjectionSQL())
 		}
 		if opencodeSnapshotIdentityChanged != "" {
 			caseBranches = append(caseBranches,
-				" WHEN "+opencodeSnapshotIdentityChanged+" THEN ("+extraExpression+") - 'opencode_go_usage_snapshot'")
+				" WHEN "+opencodeSnapshotIdentityChanged+" THEN ("+extraExpression+") - 'opencode_go_usage_snapshot'"+dropOpenCodeGoProjectionSQL())
 		}
 		if groupIdentityChanged != "" {
 			caseBranches = append(caseBranches,

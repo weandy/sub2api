@@ -227,6 +227,9 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 	emitChunk := func(chunk *apicompat.ChatCompletionsChunk) {
 		// CC chunk → Anthropic events (direct, single state machine)
 		anthropicEvents := apicompat.ChatCompletionsChunkToAnthropicEvents(chunk, anthropicState)
+		if c.Request.Context().Err() != nil {
+			clientDisconnected = true
+		}
 		if clientDisconnected {
 			return
 		}
@@ -236,7 +239,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 				continue
 			}
 			writeStreamHeaders()
-			if _, err := fmt.Fprint(c.Writer, sse); err != nil {
+			if written, err := fmt.Fprint(c.Writer, sse); err != nil || written != len(sse) {
 				clientDisconnected = true
 				break
 			}
@@ -246,10 +249,14 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 		}
 	}
 
-	scan := s.scanCCStream(c, resp, account, upstreamModel, "openai messages chat fallback", requestID, startTime, emitChunk)
+	before := OpenAICompactKeepaliveAdjustedWrittenSize(c)
+	scan := s.scanCCStream(c, resp, account, upstreamModel, "openai messages chat fallback", requestID, startTime, emitChunk, ccKeepaliveHook(c, writeStreamHeaders, &clientDisconnected))
 	usage := scan.Usage
 
-	if scan.Err != nil {
+	if failure := scan.finish(c, account, requestID, before, &clientDisconnected); failure != nil || clientDisconnected {
+		if _, retry := failure.(*UpstreamFailoverError); retry {
+			return nil, failure
+		}
 		// Broken upstream read: skip finalization so no synthetic message_stop
 		// masks the truncation, and surface the error to flag usage incomplete
 		// (mirrors forwardResponsesViaRawChatCompletions).
@@ -269,7 +276,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  scan.FirstTokenMs,
 			ClientDisconnect:              clientDisconnected,
-		}, fmt.Errorf("stream usage incomplete: %w", scan.Err)
+		}, failure
 	}
 
 	// Finalize: close open blocks + emit message_delta/message_stop.
@@ -288,7 +295,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 		}
 		c.Writer.Flush()
 	}
-	if !scan.SawDone {
+	if !scan.Terminal.sawDone {
 		logCCStreamMissingDoneSentinel("openai messages chat fallback", requestID)
 	}
 

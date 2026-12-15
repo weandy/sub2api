@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -121,7 +122,7 @@ func (r *accountRepository) SetOpenCodeGoUsageAutoRefresh(ctx context.Context, a
 	}
 	return r.updateOpenCodeGoUsageGroup(ctx, account, map[string]any{
 		service.OpenCodeGoUsageAutoRefreshExtraKey: enabled,
-	}, nil, true)
+	}, nil, true, nil)
 }
 
 // UpdateOpenCodeGoUsageSnapshot persists the group-scoped usage snapshot.
@@ -134,7 +135,26 @@ func (r *accountRepository) UpdateOpenCodeGoUsageSnapshot(ctx context.Context, a
 	}
 	return r.updateOpenCodeGoUsageGroup(ctx, account, map[string]any{
 		service.OpenCodeGoUsageSnapshotExtraKey: snapshot,
-	}, nil, true)
+	}, nil, true, service.OpenCodeGoSchedulingExtra(snapshot))
+}
+
+func (r *accountRepository) UpdateOpenCodeGoQuotaProjection(ctx context.Context, account *service.Account, projection map[string]any) error {
+	if account == nil || !account.IsOpenCodeGoPlan() || len(projection) == 0 {
+		return service.ErrOpenCodeGoUsageAccountInvalid
+	}
+	return r.updateOpenCodeGoUsageGroup(ctx, account, nil, nil, false, projection)
+}
+
+func openCodeGoProjectionKeysSQL() string {
+	keys := service.OpenCodeGoSchedulingExtraKeys()
+	for index, key := range keys {
+		keys[index] = pq.QuoteLiteral(key)
+	}
+	return "ARRAY[" + strings.Join(keys[:], ",") + "]::text[]"
+}
+
+func dropOpenCodeGoProjectionSQL() string {
+	return " - CASE WHEN platform = 'opencode_go' AND COALESCE(btrim(credentials ->> 'account_mode') <> 'zen', true) THEN " + openCodeGoProjectionKeysSQL() + " ELSE ARRAY[]::text[] END"
 }
 
 // DisableOpenCodeGoUsageAutoRefresh is group-scoped and retains the loaded
@@ -150,7 +170,7 @@ func (r *accountRepository) DisableOpenCodeGoUsageAutoRefresh(ctx context.Contex
 	payload[service.OpenCodeGoUsageAutoRefreshExtraKey] = false
 	delete(payload, service.OpenCodeGoUsageSnapshotExtraKey)
 	return r.updateOpenCodeGoUsageGroup(ctx, account, payload,
-		[]string{service.OpenCodeGoUsageSnapshotExtraKey}, true)
+		[]string{service.OpenCodeGoUsageSnapshotExtraKey}, true, nil)
 }
 
 func openCodeGoUsageManagedPayload(account *service.Account) map[string]any {
@@ -174,6 +194,8 @@ type lockedOpenCodeGoUsageMember struct {
 	anchorMatches bool
 	autoJSON      string
 	snapshotJSON  string
+	platform      string
+	projectedAt   string
 }
 
 // updateOpenCodeGoUsageGroup locks every member of the exact api_key group and
@@ -188,6 +210,7 @@ func (r *accountRepository) updateOpenCodeGoUsageGroup(
 	payload map[string]any,
 	deleteKeys []string,
 	requireExpectedState bool,
+	projection map[string]any,
 ) error {
 	if account == nil {
 		return service.ErrAccountNilInput
@@ -199,7 +222,19 @@ func (r *accountRepository) updateOpenCodeGoUsageGroup(
 	if !ok || apiKey == "" {
 		return service.ErrOpenCodeGoUsageAccountInvalid
 	}
+	manual := payload == nil
+	var projectedIDs []int64
+	var version time.Time
+	if len(projection) > 0 {
+		raw, _ := projection["opencode_go_usage_updated_at"].(string)
+		var err error
+		version, err = time.Parse(time.RFC3339Nano, raw)
+		if err != nil || version.IsZero() {
+			return service.ErrOpenCodeGoUsageAccountInvalid
+		}
+	}
 	apply := func(txCtx context.Context, client *dbent.Client) error {
+		projectedIDs = nil
 		matchesProxy, err := lockAndMatchProbeProxyIdentity(txCtx, client, account)
 		if err != nil {
 			return err
@@ -217,6 +252,35 @@ func (r *accountRepository) updateOpenCodeGoUsageGroup(
 		}
 		if !anchorMatches {
 			return service.ErrOpenCodeGoUsageIdentityChanged
+		}
+		snapshot, _ := payload[service.OpenCodeGoUsageSnapshotExtraKey].(*service.OpenCodeGoUsageSnapshot)
+		memberIDs := make([]int64, 0, len(members))
+		for _, member := range members {
+			if manual && !member.anchorMatches {
+				continue
+			}
+			if snapshot != nil && !snapshot.LastAttemptAt.IsZero() {
+				var previous struct {
+					LastAttemptAt time.Time `json:"last_attempt_at"`
+				}
+				if err := json.Unmarshal([]byte(member.snapshotJSON), &previous); err != nil {
+					return err
+				}
+				if previous.LastAttemptAt.After(snapshot.LastAttemptAt) {
+					return service.ErrOpenCodeGoUsageStale
+				}
+			}
+			memberIDs = append(memberIDs, member.id)
+			if member.platform != service.PlatformOpenCodeGo {
+				continue
+			}
+			current, err := time.Parse(time.RFC3339Nano, member.projectedAt)
+			if len(deleteKeys) > 0 || !version.IsZero() && (err != nil || version.After(current)) {
+				projectedIDs = append(projectedIDs, member.id)
+			}
+		}
+		if manual && len(projectedIDs) == 0 {
+			return service.ErrOpenCodeGoUsageStale
 		}
 		if requireExpectedState {
 			expectedAuto, err := canonicalAccountExtraJSON(account, service.OpenCodeGoUsageAutoRefreshExtraKey)
@@ -239,19 +303,30 @@ func (r *accountRepository) updateOpenCodeGoUsageGroup(
 				return service.ErrOpenCodeGoUsageIdentityChanged
 			}
 		}
+		if manual {
+			payload = map[string]any{}
+		}
 		encoded, err := json.Marshal(payload)
 		if err != nil {
 			return err
 		}
-		memberIDs := make([]int64, len(members))
-		for index := range members {
-			memberIDs[index] = members[index].id
-		}
+		args := []any{string(encoded), apiKey, pq.Array(memberIDs)}
 		mergeExpr := "COALESCE(extra, '{}'::jsonb)"
 		for _, key := range deleteKeys {
 			mergeExpr += " - " + pq.QuoteLiteral(key)
+			if key == service.OpenCodeGoUsageSnapshotExtraKey {
+				mergeExpr += dropOpenCodeGoProjectionSQL()
+			}
 		}
 		mergeExpr += " || $1::jsonb"
+		if len(projectedIDs) > 0 && len(projection) > 0 {
+			encodedProjection, err := json.Marshal(projection)
+			if err != nil {
+				return err
+			}
+			args = append(args, string(encodedProjection), pq.Array(projectedIDs))
+			mergeExpr += " || CASE WHEN id = ANY($5) THEN $4::jsonb ELSE '{}'::jsonb END"
+		}
 		result, err := client.ExecContext(txCtx, `
 			UPDATE accounts
 			SET extra = `+mergeExpr+`,
@@ -260,7 +335,7 @@ func (r *accountRepository) updateOpenCodeGoUsageGroup(
 				AND `+opencodeGoUsageEligibleSQL+`
 				AND credentials ->> 'api_key' = $2
 				AND id = ANY($3)
-		`, string(encoded), apiKey, pq.Array(memberIDs))
+		`, args...)
 		if err != nil {
 			return err
 		}
@@ -268,10 +343,10 @@ func (r *accountRepository) updateOpenCodeGoUsageGroup(
 		if err != nil {
 			return err
 		}
-		if affected != int64(len(members)) {
+		if affected != int64(len(memberIDs)) {
 			return service.ErrOpenCodeGoUsageIdentityChanged
 		}
-		return nil
+		return enqueueProxyProbeAccountChanges(txCtx, client, projectedIDs)
 	}
 	if dbent.TxFromContext(ctx) != nil {
 		return apply(ctx, clientFromContext(ctx, r.client))
@@ -288,7 +363,11 @@ func (r *accountRepository) updateOpenCodeGoUsageGroup(
 	if err := apply(txCtx, tx.Client()); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.syncSchedulerAccountSnapshots(ctx, projectedIDs)
+	return nil
 }
 
 func lockOpenCodeGoUsageGroup(
@@ -314,7 +393,9 @@ func lockOpenCodeGoUsageGroup(
 				AND credentials = $5::jsonb
 				AND proxy_id IS NOT DISTINCT FROM $6,
 			COALESCE((extra -> 'opencode_go_usage_auto_refresh')::text, 'null'),
-			COALESCE((extra -> 'opencode_go_usage_snapshot')::text, 'null')
+			COALESCE((extra -> 'opencode_go_usage_snapshot')::text, 'null'),
+			platform,
+			COALESCE(extra ->> 'opencode_go_usage_updated_at','')
 		FROM accounts
 		WHERE deleted_at IS NULL
 			AND `+opencodeGoUsageEligibleSQL+`
@@ -329,7 +410,7 @@ func lockOpenCodeGoUsageGroup(
 	members := make([]lockedOpenCodeGoUsageMember, 0, 1)
 	for rows.Next() {
 		var member lockedOpenCodeGoUsageMember
-		if err := rows.Scan(&member.id, &member.anchorMatches, &member.autoJSON, &member.snapshotJSON); err != nil {
+		if err := rows.Scan(&member.id, &member.anchorMatches, &member.autoJSON, &member.snapshotJSON, &member.platform, &member.projectedAt); err != nil {
 			return nil, err
 		}
 		members = append(members, member)

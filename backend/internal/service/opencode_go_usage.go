@@ -109,14 +109,15 @@ type OpenCodeGoUsageData struct {
 // alone. For failed/unauthorized snapshots it is the failure not-before time
 // (Retry-After / exponential backoff) and is enforced as max(activityDue, NextRefreshAt).
 type OpenCodeGoUsageSnapshot struct {
-	Status        string               `json:"status"`
-	Data          *OpenCodeGoUsageData `json:"data,omitempty"`
-	FetchedAt     *time.Time           `json:"fetched_at,omitempty"`
-	LastAttemptAt time.Time            `json:"last_attempt_at"`
-	NextRefreshAt time.Time            `json:"next_refresh_at"`
-	FailureCount  int                  `json:"failure_count,omitempty"`
-	HTTPStatus    int                  `json:"http_status,omitempty"`
-	LastError     string               `json:"last_error,omitempty"`
+	projectedWindows map[string]any
+	Status           string               `json:"status"`
+	Data             *OpenCodeGoUsageData `json:"data,omitempty"`
+	FetchedAt        *time.Time           `json:"fetched_at,omitempty"`
+	LastAttemptAt    time.Time            `json:"last_attempt_at"`
+	NextRefreshAt    time.Time            `json:"next_refresh_at"`
+	FailureCount     int                  `json:"failure_count,omitempty"`
+	HTTPStatus       int                  `json:"http_status,omitempty"`
+	LastError        string               `json:"last_error,omitempty"`
 }
 
 // OpenCodeGoUsageState is the dedicated DTO exposed to administrators.
@@ -737,6 +738,9 @@ func (s *OpenCodeGoUsageService) refreshAccount(ctx context.Context, accountID i
 }
 
 func (s *OpenCodeGoUsageService) refreshLoadedAccount(ctx context.Context, account *Account, intervalMinutes int) (*OpenCodeGoUsageSnapshot, error) {
+	if account == nil {
+		return nil, ErrOpenCodeGoUsageAccountInvalid
+	}
 	now := s.currentTime().UTC()
 	apiKey, _ := account.Credentials["api_key"].(string)
 	if apiKey == "" {
@@ -746,10 +750,16 @@ func (s *OpenCodeGoUsageService) refreshLoadedAccount(ctx context.Context, accou
 		return nil, ErrOpenCodeGoUsageUnavailable
 	}
 	proxyURL := ""
-	if account.ProxyID != nil {
-		if account.Proxy == nil || account.Proxy.ID != *account.ProxyID {
-			return nil, ErrOpenCodeGoUsageIdentityChanged
+	if account.ProxyID != nil && (account.Proxy == nil || account.Proxy.ID != *account.ProxyID) {
+		return nil, ErrOpenCodeGoUsageIdentityChanged
+	}
+	if isOpenCodeGoSubscription(account) {
+		var err error
+		proxyURL, err = openCodeGoBoundProxyURL(account)
+		if err != nil {
+			return s.persistFailure(ctx, account, intervalMinutes, now, 0, errOpenCodeGoProxyInvalid.Error(), 0, false)
 		}
+	} else if account.ProxyID != nil {
 		proxyURL = account.Proxy.URL()
 	}
 	requestCtx, cancel := context.WithTimeout(WithHTTPUpstreamRedirectsDisabled(ctx), opencodeGoUsageRequestTimeout)
@@ -795,13 +805,18 @@ func (s *OpenCodeGoUsageService) refreshLoadedAccount(ctx context.Context, accou
 	if parseErr != nil {
 		return s.persistFailure(ctx, account, intervalMinutes, now, resp.StatusCode, "invalid_json", 0, false)
 	}
+	tiers := openCodeGoValidTiers(data, s.currentTime().UTC())
+	if len(tiers) == 0 {
+		return s.persistFailure(ctx, account, intervalMinutes, now, resp.StatusCode, "invalid_usage_windows", 0, false)
+	}
 	snapshot := &OpenCodeGoUsageSnapshot{
-		Status:        OpenCodeGoUsageStatusOK,
-		Data:          data,
-		FetchedAt:     &now,
-		LastAttemptAt: now,
-		NextRefreshAt: now.Add(nextOpenCodeGoUsageDelay(intervalMinutes, 0, 0)),
-		HTTPStatus:    resp.StatusCode,
+		Status:           OpenCodeGoUsageStatusOK,
+		Data:             mergeOpenCodeGoWindows(decodeOpenCodeGoUsageSnapshot(account.Extra), data, tiers),
+		projectedWindows: openCodeGoProjection(tiers, now),
+		FetchedAt:        &now,
+		LastAttemptAt:    now,
+		NextRefreshAt:    now.Add(nextOpenCodeGoUsageDelay(intervalMinutes, 0, 0)),
+		HTTPStatus:       resp.StatusCode,
 	}
 	if err := s.updateSnapshot(ctx, account, snapshot); err != nil {
 		return nil, err
@@ -1050,9 +1065,10 @@ func (s *OpenCodeGoUsageService) currentTime() time.Time {
 }
 
 type openCodeGoUsageAPIWindow struct {
-	Status   string  `json:"status"`
-	Percent  float64 `json:"percent"`
-	ResetsAt string  `json:"resetsAt"`
+	Status     string   `json:"status"`
+	Percent    *float64 `json:"percent"`
+	ResetsAt   string   `json:"resetsAt"`
+	ResetAlias string   `json:"resets_at"`
 }
 
 type openCodeGoUsageAPIUsage struct {
@@ -1096,8 +1112,16 @@ func parseOpenCodeGoUsageJSON(body []byte) (*OpenCodeGoUsageData, error) {
 }
 
 func openCodeGoUsageWindowFromAPI(window *openCodeGoUsageAPIWindow) OpenCodeGoUsageWindow {
-	out := OpenCodeGoUsageWindow{Status: window.Status, Percent: window.Percent}
-	if resetsAt, err := time.Parse(time.RFC3339, window.ResetsAt); err == nil {
+	out := OpenCodeGoUsageWindow{Status: window.Status}
+	if window.Percent == nil {
+		return out
+	}
+	out.Percent = *window.Percent
+	reset := strings.TrimSpace(window.ResetsAt)
+	if reset == "" {
+		reset = strings.TrimSpace(window.ResetAlias)
+	}
+	if resetsAt, err := time.Parse(time.RFC3339Nano, reset); err == nil {
 		out.ResetsAt = resetsAt.UTC()
 	}
 	return out

@@ -40,12 +40,15 @@ type openAIRawStreamTerminalState struct {
 
 // ObserveDataLine 从单行 SSE `data:` 载荷中提取终止信号。payload 需已 TrimSpace。
 func (t *openAIRawStreamTerminalState) ObserveDataLine(payload string) {
-	if t == nil {
+	if t == nil || payload == "" {
 		return
 	}
 	t.sawDataLine = true
 	if payload == "[DONE]" {
 		t.sawDone = true
+		return
+	}
+	if !gjson.Valid(payload) {
 		return
 	}
 	if usage := gjson.Get(payload, "usage"); usage.Exists() && usage.IsObject() {
@@ -56,7 +59,7 @@ func (t *openAIRawStreamTerminalState) ObserveDataLine(payload string) {
 	}
 	for _, choice := range gjson.Get(payload, "choices").Array() {
 		// finish_reason 为 null 时 String() 返回空串，不算终止。
-		if strings.TrimSpace(choice.Get("finish_reason").String()) != "" {
+		if finish := choice.Get("finish_reason"); finish.Type == gjson.String && strings.TrimSpace(finish.Str) != "" {
 			t.sawFinishReason = true
 			return
 		}

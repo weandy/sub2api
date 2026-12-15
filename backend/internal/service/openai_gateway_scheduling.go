@@ -61,6 +61,23 @@ func (s *OpenAIGatewayService) ExtractSessionID(c *gin.Context, body []byte) str
 	return explicitOpenAIRequestSessionID(c, body)
 }
 
+func (s *OpenAIGatewayService) PrepareOpenCodeGoSession(c *gin.Context, body []byte, apiKeyID int64, groupID *int64) string {
+	if c == nil {
+		return ""
+	}
+	if identity, ok := preparedOpenCodeGoSession(c); ok {
+		return identity.Hash
+	}
+	identity := resolveOpenCodeGoSession(c, body, apiKeyID, groupID)
+	c.Set(openCodePreparedSessionKey, identity)
+	attachOpenAILegacySessionHashToGin(c, identity.LegacyHash)
+	return identity.Hash
+}
+
+func (failure *UpstreamFailoverError) IsOpenCodeCapacityRefused() bool {
+	return failure != nil && failure.Reason == openCodeCapacityReason
+}
+
 func explicitOpenAISessionID(c *gin.Context, body []byte) string {
 	if c == nil {
 		return ""
@@ -1020,7 +1037,7 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusionsStickyHit(ctx 
 
 	// 3. 按优先级 + LRU 选择最佳账号
 	// Select by priority + LRU
-	selected, compactBlocked, filterStats := s.selectBestAccount(ctx, groupID, platform, accounts, requestedModel, excludedIDs, requireCompact, requiredCapability, preferLowUpstreamRate)
+	selected, compactBlocked, filterStats := s.selectBestAccount(ctx, groupID, platform, sessionHash, accounts, requestedModel, excludedIDs, requireCompact, requiredCapability, preferLowUpstreamRate)
 
 	if selected == nil {
 		return nil, false, noAvailableOpenAISelectionError(requestedModel, compactBlocked, filterStats.summary(""))
@@ -1124,7 +1141,7 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 // (only meaningful when the legacy /responses/compact requireCompact flag is
 // true); the third contains deterministic
 // exclusion diagnostics for the evaluated snapshot.
-func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, groupID *int64, platform string, accounts []Account, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability OpenAIEndpointCapability, preferLowUpstreamRate bool) (*Account, bool, openAISelectionFilterStats) {
+func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, groupID *int64, platform string, sessionHash string, accounts []Account, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability OpenAIEndpointCapability, preferLowUpstreamRate bool) (*Account, bool, openAISelectionFilterStats) {
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	compactBlocked := false
 	filterStats := openAISelectionFilterStats{pool: len(accounts)}
@@ -1191,6 +1208,7 @@ func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, groupID *i
 		}
 		return s.isBetterAccount(a, b)
 	})
+	orderLegacyOpenCodeGoPool(ctx, OpenAIAccountScheduleRequest{GroupID: groupID, Platform: platform, SessionHash: sessionHash, RequestedModel: requestedModel, RequireCompact: requireCompact}, eligible, nil, rateOrder)
 	return eligible[0], compactBlocked, filterStats
 }
 
@@ -1256,6 +1274,10 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		}
 	}
 	ctx = withOpenAIImageSizeStickyAccount(ctx, stickyAccountID)
+	poolRequest := OpenAIAccountScheduleRequest{
+		GroupID: groupID, Platform: platform, SessionHash: sessionHash, StickyAccountID: stickyAccountID,
+		RequestedModel: requestedModel, ExcludedIDs: excludedIDs, RequireCompact: requireCompact, RequiredCapability: requiredCapability,
+	}
 	if s.concurrencyService == nil || !cfg.LoadBatchEnabled {
 		account, stickyHit, err := s.selectAccountForModelWithExclusionsStickyHit(ctx, groupID, platform, sessionHash, requestedModel, excludedIDs, requireCompact, stickyAccountID, requiredCapability, preferLowUpstreamRate)
 		if err != nil {
@@ -1267,6 +1289,11 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			return markStickySessionHit(selection, stickyHit), selectErr
 		}
 		if stickyAccountID > 0 && stickyAccountID == account.ID && s.concurrencyService != nil {
+			if stickyHit && err == nil && result != nil && !result.Acquired && cfg.OpenCodeGoStickyOverflow {
+				if peer, peerErr := s.tryOpenCodeGoIdlePeer(ctx, poolRequest, account, nil, nil); peer != nil || peerErr != nil {
+					return peer, peerErr
+				}
+			}
 			waitingCount, _ := s.concurrencyService.GetAccountWaitingCount(ctx, account.ID)
 			if waitingCount < cfg.StickySessionMaxWaiting {
 				selection, selectErr := s.newSelectionResult(ctx, groupID, account, false, nil, &AccountWaitPlan{
@@ -1344,6 +1371,11 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 							return markStickySessionHit(selection, true), nil
 						}
 
+						if err == nil && result != nil && !result.Acquired && cfg.OpenCodeGoStickyOverflow {
+							if peer, peerErr := s.tryOpenCodeGoIdlePeer(ctx, poolRequest, account, accounts, nil); peer != nil || peerErr != nil {
+								return peer, peerErr
+							}
+						}
 						waitingCount, _ := s.concurrencyService.GetAccountWaitingCount(ctx, accountID)
 						if waitingCount < cfg.StickySessionMaxWaiting {
 							selection, selectErr := s.newSelectionResult(ctx, groupID, account, false, nil, &AccountWaitPlan{
@@ -1472,12 +1504,12 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			})
 		}
 
-		selectionOrder := make([]accountWithLoad, 0, len(available))
+		selectionOrder := make([]*Account, 0, len(available))
 		if requireCompact {
-			appendTier := func(out []accountWithLoad, tier int) []accountWithLoad {
+			appendTier := func(out []*Account, tier int) []*Account {
 				for _, item := range available {
 					if openAICompactSupportTier(item.account) == tier {
-						out = append(out, item)
+						out = append(out, item.account)
 					}
 				}
 				return out
@@ -1488,11 +1520,14 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			// 已升级为 1/2（探测刚跑完，cache 尚未刷新），仍可正常命中。
 			selectionOrder = appendTier(selectionOrder, 0)
 		} else {
-			selectionOrder = append(selectionOrder, available...)
+			for _, item := range available {
+				selectionOrder = append(selectionOrder, item.account)
+			}
 		}
 
-		for _, item := range selectionOrder {
-			fresh := s.resolveFreshSchedulableOpenAIAccount(ctx, item.account, platform, requestedModel, false, requiredCapability)
+		orderLegacyOpenCodeGoPool(ctx, poolRequest, selectionOrder, loadMap, rateOrder)
+		for _, account := range selectionOrder {
+			fresh := s.resolveFreshSchedulableOpenAIAccount(ctx, account, platform, requestedModel, false, requiredCapability)
 			if fresh == nil {
 				continue
 			}
@@ -1530,6 +1565,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		if requireCompact {
 			ordered = prioritizeOpenAICompactAccounts(ordered)
 		}
+		orderLegacyOpenCodeGoPool(ctx, poolRequest, ordered, nil, rateOrder)
 		for _, acc := range ordered {
 			fresh := s.resolveFreshSchedulableOpenAIAccount(ctx, acc, platform, requestedModel, false, requiredCapability)
 			if fresh == nil {

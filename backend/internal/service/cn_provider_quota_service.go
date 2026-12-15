@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -68,6 +69,10 @@ type CNProviderQuotaProbeResult struct {
 	Balance *CNProviderBalanceResult `json:"balance,omitempty"`
 }
 
+type openCodeGoQuotaProjectionWriter interface {
+	UpdateOpenCodeGoQuotaProjection(context.Context, *Account, map[string]any) error
+}
+
 // CNProviderQuotaService 探测 Kimi / Zhipu / MiniMax Coding Plan、OpenCode Go、
 // Command Code 与 Cline（ClinePass）的滚动窗口用量。
 type CNProviderQuotaService struct {
@@ -111,6 +116,11 @@ func (s *CNProviderQuotaService) QueryUsageForAccount(ctx context.Context, accou
 	}
 	if err := validateCodingPlanAccount(account); err != nil {
 		return nil, err
+	}
+	if isOpenCodeGoSubscription(account) {
+		if _, err := openCodeGoBoundProxyURL(account); err != nil {
+			return nil, err
+		}
 	}
 	key := "cn_quota:" + strconv.FormatInt(account.ID, 10)
 	resultCh := s.flight.DoChan(key, func() (any, error) {
@@ -187,7 +197,15 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	}
 	targetURL = validatedURL
 
-	proxyURL := s.resolveProxyURL(ctx, account)
+	var proxyURL string
+	if isOpenCodeGoSubscription(account) {
+		proxyURL, err = openCodeGoBoundProxyURL(account)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		proxyURL = s.resolveProxyURL(ctx, account)
+	}
 	callCtx, cancel := context.WithTimeout(ctx, cnQuotaUpstreamTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, targetURL, nil)
@@ -209,12 +227,25 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	// 探测与真实转发保持同一套账号级请求头覆写，避免探测通过但转发失败。
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
 
+	var fetched time.Time
+	if isOpenCodeGoSubscription(account) {
+		fetched = time.Now().UTC()
+	}
 	resp, err := s.httpUpstream.Do(req, proxyURL, account.ID, maxInt(account.Concurrency, 1))
 	if err != nil {
+		if isOpenCodeGoSubscription(account) {
+			return nil, infraerrors.New(http.StatusBadGateway, "CN_QUOTA_REQUEST_FAILED", "upstream request failed")
+		}
 		return nil, infraerrors.Newf(http.StatusBadGateway, "CN_QUOTA_REQUEST_FAILED", "upstream request failed: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, cnQuotaMaxBodyBytes))
+	bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, cnQuotaMaxBodyBytes+1))
+	if isOpenCodeGoSubscription(account) && (readErr != nil || len(bodyBytes) > cnQuotaMaxBodyBytes) {
+		return nil, infraerrors.New(http.StatusBadGateway, "CN_QUOTA_READ_FAILED", "invalid upstream quota response")
+	}
+	if len(bodyBytes) > cnQuotaMaxBodyBytes {
+		bodyBytes = bodyBytes[:cnQuotaMaxBodyBytes]
+	}
 
 	now := time.Now().UTC()
 	result := &CNProviderQuotaProbeResult{
@@ -251,7 +282,7 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	case PlatformKimi:
 		tiers = parseKimiUsageTiers(bodyBytes)
 	case PlatformOpenCodeGo:
-		tiers = parseOpenCodeGoUsageTiers(bodyBytes)
+		tiers = parseOpenCodeGoUsageTiers(bodyBytes, now)
 		result.PlanLevel = "OpenCode Go"
 	case PlatformZhipu:
 		tiers = parseZhipuTokenTiers(gjson.GetBytes(bodyBytes, "data"))
@@ -284,10 +315,27 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	result.Success = true
 	result.CredentialValid = true
 
+	if isOpenCodeGoSubscription(account) {
+		result.FetchedAt = fetched.Unix()
+		writer, ok := s.accountRepo.(openCodeGoQuotaProjectionWriter)
+		if !ok {
+			result.Error = "quota projection writer unavailable"
+			return result, nil
+		}
+		if err := writer.UpdateOpenCodeGoQuotaProjection(ctx, account, openCodeGoProjection(tiers, fetched)); err != nil {
+			result.Error = "quota projection not persisted"
+			if errors.Is(err, ErrOpenCodeGoUsageStale) {
+				result.Error = ErrOpenCodeGoUsageStale.Error()
+			}
+			return result, nil
+		}
+		result.Persisted = true
+		return result, nil
+	}
 	updates := cnQuotaExtraUpdates(provider, tiers, now)
 	// 只对 5h/weekly/monthly 三档通吃的供应商清理缺席窗口；Command Code 与
 	// Cline 走各自的取舍（抓取失败时保留月度），不在这里处理。
-	if provider == PlatformKimi || provider == PlatformZhipu || provider == PlatformMiniMax || provider == PlatformOpenCodeGo {
+	if provider == PlatformKimi || provider == PlatformZhipu || provider == PlatformMiniMax {
 		clearAbsentCNQuotaWindows(provider, tiers, updates)
 	}
 	if err := s.accountRepo.UpdateExtra(ctx, account.ID, updates); err != nil {
@@ -787,42 +835,12 @@ func clearAbsentCNQuotaWindows(provider string, tiers []CNQuotaTier, updates map
 //	{ "usage": { "rolling": {percent, resetsAt}, "weekly": {...}, "monthly": {...} } }
 //
 // percent 为已用百分比（0-100）；rolling 映射为 5h 窗口。
-func parseOpenCodeGoUsageTiers(body []byte) []CNQuotaTier {
-	usage := gjson.GetBytes(body, "usage")
-	if !usage.Exists() {
+func parseOpenCodeGoUsageTiers(body []byte, now time.Time) []CNQuotaTier {
+	data, err := parseOpenCodeGoUsageJSON(body)
+	if err != nil {
 		return nil
 	}
-	var tiers []CNQuotaTier
-	for _, item := range []struct {
-		key    string
-		window string
-	}{
-		{key: "rolling", window: "5h"},
-		{key: "weekly", window: "weekly"},
-		{key: "monthly", window: "monthly"},
-	} {
-		node := usage.Get(item.key)
-		if !node.Exists() {
-			continue
-		}
-		percentNode := node.Get("percent")
-		if !percentNode.Exists() {
-			continue
-		}
-		used, ok := cnParseF64(percentNode.Value())
-		if !ok {
-			continue
-		}
-		if used < 0 {
-			used = 0
-		}
-		tiers = append(tiers, CNQuotaTier{
-			Window:      item.window,
-			UsedPercent: used,
-			ResetAt:     cnNormalizeResetTime(node.Get("resetsAt").Value()),
-		})
-	}
-	return tiers
+	return openCodeGoValidTiers(data, now)
 }
 
 // cnParseF64 把 JSON 数值或字符串解析为 float64（兼容 "100" 与 100）。

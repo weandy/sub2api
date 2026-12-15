@@ -343,56 +343,91 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		}
 		flushPending = false
 	}
-	scanner := s.newUpstreamSSEScanner(&flushBeforeUpstreamRead{r: resp.Body, flush: flushToClient})
+	idle, heartbeat := ccStreamIntervals(s.cfg, account)
+	before := OpenAICompactKeepaliveAdjustedWrittenSize(c)
+	frameOpen := false
+	pendingLimits := newSSEEventLimits(s.cfg, 0)
+	if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 && s.cfg.Gateway.SSEEventMaxBytes <= 0 {
+		pendingLimits.maxBytes = int64(s.cfg.Gateway.MaxLineSize)
+	}
 	pendingLines := make([]string, 0, 8)
 	refusalDetector := newOpenAIChatSilentRefusalDetector(requestBodyLen)
 	var terminal openAIRawStreamTerminalState
 
-	writeLine := func(line string) {
+	writeLine := func(line string) error {
 		if clientDisconnected {
-			return
+			return nil
 		}
 		if !clientOutputStarted && !refusalDetector.ShouldReleaseClientOutput() {
+			pendingLimits.bytes += int64(len(line) + 1)
+			pendingLimits.lines++
+			if pendingLimits.bytes > pendingLimits.maxBytes || pendingLimits.lines > pendingLimits.maxLines {
+				return pendingLimits.exceeded()
+			}
 			pendingLines = append(pendingLines, line)
-			return
+			return nil
 		}
 		if !clientOutputStarted {
 			writeStreamHeaders()
 			for _, pending := range pendingLines {
-				if _, werr := c.Writer.WriteString(pending + "\n"); werr != nil {
+				if written, werr := c.Writer.WriteString(pending + "\n"); werr != nil || written != len(pending)+1 {
 					clientDisconnected = true
 					logger.L().Debug("openai chat_completions raw: client disconnected, continuing to drain upstream for billing",
 						zap.Error(werr),
 						zap.String("request_id", requestID),
 					)
-					return
+					return nil
 				}
 			}
 			pendingLines = pendingLines[:0]
 			clientOutputStarted = true
 		}
-		if _, werr := c.Writer.WriteString(line + "\n"); werr != nil {
+		if written, werr := c.Writer.WriteString(line + "\n"); werr != nil || written != len(line)+1 {
 			clientDisconnected = true
 			logger.L().Debug("openai chat_completions raw: client disconnected, continuing to drain upstream for billing",
 				zap.Error(werr),
 				zap.String("request_id", requestID),
 			)
 		}
+		return nil
 	}
 
-	for scanner.Scan() {
-		line := scanner.Text()
+	beat := ccKeepaliveHook(c, writeStreamHeaders, &clientDisconnected)
+	keepalive := func() error {
+		if frameOpen && clientOutputStarted {
+			return nil
+		}
+		return beat()
+	}
+	onLine := func(line string) error {
+		if c.Request == nil || c.Request.Context().Err() != nil {
+			clientDisconnected = true
+		}
+		if !frameOpen && (line == "" || strings.HasPrefix(line, ":")) {
+			if !clientDisconnected {
+				writeStreamHeaders()
+				written, err := c.Writer.WriteString(line + "\n")
+				recordOpenAIStreamKeepaliveBytes(c, written)
+				if err != nil || written != len(line)+1 {
+					clientDisconnected = true
+				} else {
+					c.Writer.Flush()
+				}
+			}
+			return nil
+		}
+		frameOpen = line != ""
 		refusalDetector.ObserveSSELine(line)
 		if payload, ok := extractOpenAISSEDataLine(line); ok {
 			trimmedPayload := strings.TrimSpace(payload)
 			terminal.ObserveDataLine(trimmedPayload)
-			if trimmedPayload != "[DONE]" {
+			if trimmedPayload != "[DONE]" && gjson.Valid(trimmedPayload) {
 				observer.ObserveOpenAI([]byte(payload), strings.TrimSpace(gjson.Get(payload, "type").String()))
 				usageOnlyChunk := isOpenAIChatUsageOnlyStreamChunk(payload)
 				if u := extractCCStreamUsage(payload); u != nil {
 					usage = *u
 				}
-				if firstTokenMs == nil && !usageOnlyChunk {
+				if firstTokenMs == nil && !usageOnlyChunk && ccPayloadStartsOutput(trimmedPayload) {
 					elapsed := int(time.Since(startTime).Milliseconds())
 					firstTokenMs = &elapsed
 				}
@@ -402,11 +437,22 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		line = stripEmptyChatToolCallIdentityFromSSELine(line)
 
 		line = s.replaceModelInSSELine(line, upstreamModel, originalModel)
-		writeLine(line)
+		if err := writeLine(line); err != nil {
+			return err
+		}
+		if terminal.sawDone {
+			frameOpen = false
+			if err := writeLine(""); err != nil {
+				return err
+			}
+		}
 		// 不逐行 flush：scanner 下次向上游读取前统一 flush（见 flushBeforeUpstreamRead）。
 		flushPending = true
+		return nil
 	}
+	scanErr := s.runCCStream(resp.Body, idle, heartbeat, ccStreamHooks{OnLine: onLine, BeforeRead: flushToClient, Keepalive: keepalive, written: c.Writer.Size})
 	flushToClient()
+	clientDisconnected = clientDisconnected || c.Request == nil || c.Request.Context().Err() != nil || errors.Is(scanErr, context.Canceled)
 
 	resultWithUsage := func() *OpenAIForwardResult {
 		return &OpenAIForwardResult{
@@ -424,57 +470,36 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			Stream:                        true,
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  firstTokenMs,
+			ClientDisconnect:              clientDisconnected,
 		}
 	}
 
-	scanErr := scanner.Err()
-	if scanErr != nil && !errors.Is(scanErr, context.Canceled) && !errors.Is(scanErr, context.DeadlineExceeded) {
-		logger.L().Warn("openai chat_completions raw: stream read error",
-			zap.Error(scanErr),
-			zap.String("request_id", requestID),
-		)
+	if clientDisconnected {
+		return resultWithUsage(), nil
+	}
+	started := clientOutputStarted || OpenAICompactKeepaliveAdjustedWrittenSize(c) != before
+	if cause := ccStreamEndError(&terminal, scanErr, started); cause != nil {
+		if frameOpen && started {
+			if written, err := c.Writer.WriteString("\n"); err != nil || written != 1 {
+				clientDisconnected = true
+				return resultWithUsage(), nil
+			}
+		}
+		failure := ccReadFailure(c, account, requestID, cause, started || terminal.sawUsage)
+		if _, retry := failure.(*UpstreamFailoverError); retry {
+			return nil, failure
+		}
+		return resultWithUsage(), failure
 	}
 
-	// 客户端取消/断开后上游读失败与上游截断不可区分（取消会连带取消上游请求），
-	// 沿用既有语义：按已收到的用量正常收尾计费，不判为上游故障。
-	clientAborted := clientDisconnected ||
-		errors.Is(scanErr, context.Canceled) ||
-		errors.Is(scanErr, context.DeadlineExceeded)
-
-	// 上游在任何终止信号之前结束：连接被 reset（scanErr != nil）或干净 EOF。
-	// 两者都不能再记成功——此前统一返回 nil error，把上游截断伪装成
-	// `HTTP 200 + usage 0/0`，客户端收到半截回答且 Ops 侧完全无感。
-	if !clientAborted && terminal.IsTruncated(clientOutputStarted) {
-		cause := scanErr
-		if cause == nil {
-			cause = ErrOpenAIUpstreamStreamTruncated
-		}
-		logger.L().Warn("openai chat_completions raw: upstream stream truncated before terminal chunk",
-			zap.Error(cause),
-			zap.String("request_id", requestID),
-			zap.Int64("account_id", account.ID),
-			zap.String("upstream_model", upstreamModel),
-			zap.Bool("saw_sse_data", terminal.sawDataLine),
-			zap.Bool("client_output_started", clientOutputStarted),
-		)
-		if !clientOutputStarted {
-			// 响应头尚未提交：可以透明换号重试，客户端不会看到半截流。
-			return nil, newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, cause)
-		}
-		// 已写出语义字节：无法再 failover，改为带类型的上游错误。handler 会据此
-		// 补发 SSE error 帧并把本次请求计入 SLA 失败。
-		recordOpenAIRawStreamTruncation(c, account, requestID, cause, "http_error")
-		return resultWithUsage(), newOpenAIUpstreamStreamReadError(cause)
-	}
-
-	if scanErr == nil && !clientDisconnected && !clientOutputStarted {
+	if !started {
 		if refusalDetector.IsSilentRefusal() {
 			return nil, newOpenAISilentRefusalFailoverError(c, account, requestID)
 		}
 		if len(pendingLines) > 0 {
 			writeStreamHeaders()
 			for _, pending := range pendingLines {
-				if _, werr := c.Writer.WriteString(pending + "\n"); werr != nil {
+				if written, werr := c.Writer.WriteString(pending + "\n"); werr != nil || written != len(pending)+1 {
 					clientDisconnected = true
 					logger.L().Debug("openai chat_completions raw: client disconnected during final flush",
 						zap.Error(werr),
@@ -501,6 +526,17 @@ func ensureOpenAIChatStreamUsage(body []byte) ([]byte, error) {
 		return body, err
 	}
 	return updated, nil
+}
+
+func ccPayloadStartsOutput(payload string) bool {
+	for _, choice := range gjson.Get(payload, "choices").Array() {
+		delta := choice.Get("delta")
+		if delta.Get("content").Str != "" || delta.Get("refusal").Str != "" || delta.Get("reasoning_content").Str != "" ||
+			delta.Get("reasoning").Str != "" || delta.Get("thinking").Str != "" || delta.Get("tool_calls.0").Exists() || delta.Get("function_call").IsObject() {
+			return true
+		}
+	}
+	return false
 }
 
 func isOpenAIChatUsageOnlyStreamChunk(payload string) bool {
@@ -545,7 +581,10 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
-		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+		if failure := ccJSONReadFailover(c, account, err); failure != nil {
+			return nil, failure
+		}
+		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) && ccCanWriteReadError(c) {
 			writeChatCompletionsError(c, http.StatusBadGateway, "api_error", "Failed to read upstream response")
 		}
 		return nil, fmt.Errorf("read upstream body: %w", err)

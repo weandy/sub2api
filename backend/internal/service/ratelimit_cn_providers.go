@@ -259,6 +259,8 @@ func cnBalanceCheckCooldown(cfg *config.Config) time.Duration {
 	return cooldown
 }
 
+const cnQuotaSnapshotCooldownCap = 2 * time.Hour
+
 // cnProviderQuotaSnapshotReset 读取 Coding Plan 账号快照中最早一个仍在未来的窗口
 // 重置时间（5h / weekly）。429 多数由 5h 滚动窗口触发，取较早的重置点可避免
 // 把账号冷却到 weekly 重置（可达数天）的过度停调；如果确是 weekly 窗口耗尽，
@@ -285,6 +287,7 @@ func cnProviderQuotaSnapshotReset(account *Account, now time.Time) *time.Time {
 		suffixes = append(suffixes, cnExtraSuffixMonthlyReset)
 	}
 	var earliest *time.Time
+	earliestWindow := ""
 	for _, suffix := range suffixes {
 		t := parseSchedulingResetAt(account.Extra[cnExtraKey(provider, suffix)])
 		if t == nil || !t.After(now) {
@@ -292,6 +295,12 @@ func cnProviderQuotaSnapshotReset(account *Account, now time.Time) *time.Time {
 		}
 		if earliest == nil || t.Before(*earliest) {
 			earliest = t
+			earliestWindow = suffix
+		}
+	}
+	if earliest != nil && earliestWindow != cnExtraSuffix5hReset {
+		if capped := now.Add(cnQuotaSnapshotCooldownCap); earliest.After(capped) {
+			return &capped
 		}
 	}
 	return earliest

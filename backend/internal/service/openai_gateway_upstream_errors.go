@@ -285,6 +285,9 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 	if isOpenAIRequestBodyTooLargeError(statusCode, upstreamMsg, upstreamBody) {
 		return true
 	}
+	if isOpenCodeCapacityRefused(account, statusCode, upstreamBody) {
+		return true
+	}
 	// A missing model is account/provider availability, not a malformed client
 	// request. Keep this unconditional exception inside the OpenAI-compatible
 	// gateway and require an eligible account so Anthropic/Gemini paths retain
@@ -413,6 +416,21 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 	shouldDisable bool,
 	retryableOnSameAccount bool,
 ) *UpstreamFailoverError {
+	switch classifyOpenCodeFailure(account, statusCode, responseBody) {
+	case openCodeCapacity:
+		delay, allowed := openCodeCapacityRetryDelay(responseHeaders, responseBody, time.Now())
+		return &UpstreamFailoverError{
+			StatusCode: statusCode, ResponseBody: responseBody, ResponseHeaders: responseHeaders.Clone(),
+			Reason: openCodeCapacityReason, Scope: GatewayFailureScopeRequest, NextAccountAction: NextAccountRetry,
+			RequestScopedTransient: true, RetryableOnSameAccount: !shouldDisable && allowed && account.GetPoolModeRetryCount() > 0,
+			SameAccountRetryDelay: delay, SameAccountRetryMax: openCodeCapacityRetryMax,
+			ClientStatusCode: http.StatusTooManyRequests, ClientMessage: openCodeCapacityMessage,
+		}
+	case openCodeQuota:
+		if statusCode == http.StatusTooManyRequests {
+			return &UpstreamFailoverError{StatusCode: statusCode, ResponseBody: responseBody, ResponseHeaders: responseHeaders.Clone(), NextAccountAction: NextAccountRetry}
+		}
+	}
 	oauth429Retry := s.shouldRetryOpenAIOAuth429OnSameAccountWithResponse(account, statusCode, shouldDisable, classificationHeaders, responseBody)
 	if oauth429Retry && isOpenAIRequestScopedCapacityShed(upstreamMsg, responseBody) {
 		if upstreamRetryAfter, ok := parseUpstreamRetryAfterDelay(responseHeaders, responseBody); ok && !openAICapacityShedAllowsSameAccountRetry(upstreamRetryAfter) {
@@ -508,7 +526,7 @@ func (e *UpstreamFailoverError) IsOpenAIRequestBodyTooLarge() bool {
 // IsOpenAICapacityShed reports whether typed client fields were derived from a
 // recognized provider overload rather than supplied by an unrelated failure.
 func (e *UpstreamFailoverError) IsOpenAICapacityShed() bool {
-	return e != nil && e.RequestScopedTransient && isOpenAIRequestScopedCapacityShed("", e.ResponseBody)
+	return e != nil && e.RequestScopedTransient && (e.Reason == openCodeCapacityReason || isOpenAIRequestScopedCapacityShed("", e.ResponseBody))
 }
 
 func marshalOpenAIUpstreamJSON(v any) ([]byte, error) {

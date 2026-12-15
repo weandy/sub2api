@@ -254,6 +254,18 @@ func TestLoadRedisUsernameFromEnvironment(t *testing.T) {
 	require.Equal(t, "app-user", cfg.Redis.Username)
 }
 
+func TestLoadOpenCodeGoStickyOverflow(t *testing.T) {
+	for _, value := range []string{"", "true", "false"} {
+		t.Run("value="+value, func(t *testing.T) {
+			resetViperWithJWTSecret(t)
+			t.Setenv("GATEWAY_SCHEDULING_OPENCODE_GO_STICKY_OVERFLOW", value)
+			cfg, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, value == "true", cfg.Gateway.Scheduling.OpenCodeGoStickyOverflow)
+		})
+	}
+}
+
 func TestLoadHTTPIngressSafetyDefaults(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	cfg, err := Load()

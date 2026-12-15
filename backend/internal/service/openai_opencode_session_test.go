@@ -59,6 +59,61 @@ func requireSingleOpenCodeSessionHeader(t *testing.T, headers http.Header, want 
 	require.Equal(t, 1, count)
 }
 
+func TestPrepareOpenCodeGoSession(t *testing.T) {
+	svc := openCodeSessionTestService()
+	group := int64(11)
+	c := newOpenCodeSessionTestContext(t, "NativeCase")
+	c.Request.Header.Set("session-id", "other")
+	hash := svc.PrepareOpenCodeGoSession(c, []byte(`{"prompt_cache_key":"body"}`), 42, &group)
+	identity, ok := preparedOpenCodeGoSession(c)
+	require.True(t, ok)
+	require.Equal(t, "NativeCase", identity.Header)
+	current, legacy := deriveOpenAISessionHashes("ocg:v1:11:" + isolateOpenAISessionID(42, "NativeCase"))
+	require.Equal(t, current, hash)
+	require.Equal(t, legacy, openAILegacySessionHashFromContext(c.Request.Context()))
+	c.Request.Header.Set(openCodeSessionHeader, "changed")
+	require.Equal(t, hash, svc.PrepareOpenCodeGoSession(c, nil, 42, &group))
+	account := openCodeSessionTestAccount(DefaultOpenCodeGoBaseURL)
+	account.Platform = PlatformOpenCodeGo
+	headers := http.Header{"x-opencode-session": {"override"}, "X-OpenCode-Session": {"another"}}
+	applyOpenCodeSessionHeader(c, account, "", headers)
+	requireSingleOpenCodeSessionHeader(t, headers, "NativeCase")
+	rememberOpenCodeInboundBody(c, []byte(`{"prompt_cache_key":"ignored"}`))
+	require.Empty(t, openCodeInboundBodies(c))
+	for _, invalid := range []string{"bad\nid", strings.Repeat("a", maxPersistedSessionIDLength+1)} {
+		c = newOpenCodeSessionTestContext(t, invalid)
+		c.Request.Header["sEsSiOn-Id"] = []string{"Fallback"}
+		require.Equal(t, "Fallback", resolveOpenCodeGoSession(c, nil, 42, nil).Header)
+	}
+	c = newOpenCodeSessionTestContext(t, "")
+	c.Request.Header["sEsSiOn-Id"] = []string{"bad\nid", "SecondValid"}
+	require.Equal(t, "SecondValid", resolveOpenCodeGoSession(c, nil, 42, nil).Header)
+}
+
+func TestOpenCodeGoSessionScopeAndAnchors(t *testing.T) {
+	first := `{"model":"m","messages":[{"role":"user","content":"first"}]}`
+	next := `{"model":"m","messages":[{"role":"user","content":"first"},{"role":"assistant","content":"reply"},{"role":"user","content":"next"}]}`
+	resolve := func(body string, key, group int64) openCodeSessionIdentity {
+		return resolveOpenCodeGoSession(newOpenCodeSessionTestContext(t, ""), []byte(body), key, &group)
+	}
+	for _, body := range []string{first, `{"prompt_cache_key":"private"}`, `{"metadata":{"user_id":"{\"session_id\":\"private\"}"}}`} {
+		id := resolve(body, 1, 2)
+		require.NotEmpty(t, id.Header)
+		require.NotContains(t, id.Header, "private")
+		require.Equal(t, id, resolve(body, 1, 2))
+		for _, other := range []openCodeSessionIdentity{resolve(body, 2, 2), resolve(body, 1, 3)} {
+			require.NotEqual(t, id.Hash, other.Hash)
+			require.NotEqual(t, id.Header, other.Header)
+			require.NotEqual(t, id.LegacyHash, other.LegacyHash)
+		}
+	}
+	require.Equal(t, resolve(first, 1, 2), resolve(next, 1, 2))
+	require.NotEqual(t, resolve(first, 1, 2), resolve(strings.Replace(first, "first", "another", 1), 1, 2))
+	require.NotEqual(t, resolve(first, 1, 2), resolve(strings.Replace(first, `"m"`, `"b"`, 1), 1, 2))
+	require.NotEqual(t, resolve(`{"model":"m"}`, 1, 2), resolve(`{"model":"m"}`, 1, 2))
+	require.NotEqual(t, resolve(first, 0, 2), resolve(first, 0, 2))
+}
+
 func TestApplyOpenCodeSessionHeaderTrustBoundary(t *testing.T) {
 	tests := []struct {
 		name      string

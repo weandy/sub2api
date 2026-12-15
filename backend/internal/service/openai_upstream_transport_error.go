@@ -101,6 +101,14 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 	if isClientCanceledTransportError(ctx, err) {
 		return err
 	}
+	if errors.Is(err, errOpenCodeGoProxyInvalid) {
+		setOpsUpstreamError(c, 0, errOpenCodeGoProxyInvalid.Error(), "")
+		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+			AccountID: account.ID, Platform: account.Platform, Passthrough: passthrough,
+			Kind: "request_error", Message: errOpenCodeGoProxyInvalid.Error(),
+		})
+		return &UpstreamFailoverError{StatusCode: http.StatusBadGateway, ResponseBody: openAITransportFailoverBody, NextAccountAction: NextAccountRetry}
+	}
 	safeErr := sanitizeUpstreamErrorMessage(err.Error())
 	setOpsUpstreamError(c, 0, safeErr, "")
 	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -16,6 +17,7 @@ import (
 const (
 	openCodeSessionHeader         = "X-OpenCode-Session"
 	openCodeInboundBodyContextKey = "opencode_inbound_body"
+	openCodePreparedSessionKey    = "opencode_go_session_identity"
 
 	// openCodeUserAgentVersionEnv 是 OpenCode 客户端 User-Agent 版本号的环境变量名。
 	openCodeUserAgentVersionEnv = "OPENCODE_USER_AGENT_VERSION"
@@ -61,9 +63,88 @@ func NormalizeOpenCodeUserAgentVersion(version string) string {
 	return version
 }
 
+type openCodeSessionIdentity struct {
+	Header     string
+	Hash       string
+	LegacyHash string
+	Source     string
+}
+
+func preparedOpenCodeGoSession(c *gin.Context) (openCodeSessionIdentity, bool) {
+	if c == nil {
+		return openCodeSessionIdentity{}, false
+	}
+	value, _ := c.Get(openCodePreparedSessionKey)
+	identity, ok := value.(openCodeSessionIdentity)
+	return identity, ok
+}
+
+func openCodeGoIdentity(source, value string, apiKeyID int64, groupID *int64) openCodeSessionIdentity {
+	scope := "ocg:v1:" + strconv.FormatInt(derefGroupID(groupID), 10) + ":"
+	header := value
+	if apiKeyID <= 0 || value == "" {
+		header = uuid.NewString()
+		source = "random"
+	} else if source != "header" {
+		seed := source + ":" + strconv.Itoa(len(value)) + ":" + value
+		header = generateSessionUUID(scope + isolateOpenAISessionID(apiKeyID, seed))
+	}
+	hash, legacy := deriveOpenAISessionHashes(scope + isolateOpenAISessionID(apiKeyID, header))
+	return openCodeSessionIdentity{Header: header, Hash: hash, LegacyHash: legacy, Source: source}
+}
+
+func resolveOpenCodeGoSession(c *gin.Context, body []byte, apiKeyID int64, groupID *int64) openCodeSessionIdentity {
+	if identity, ok := preparedOpenCodeGoSession(c); ok {
+		return identity
+	}
+	if c != nil && c.Request != nil {
+		for _, name := range []string{openCodeNativeSessionHeader, "session-id", "session_id", "conversation_id", openCodeSessionAffinityHeader, openCodeSessionIDHeader, codeBuddyConversationHeader, claudeCodeSessionHeader} {
+			value := sanitizeSessionID(c.GetHeader(name))
+			if value == "" {
+				for key, values := range c.Request.Header {
+					if !strings.EqualFold(key, name) {
+						continue
+					}
+					for _, raw := range values {
+						if value = sanitizeSessionID(raw); value != "" {
+							break
+						}
+					}
+					if value != "" {
+						break
+					}
+				}
+			}
+			if value != "" {
+				return openCodeGoIdentity("header", value, apiKeyID, groupID)
+			}
+		}
+	}
+	view := openAIRequestPayloadView(body)
+	if value := sanitizeSessionID(view.Get("prompt_cache_key").Str); value != "" {
+		return openCodeGoIdentity("prompt", value, apiKeyID, groupID)
+	}
+	if value := sanitizeSessionID(openCodeSessionIDFromMetadataUserID(view.Get("metadata.user_id").String())); value != "" {
+		return openCodeGoIdentity("metadata", value, apiKeyID, groupID)
+	}
+	return openCodeGoIdentity("content", deriveOpenAIAnchoredContentSessionSeed(body), apiKeyID, groupID)
+}
+
+func PrepareOpenCodeGoOutboundSession(c *gin.Context, account *Account, sessionHash string, apiKeyID int64, groupID *int64) {
+	if c == nil || !isOpenCodeGoSubscription(account) || sessionHash == "" {
+		return
+	}
+	if _, ok := preparedOpenCodeGoSession(c); !ok {
+		c.Set(openCodePreparedSessionKey, openCodeGoIdentity("routing", sessionHash, apiKeyID, groupID))
+	}
+}
+
 // 协议转换前保存会话提示，使转换后的请求仍能使用原始会话身份。
 // 提示只包含已校验的会话标识，请求中的文本和图片随原请求释放。
 func rememberOpenCodeInboundBody(c *gin.Context, body []byte) {
+	if _, ok := preparedOpenCodeGoSession(c); ok {
+		return
+	}
 	if c == nil || len(body) == 0 {
 		return
 	}
@@ -72,6 +153,9 @@ func rememberOpenCodeInboundBody(c *gin.Context, body []byte) {
 }
 
 func rememberOpenCodeInboundSessionFromView(c *gin.Context, view openAIRequestView) {
+	if _, ok := preparedOpenCodeGoSession(c); ok {
+		return
+	}
 	if c == nil || len(view.body) == 0 {
 		return
 	}
@@ -113,8 +197,12 @@ func applyOpenCodeSessionHeader(c *gin.Context, account *Account, targetURL stri
 		return
 	}
 
-	payloads := append(openCodeInboundBodies(c), bodies...)
-	sessionID := resolveOpenCodeSessionID(c, headers, shouldGenerateOpenCodeSession(account, targetURL), payloads...)
+	identity, prepared := preparedOpenCodeGoSession(c)
+	sessionID := identity.Header
+	if !prepared || !isOpenCodeGoSubscription(account) {
+		payloads := append(openCodeInboundBodies(c), bodies...)
+		sessionID = resolveOpenCodeSessionID(c, headers, shouldGenerateOpenCodeSession(account, targetURL), payloads...)
+	}
 	if sessionID == "" {
 		return
 	}

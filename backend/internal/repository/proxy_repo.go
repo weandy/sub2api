@@ -227,7 +227,7 @@ func invalidateProxyProbeSnapshots(ctx context.Context, exec sqlExecutor, proxyI
 		SET extra = COALESCE(extra, '{}'::jsonb)
 				- 'upstream_billing_probe'
 				- 'ollama_cloud_usage_snapshot'
-				- 'opencode_go_usage_snapshot',
+				- 'opencode_go_usage_snapshot'`+dropOpenCodeGoProjectionSQL()+`,
 			updated_at = NOW()
 		WHERE proxy_id = $1
 			AND type = 'apikey'
@@ -241,6 +241,8 @@ func invalidateProxyProbeSnapshots(ctx context.Context, exec sqlExecutor, proxyI
 				OR ((platform = 'opencode_go' OR platform IN (`+opencodeGoUsageMountPlatformsSQL+`))
 					AND extra ? 'opencode_go_usage_snapshot'
 					AND extra -> 'opencode_go_usage_snapshot' <> 'null'::jsonb)
+				OR (platform = 'opencode_go' AND COALESCE(btrim(credentials ->> 'account_mode') <> 'zen', true)
+					AND extra ?| `+openCodeGoProjectionKeysSQL()+`)
 			)
 			AND deleted_at IS NULL
 		RETURNING id

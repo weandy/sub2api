@@ -31,7 +31,7 @@ func openCodeGoUsageRepositoryAccount() *service.Account {
 	}
 }
 
-func TestUpdateOpenCodeGoUsageSnapshotWritesSnapshotOnly(t *testing.T) {
+func TestUpdateOpenCodeGoUsageSnapshotWithoutValidWindowsWritesStateOnly(t *testing.T) {
 	client, mock := newOllamaCloudUsageRepositoryTestClient(t)
 	account := openCodeGoUsageRepositoryAccount()
 	previousSnapshotJSON, err := json.Marshal(account.Extra[service.OpenCodeGoUsageSnapshotExtraKey])
@@ -54,8 +54,8 @@ func TestUpdateOpenCodeGoUsageSnapshotWritesSnapshotOnly(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(`(?s)`+regexp.QuoteMeta("SELECT")+`.*`+regexp.QuoteMeta("FOR NO KEY UPDATE")).
 		WithArgs("key", account.ID, account.Platform, account.Type, string(credentials), nil).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "anchor_matches", "auto_refresh", "snapshot"}).
-			AddRow(account.ID, true, `true`, string(previousSnapshotJSON)))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "anchor_matches", "auto_refresh", "snapshot", "platform", "projected_at"}).
+			AddRow(account.ID, true, `true`, string(previousSnapshotJSON), account.Platform, ""))
 	mock.ExpectExec(`(?s)`+regexp.QuoteMeta("UPDATE accounts")).
 		WithArgs(string(expectedPayload), "key", sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -68,15 +68,13 @@ func TestUpdateOpenCodeGoUsageSnapshotWritesSnapshotOnly(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-// lockAndMergeAccountProbeExtra 的 SELECT 现在多出三列（opencode 组身份 / 开关 / 快照），
-// 供通用 Update 路径做 OpenCode 受管键的原子回填。
 func openCodeGoMergeMockColumns() []string {
 	return []string{
 		"identity_unchanged", "ollama_group_unchanged", "ollama_proxy_unchanged",
 		"enabled", "rate_sync_enabled", "snapshot",
 		"ollama_session", "ollama_auto", "ollama_snapshot",
 		"opencode_group_unchanged", "opencode_auto", "opencode_snapshot",
-		"grok_observed_models", "upstream_model_metadata", "group_sync_enabled",
+		"grok_observed_models", "upstream_model_metadata", "group_sync_enabled", "opencode_projection",
 	}
 }
 
@@ -189,7 +187,7 @@ func TestLockAndMergeAccountProbeExtraPreservesOpenCodeGoManagedState(t *testing
 			mock.ExpectQuery(`(?s)`+regexp.QuoteMeta("SELECT")+`.*`+regexp.QuoteMeta("FOR NO KEY UPDATE")).
 				WithArgs(tt.account.ID, tt.account.Platform, tt.account.Type, string(credentials), nil).
 				WillReturnRows(sqlmock.NewRows(openCodeGoMergeMockColumns()).
-					AddRow(false, false, tt.proxyUnchanged, nil, nil, nil, nil, nil, nil, tt.groupUnchanged, tt.databaseAuto, tt.databaseSnapshot, nil, nil, nil))
+					AddRow(false, false, tt.proxyUnchanged, nil, nil, nil, nil, nil, nil, tt.groupUnchanged, tt.databaseAuto, tt.databaseSnapshot, nil, nil, nil, nil))
 
 			got, err := lockAndMergeAccountProbeExtra(context.Background(), client, tt.account, service.AccountBillingSettingsUpdate{})
 			require.NoError(t, err)
@@ -432,6 +430,7 @@ func TestBulkUpdateOpenCodeGoProxyChangeClearsSnapshotOnly(t *testing.T) {
 	query := normalizeSQLWhitespace(exec.execQueries[0])
 	require.Contains(t, query, "- 'opencode_go_usage_snapshot'")
 	require.NotContains(t, query, "- 'opencode_go_usage_auto_refresh'")
+	require.Contains(t, query, "opencode_go_usage_updated_at")
 }
 
 func TestInvalidateProxyProbeSnapshotsClearsOpenCodeGoSnapshot(t *testing.T) {

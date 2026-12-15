@@ -35,6 +35,18 @@ func (e ResponsesStreamEvent) MarshalJSON() ([]byte, error) {
 		}
 		return json.Marshal(m)
 
+	case "response.refusal.delta", "response.refusal.done":
+		fields := e.wireBase()
+		e.putItemID(fields)
+		fields["output_index"] = e.OutputIndex
+		fields["content_index"] = e.ContentIndex
+		if e.Type == "response.refusal.done" {
+			fields["refusal"] = e.Refusal
+		} else {
+			fields["delta"] = e.Delta
+		}
+		return json.Marshal(fields)
+
 	case "response.output_text.annotation.added":
 		m := e.wireBase()
 		e.putItemID(m)
@@ -57,7 +69,11 @@ func (e ResponsesStreamEvent) MarshalJSON() ([]byte, error) {
 		e.putItemID(m)
 		m["output_index"] = e.OutputIndex
 		m["content_index"] = e.ContentIndex
-		m["part"] = outputTextPartWire(e.Part)
+		if e.Part != nil && e.Part.Type == "refusal" {
+			m["part"] = map[string]any{"type": "refusal", "refusal": e.Part.Refusal}
+		} else {
+			m["part"] = outputTextPartWire(e.Part)
+		}
 		return json.Marshal(m)
 
 	case "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done":

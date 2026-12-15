@@ -259,7 +259,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 				)
 				continue
 			}
-			if _, err := fmt.Fprint(c.Writer, sse); err != nil {
+			if written, err := fmt.Fprint(c.Writer, sse); err != nil || written != len(sse) {
 				clientDisconnected = true
 				logger.L().Debug("openai responses chat fallback: client disconnected, continuing to drain upstream for billing",
 					zap.Error(err),
@@ -271,13 +271,20 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 		c.Writer.Flush()
 	}
 
+	before := OpenAICompactKeepaliveAdjustedWrittenSize(c)
 	scan := s.scanCCStream(c, resp, account, upstreamModel, "openai responses chat fallback", requestID, startTime, func(chunk *apicompat.ChatCompletionsChunk) {
+		if c.Request.Context().Err() != nil {
+			clientDisconnected = true
+		}
 		events := apicompat.ChatCompletionsChunkToResponsesEvents(chunk, state)
 		s.cacheReasoningItemsFromEvents(events)
 		writeEvents(events)
-	})
+	}, ccKeepaliveHook(c, writeStreamHeaders, &clientDisconnected))
 
-	if scan.Err != nil {
+	if failure := scan.finish(c, account, requestID, before, &clientDisconnected); failure != nil || clientDisconnected {
+		if _, retry := failure.(*UpstreamFailoverError); retry {
+			return nil, failure
+		}
 		return &OpenAIForwardResult{
 			RequestID:                     requestID,
 			UpstreamHeaders:               resp.Header,
@@ -293,7 +300,8 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 			Stream:                        true,
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  scan.FirstTokenMs,
-		}, fmt.Errorf("stream usage incomplete: %w", scan.Err)
+			ClientDisconnect:              clientDisconnected,
+		}, failure
 	}
 	if err := state.ValidateToolCallArguments(); err != nil {
 		return &OpenAIForwardResult{
@@ -326,7 +334,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 			c.Writer.Flush()
 		}
 	}
-	if !scan.SawDone {
+	if !scan.Terminal.sawDone {
 		logCCStreamMissingDoneSentinel("openai responses chat fallback", requestID)
 	}
 
@@ -345,6 +353,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 		Stream:                        true,
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  scan.FirstTokenMs,
+		ClientDisconnect:              clientDisconnected,
 	}, nil
 }
 
@@ -353,7 +362,9 @@ func chatChunkStartsResponsesOutput(chunk *apicompat.ChatCompletionsChunk) bool 
 		return false
 	}
 	for _, choice := range chunk.Choices {
-		if choice.Delta.Content != nil || choice.Delta.ReasoningContent != nil || len(choice.Delta.ToolCalls) > 0 {
+		delta := choice.Delta
+		if delta.Content != nil && *delta.Content != "" || delta.ReasoningContent != nil && *delta.ReasoningContent != "" ||
+			delta.Reasoning != nil && *delta.Reasoning != "" || delta.Refusal != nil && *delta.Refusal != "" || len(delta.ToolCalls) > 0 {
 			return true
 		}
 	}

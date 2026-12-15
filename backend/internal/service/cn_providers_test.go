@@ -417,7 +417,8 @@ func TestParseOpenCodeGoUsageTiers(t *testing.T) {
 			"monthly": {"percent": 22.2, "resetsAt": "2026-10-01T00:00:00Z"}
 		}
 	}`)
-	tiers := parseOpenCodeGoUsageTiers(body)
+	now := time.Date(2026, 9, 7, 0, 0, 0, 0, time.UTC)
+	tiers := parseOpenCodeGoUsageTiers(body, now)
 	require.Len(t, tiers, 3)
 	require.Equal(t, "5h", tiers[0].Window)
 	require.Equal(t, 12.5, tiers[0].UsedPercent)
@@ -433,7 +434,7 @@ func TestParseOpenCodeGoUsageTiers(t *testing.T) {
 	require.Equal(t, 22.2, updates["opencode_go_monthly_used_percent"])
 	require.Equal(t, "2026-10-01T00:00:00Z", updates["opencode_go_monthly_reset_at"])
 
-	require.Empty(t, parseOpenCodeGoUsageTiers([]byte(`{"ok":true}`)))
+	require.Empty(t, parseOpenCodeGoUsageTiers([]byte(`{"ok":true}`), now))
 }
 
 // TestCNProviderResponseIndicatesInsufficientBalance 覆盖中英文余额不足文案与否定用例。

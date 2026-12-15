@@ -45,32 +45,20 @@ func TestStream_ReasoningOpensItemBeforeDelta(t *testing.T) {
 	}
 }
 
-func TestStream_ReasoningOnlySynthesizesVisibleText(t *testing.T) {
+func TestStream_ReasoningOnlyLengthStaysIncomplete(t *testing.T) {
 	events := collectStreamEvents(t, []string{
 		`{"choices":[{"index":0,"delta":{"role":"assistant","content":null,"reasoning_content":""}}]}`,
 		`{"choices":[{"index":0,"delta":{"reasoning_content":"thinking before final"}}]}`,
 		`{"choices":[{"index":0,"delta":{"content":""},"finish_reason":"length"}],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}`,
 	})
 
-	open := map[int]string{}
-	var sawTextDelta, sawTextDone, sawMessageDone, sawIncomplete bool
+	var sawIncomplete bool
 	for _, e := range events {
+		require.NotContains(t, e.Type, "response.output_text.")
+		if e.Item != nil {
+			require.Equal(t, "reasoning", e.Item.Type)
+		}
 		switch e.Type {
-		case "response.output_item.added":
-			require.NotNil(t, e.Item)
-			open[e.OutputIndex] = e.Item.Type
-		case "response.output_text.delta":
-			sawTextDelta = true
-			require.Equalf(t, "message", open[e.OutputIndex], "fallback text delta before its item was opened")
-			require.Equal(t, "thinking before final", e.Delta)
-		case "response.output_text.done":
-			sawTextDone = true
-			require.Equal(t, "thinking before final", e.Text)
-		case "response.output_item.done":
-			if e.Item != nil && e.Item.Type == "message" {
-				sawMessageDone = true
-				require.Equal(t, "thinking before final", e.Item.Content[0].Text)
-			}
 		case "response.completed":
 			t.Fatalf("length-truncated stream must terminate with response.incomplete, got response.completed")
 		case "response.incomplete":
@@ -79,15 +67,12 @@ func TestStream_ReasoningOnlySynthesizesVisibleText(t *testing.T) {
 			require.Equal(t, "incomplete", e.Response.Status)
 			require.NotNil(t, e.Response.IncompleteDetails)
 			require.Equal(t, "max_output_tokens", e.Response.IncompleteDetails.Reason)
-			require.Len(t, e.Response.Output, 2)
+			require.Len(t, e.Response.Output, 1)
 			require.Equal(t, "reasoning", e.Response.Output[0].Type)
-			require.Equal(t, "message", e.Response.Output[1].Type)
-			require.Equal(t, "thinking before final", e.Response.Output[1].Content[0].Text)
+			require.Equal(t, "thinking before final", e.Response.Output[0].Summary[0].Text)
+			require.Equal(t, 3, e.Response.Usage.TotalTokens)
 		}
 	}
-	require.True(t, sawTextDelta, "reasoning-only stream must produce visible text delta")
-	require.True(t, sawTextDone, "reasoning-only stream must close visible text part")
-	require.True(t, sawMessageDone, "reasoning-only stream must close synthesized message item")
 	require.True(t, sawIncomplete, "length-truncated stream must emit a response.incomplete terminal event")
 }
 

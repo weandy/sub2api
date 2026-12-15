@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -103,6 +104,11 @@ func (r *openCodeGoUsageTestRepo) UpdateOpenCodeGoUsageSnapshot(_ context.Contex
 	for _, account := range members {
 		applyOpenCodeGoUsageTestManagedExtra(account, expected)
 		account.Extra[OpenCodeGoUsageSnapshotExtraKey] = snapshot
+		if isOpenCodeGoSubscription(account) {
+			for key, value := range OpenCodeGoSchedulingExtra(snapshot) {
+				account.Extra[key] = value
+			}
+		}
 	}
 	return nil
 }
@@ -232,6 +238,9 @@ func openCodeGoUsageAccount(id int64) *Account {
 func newOpenCodeGoUsageTestService(t *testing.T, repo *openCodeGoUsageTestRepo, upstream HTTPUpstream, settingsRepo SettingRepository) *OpenCodeGoUsageService {
 	t.Helper()
 	svc := NewOpenCodeGoUsageService(repo, upstream, NewSettingService(settingsRepo, nil))
+	if stub, ok := upstream.(*openCodeGoUsageHTTPStub); ok && string(stub.body) == openCodeGoUsageFixture {
+		svc.now = func() time.Time { return time.Date(2026, 8, 13, 12, 0, 0, 0, time.UTC) }
+	}
 	t.Cleanup(svc.Stop)
 	return svc
 }
@@ -457,7 +466,7 @@ func TestOpenCodeGoUsageManualRefreshThrottle(t *testing.T) {
 }
 
 func TestOpenCodeGoUsageManualRefreshNotThrottledAfterWindow(t *testing.T) {
-	now := time.Now().UTC()
+	now := time.Date(2026, 8, 13, 12, 0, 0, 0, time.UTC)
 	account := openCodeGoUsageAccount(7)
 	account.Extra[OpenCodeGoUsageSnapshotExtraKey] = &OpenCodeGoUsageSnapshot{
 		Status: OpenCodeGoUsageStatusOK, LastAttemptAt: now.Add(-30 * time.Second),
@@ -634,6 +643,10 @@ func TestOpenCodeGoUsageSetAutoRefreshAndSnapshotAreGroupScoped(t *testing.T) {
 }
 
 func TestOpenCodeGoUsageRefreshSingleflightAndRunnerDeduplicateSharedGroup(t *testing.T) {
+	synctest.Test(t, checkOpenCodeGoUsageSharedRefresh)
+}
+
+func checkOpenCodeGoUsageSharedRefresh(t *testing.T) {
 	first := openCodeGoUsageAccount(91)
 	first.Credentials["api_key"] = "shared-key"
 	first.Extra[OpenCodeGoUsageAutoRefreshExtraKey] = true
@@ -663,11 +676,8 @@ func TestOpenCodeGoUsageRefreshSingleflightAndRunnerDeduplicateSharedGroup(t *te
 	// (once to build the group key, once inside the singleflight function).
 	loadsBeforeSecond := repo.getByIDCalls.Load()
 	go func() { _, err := svc.Refresh(context.Background(), second.ID); errs <- err }()
-	// Only release the first caller once the second one has loaded its own
-	// account, which happens immediately before it joins the singleflight group.
-	require.Eventually(t, func() bool {
-		return repo.getByIDCalls.Load() > loadsBeforeSecond
-	}, 5*time.Second, time.Millisecond, "the second caller must reach the singleflight group before the first is released")
+	synctest.Wait()
+	require.Greater(t, repo.getByIDCalls.Load(), loadsBeforeSecond)
 	close(release)
 	require.NoError(t, <-errs)
 	require.NoError(t, <-errs)
