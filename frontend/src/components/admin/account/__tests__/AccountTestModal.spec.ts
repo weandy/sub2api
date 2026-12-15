@@ -187,6 +187,32 @@ describe('AccountTestModal', () => {
     })
   })
 
+  it('只有符合条件的 OpenAI OAuth 账号可以切到探针面板', async () => {
+    const account = { id: 42, name: 'OAuth', platform: 'openai', type: 'oauth', status: 'active' }
+    const wrapper = mountModal(account)
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    const state = wrapper.vm as unknown as { testMode: string; openAITestModeOptions: { value: string }[] }
+    const modes = () => state.openAITestModeOptions.map(option => option.value)
+    expect(modes()).toContain('persistent')
+    state.testMode = 'persistent'
+    await flushPromises()
+    expect(wrapper.text()).toContain('persistentProbe.run')
+    expect(wrapper.text()).not.toContain('admin.accounts.startTest')
+    expect(global.fetch).not.toHaveBeenCalled()
+    for (const changes of [
+      { parent_account_id: 3 },
+      { extra: { synthetic_ui_test: true } },
+      { credentials: { auth_mode: 'personalAccessToken' } },
+      { credentials: { openai_auth_mode: 'agent_identity' } },
+    ]) {
+      await wrapper.setProps({ account: { ...account, ...changes } } as never)
+      expect(modes()).not.toContain('persistent')
+      expect(state.testMode).toBe('default')
+    }
+    wrapper.unmount()
+  })
+
   it('OpenAI Compact 探测会携带 compact 测试模式', async () => {
     getAvailableModels.mockResolvedValue([
       { id: 'gpt-5.4', display_name: 'GPT-5.4' }

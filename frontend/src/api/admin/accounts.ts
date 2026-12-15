@@ -1151,7 +1151,30 @@ export async function refreshOpenCodeGoUsage(id: number): Promise<OpenCodeGoUsag
   return data
 }
 
+export type PersistentProbeVerdict = 'accepted' | 'rejected' | 'inconclusive'
+export type PersistentProbeReason =
+  | 'completed' | 'disabled_unsupported' | 'token_missing' | 'proxy_unavailable'
+  | 'timeout' | 'transport_error' | 'stream_incomplete' | 'stream_error'
+  | 'invalid_response' | 'response_too_large' | 'upstream_http'
+
+export interface PersistentProbeResult {
+  model: string
+  verdict: PersistentProbeVerdict
+  reason: PersistentProbeReason
+  http_status: number
+}
+
+export async function persistentProbe(id: number, modelID: string, signal?: AbortSignal): Promise<PersistentProbeResult> {
+  const { data } = await apiClient.post<PersistentProbeResult>(
+    `/admin/accounts/${id}/persistent-probe`,
+    { model_id: modelID.trim() },
+    { signal, timeout: 50_000 }
+  )
+  return data
+}
+
 export const accountsAPI = {
+  persistentProbe,
   list,
   listWithEtag,
   getUpstreamBillingRatesWithEtag,

@@ -56,7 +56,7 @@
         </p>
       </div>
 
-      <div v-if="showModelSelect" class="space-y-1.5">
+      <div v-if="!isPersistent && showModelSelect" class="space-y-1.5">
         <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
           {{ t('admin.accounts.selectTestModel') }}
         </label>
@@ -77,10 +77,21 @@
         <Select
           v-model="testMode"
           :options="openAITestModeOptions"
-          :disabled="status === 'connecting'"
+          :disabled="status === 'connecting' || probeBusy"
         />
       </div>
 
+      <PersistentProbePanel
+        v-if="show && isPersistent && account"
+        :key="account.id"
+        ref="probePanel"
+        :account-id="account.id"
+        :models="availableModels"
+        :loading-models="loadingModels"
+        @busy-change="probeBusy = $event"
+      />
+
+      <template v-if="!isPersistent">
       <div v-if="supportsPromptInput" class="space-y-1.5">
         <TextArea
           v-model="testPrompt"
@@ -316,6 +327,7 @@
           {{ testModeSummary }}
         </span>
       </div>
+      </template>
     </div>
 
     <template #footer>
@@ -327,6 +339,7 @@
           {{ t('common.close') }}
         </button>
         <button
+          v-if="!isPersistent"
           @click="startTest"
           :disabled="!canStartTest"
           :class="[
@@ -365,9 +378,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, nextTick } from 'vue'
+import { computed, ref, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import PersistentProbePanel from './PersistentProbePanel.vue'
 import Select from '@/components/common/Select.vue'
 import TextArea from '@/components/common/TextArea.vue'
 import { Icon } from '@/components/icons'
@@ -413,7 +427,10 @@ const generatedImages = ref<PreviewMedia[]>([])
 const generatedAudios = ref<PreviewMedia[]>([])
 const generatedVideos = ref<PreviewMedia[]>([])
 const previewImageUrl = ref('')
-const testMode = ref<'default' | 'compact'>('default')
+const testMode = ref<'default' | 'compact' | 'persistent'>('default')
+const probeBusy = ref(false)
+const probePanel = ref<InstanceType<typeof PersistentProbePanel> | null>(null)
+let modelLoadSequence = 0
 const grokTestMode = ref<'text' | 'image' | 'video' | 'search' | 'tts' | 'stt' | 'realtime'>('text')
 const uploadImageDataURL = ref('')
 const uploadImagePreview = ref('')
@@ -424,9 +441,20 @@ const imageFileInput = ref<HTMLInputElement | null>(null)
 const audioFileInput = ref<HTMLInputElement | null>(null)
 const isOpenAIAccount = computed(() => props.account?.platform === 'openai')
 const isGrokAccount = computed(() => props.account?.platform === 'grok')
+const canProbe = computed(() => {
+  const account = props.account
+  if (!account || account.platform !== 'openai' || account.type !== 'oauth' ||
+      account.parent_account_id != null || account.extra?.synthetic_ui_test === true) return false
+  return ![account.credentials?.auth_mode, account.credentials?.openai_auth_mode].some(value => {
+    const mode = String(value ?? '').trim().toLowerCase().replace(/[\s_-]+/g, '')
+    return mode === 'personalaccesstoken' || mode === 'agentidentity'
+  })
+})
+const isPersistent = computed(() => canProbe.value && testMode.value === 'persistent')
 const openAITestModeOptions = computed(() => [
   { value: 'default', label: t('admin.accounts.openai.testModeDefault') },
-  { value: 'compact', label: t('admin.accounts.openai.testModeCompact') }
+  { value: 'compact', label: t('admin.accounts.openai.testModeCompact') },
+  ...(canProbe.value ? [{ value: 'persistent', label: t('admin.accounts.openai.persistentProbe.title') }] : [])
 ])
 const grokTestModeOptions = computed(() => [
   { value: 'text', label: t('admin.accounts.grok.testModeText') },
@@ -734,23 +762,32 @@ const pickDefaultModelForMode = () => {
 }
 
 watch(
-  () => props.show,
-  async (newVal) => {
-    if (newVal && props.account) {
+  [() => props.show, () => props.account?.id],
+  async ([show]) => {
+    const sequence = ++modelLoadSequence
+    abortStream()
+    if (show && props.account) {
       testPrompt.value = ''
       testMode.value = 'default'
       grokTestMode.value = 'text'
       resetState()
-      await loadAvailableModels()
-      if (isGrokAccount.value) {
+      await loadAvailableModels(sequence)
+      if (sequence === modelLoadSequence && isGrokAccount.value) {
         pickDefaultModelForMode()
         applyDefaultPromptForMode()
       }
-    } else {
-      abortStream()
     }
   }
 )
+
+watch(canProbe, (allowed) => {
+  if (!allowed && testMode.value === 'persistent') testMode.value = 'default'
+})
+
+onBeforeUnmount(() => {
+  modelLoadSequence++
+  abortStream()
+})
 
 watch(grokTestMode, () => {
   if (!isGrokAccount.value) return
@@ -760,19 +797,22 @@ watch(grokTestMode, () => {
   applyDefaultPromptForMode()
 })
 
-const loadAvailableModels = async () => {
-  if (!props.account) return
+const loadAvailableModels = async (sequence: number) => {
+  const account = props.account
+  if (!account) return
 
   loadingModels.value = true
+  availableModels.value = []
   selectedModelId.value = '' // Reset selection before loading
   try {
-    const models = await adminAPI.accounts.getAvailableModels(props.account.id)
-    availableModels.value = props.account.platform === 'gemini' || props.account.platform === 'antigravity'
+    const models = await adminAPI.accounts.getAvailableModels(account.id)
+    if (sequence !== modelLoadSequence || props.account?.id !== account.id || !props.show) return
+    availableModels.value = account.platform === 'gemini' || account.platform === 'antigravity'
       ? sortTestModels(models)
       : models
     // Default selection by platform
     if (availableModels.value.length > 0) {
-      if (props.account.platform === 'gemini') {
+      if (account.platform === 'gemini') {
         selectedModelId.value = availableModels.value[0].id
       } else {
         // Try to select Sonnet as default, otherwise use first model
@@ -781,12 +821,13 @@ const loadAvailableModels = async () => {
       }
     }
   } catch (error) {
+    if (sequence !== modelLoadSequence) return
     console.error('Failed to load available models:', error)
     // Fallback to empty list
     availableModels.value = []
     selectedModelId.value = ''
   } finally {
-    loadingModels.value = false
+    if (sequence === modelLoadSequence) loadingModels.value = false
   }
 }
 
@@ -802,6 +843,7 @@ const resetState = () => {
 }
 
 const handleClose = () => {
+  probePanel.value?.abort()
   abortStream()
   emit('close')
 }
@@ -826,6 +868,7 @@ const scrollToBottom = async () => {
 }
 
 const startTest = async () => {
+  if (testMode.value === 'persistent') return
   if (!props.account || !canStartTest.value) return
 
   resetState()
