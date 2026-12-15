@@ -122,3 +122,16 @@ describe('OpsErrorLogTable i18n keys exist in the errorLog namespace', () => {
     })
   }
 })
+
+describe('余额不足折叠行', () => {
+  it('仅在合并多行时展示累计次数，仍打开真实行 ID', async () => {
+    const representative = mountTable({ id: 73, status_code: 403, collapsed_count: 4 })
+    expect(representative.text()).toContain('admin.usage.errorInsights.collapsed')
+    await representative.get('button[title="admin.ops.errorLog.details"]').trigger('click')
+    expect(representative.emitted('openErrorDetail')).toEqual([[73]])
+    const single = mountTable({ status_code: 403, collapsed_count: 1 })
+    expect(single.text()).not.toContain('admin.usage.errorInsights.collapsed')
+    representative.unmount()
+    single.unmount()
+  })
+})

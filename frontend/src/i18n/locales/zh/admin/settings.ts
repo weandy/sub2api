@@ -14,6 +14,12 @@ export default {
         payment: '支付设置',
       },
       features: {
+        errorRequestsBalance: {
+          title: '错误请求：用户余额不足 403 展示模式',
+          hide: '隐藏（默认）',
+          collapse: '折叠为最新一条，显示累计次数',
+          hint: '仅影响管理员使用记录列表。筛选 403 时逐条显示；不影响分布图、错误采集和告警。',
+        },
         usageCacheRate: {
           title: '使用记录缓存率展示',
           enabled: '显示单条请求缓存率',

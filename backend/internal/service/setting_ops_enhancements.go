@@ -5,3 +5,16 @@ const SettingKeyRegistrationEmailAliasBlockEnabled = "registration_email_alias_b
 func parseRegistrationEmailAliasBlockEnabled(raw string) bool {
 	return raw != "false"
 }
+
+const (
+	SettingKeyErrorRequestsBalanceMode = "error_requests_balance_mode"
+	ErrorRequestsBalanceHide           = "hide"
+	ErrorRequestsBalanceCollapse       = "collapse"
+)
+
+func parseErrorRequestsBalanceMode(raw string) string {
+	if raw == ErrorRequestsBalanceCollapse {
+		return ErrorRequestsBalanceCollapse
+	}
+	return ErrorRequestsBalanceHide
+}

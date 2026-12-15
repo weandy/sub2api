@@ -330,8 +330,9 @@ type SystemSettings struct {
 	// (sidebar entries, purchase-page subscription tab, header badge, /subscriptions route).
 	SubscriptionEnabled bool `json:"subscription_enabled"`
 
-	UsageShowCacheRate        bool `json:"usage_show_cache_rate"`
-	UsageShowCacheRateToUsers bool `json:"usage_show_cache_rate_to_users"`
+	UsageShowCacheRate        bool   `json:"usage_show_cache_rate"`
+	UsageShowCacheRateToUsers bool   `json:"usage_show_cache_rate_to_users"`
+	ErrorRequestsBalanceMode  string `json:"error_requests_balance_mode"`
 
 	// Model Plaza feature (public group/model pricing showcase)
 	ModelPlazaEnabled       bool   `json:"model_plaza_enabled"`

@@ -903,6 +903,7 @@ export interface OpsSystemLogSinkHealth {
 }
 
 export interface OpsErrorLog {
+  collapsed_count?: number
   id: number
   created_at: string
 
@@ -971,7 +972,22 @@ export interface OpsErrorDetail extends OpsErrorLog {
   api_key_prefix?: string | null
 }
 
-export type OpsErrorLogsResponse = PaginatedResponse<OpsErrorLog>
+export interface OpsUsageBucket {
+  kind: 'value' | 'unassigned' | 'unknown' | 'other'
+  key: string
+  label: string
+  count: number
+}
+
+export interface OpsUsageInsights {
+  raw_total: number
+  by_error_type: OpsUsageBucket[]
+  by_account: OpsUsageBucket[]
+  by_group: OpsUsageBucket[]
+  by_model: OpsUsageBucket[]
+}
+
+export type OpsErrorLogsResponse = PaginatedResponse<OpsErrorLog> & { insights?: OpsUsageInsights }
 
 export async function getDashboardOverview(
   params: {
@@ -1095,6 +1111,7 @@ export async function getOpenAITokenStats(
 export type OpsErrorListView = 'errors' | 'excluded' | 'all'
 
 export type OpsErrorListQueryParams = {
+  usage_insights?: boolean
   page?: number
   page_size?: number
   time_range?: string
@@ -1126,8 +1143,8 @@ export type OpsErrorListQueryParams = {
 }
 
 // Legacy unified endpoints
-export async function listErrorLogs(params: OpsErrorListQueryParams): Promise<OpsErrorLogsResponse> {
-  const { data } = await apiClient.get<OpsErrorLogsResponse>('/admin/ops/errors', { params })
+export async function listErrorLogs(params: OpsErrorListQueryParams, signal?: AbortSignal): Promise<OpsErrorLogsResponse> {
+  const { data } = await apiClient.get<OpsErrorLogsResponse>('/admin/ops/errors', { params, signal })
   return data
 }
 

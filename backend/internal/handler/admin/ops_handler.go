@@ -201,11 +201,24 @@ func (h *OpsHandler) GetErrorLogs(c *gin.Context) {
 		filter.StatusCodes = out
 	}
 
+	switch strings.TrimSpace(c.Query("usage_insights")) {
+	case "true":
+		filter.UsageInsights = true
+	case "", "false":
+	default:
+		response.BadRequest(c, "Invalid usage_insights")
+		return
+	}
+
 	applyOpsErrorSortParams(c, filter)
 
 	result, err := h.opsService.GetErrorLogs(c.Request.Context(), filter)
 	if err != nil {
 		response.ErrorFrom(c, err)
+		return
+	}
+	if filter.UsageInsights {
+		respondOpsUsageInsights(c, result)
 		return
 	}
 	response.Paginated(c, result.Errors, int64(result.Total), result.Page, result.PageSize)

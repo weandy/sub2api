@@ -510,6 +510,24 @@ export default {
 
     // Usage Records
     usage: {
+      errorInsights: {
+        byErrorType: '按错误类型',
+        byAccount: '按账号',
+        byGroup: '按分组',
+        byModel: '按请求模型',
+        rawTotal: '筛选范围内共 {count} 条错误请求',
+        scopeHint: '分布图按原始记录统计。列表已隐藏或折叠部分余额不足的 403，筛选 403 可逐条查看。',
+        unassigned: '未分配',
+        unknown: '未知',
+        other: '其他',
+        countShare: '{count} 次，占 {percent}%',
+        loading: '正在加载错误分布',
+        empty: '当前筛选范围内没有错误请求',
+        failed: '无法加载错误分布',
+        retry: '重新加载',
+        collapsed: '累计 {count} 次',
+        collapsedHint: '这是当前筛选范围内最新一条本站余额不足记录。详情只对应此行，筛选 403 可逐条查看。',
+      },
       title: '使用记录',
       description: '查看和管理所有用户的使用记录',
       userFilter: '用户',

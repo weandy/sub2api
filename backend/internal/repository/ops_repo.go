@@ -222,6 +222,9 @@ func (r *opsRepository) ListErrorLogs(ctx context.Context, filter *service.OpsEr
 	}
 
 	where, args := buildOpsErrorLogsWhere(filter)
+	if filter.UsageInsights {
+		return r.listUsageErrorLogs(ctx, filter, where, args, page, pageSize)
+	}
 	countSQL := "SELECT COUNT(*) FROM ops_error_logs e " + where
 
 	var total int
@@ -229,6 +232,14 @@ func (r *opsRepository) ListErrorLogs(ctx context.Context, filter *service.OpsEr
 		return nil, err
 	}
 
+	return queryOpsErrorPage(ctx, r.db, filter, where, args, page, pageSize, total)
+}
+
+type opsErrorPageQueryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func queryOpsErrorPage(ctx context.Context, db opsErrorPageQueryer, filter *service.OpsErrorLogFilter, where string, args []any, page, pageSize, total int) (*service.OpsErrorLogList, error) {
 	offset := (page - 1) * pageSize
 	argsWithLimit := append(args, pageSize, offset)
 	selectSQL := `
@@ -278,7 +289,7 @@ LEFT JOIN api_keys ak ON ak.id = e.api_key_id
 ORDER BY ` + opsErrorLogsOrderBy(filter) + `
 LIMIT $` + itoa(len(args)+1) + ` OFFSET $` + itoa(len(args)+2)
 
-	rows, err := r.db.QueryContext(ctx, selectSQL, argsWithLimit...)
+	rows, err := db.QueryContext(ctx, selectSQL, argsWithLimit...)
 	if err != nil {
 		return nil, err
 	}

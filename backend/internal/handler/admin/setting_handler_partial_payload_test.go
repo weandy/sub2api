@@ -260,3 +260,33 @@ func TestUpdateSettingsRegistrationEmailAliasBlockPartial(t *testing.T) {
 	rec := doUpdateSettings(t, h, map[string]any{key: "false"}, nil)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 }
+
+func TestUpdateSettingsErrorRequestsBalancePartial(t *testing.T) {
+	const mode = "error_requests_balance_mode"
+	const aliases = "registration_email_alias_block_enabled"
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	for _, tc := range []struct {
+		body        map[string]any
+		want        string
+		wantAliases bool
+	}{
+		{map[string]any{"site_name": "Example"}, "hide", true},
+		{map[string]any{aliases: false}, "hide", false},
+		{map[string]any{mode: "collapse"}, "collapse", false},
+		{map[string]any{mode: nil, aliases: nil, "site_name": "Other"}, "collapse", false},
+	} {
+		rec := doUpdateSettings(t, h, tc.body, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp struct{ Data map[string]any }
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Equal(t, tc.want, resp.Data[mode])
+		require.Equal(t, tc.wantAliases, resp.Data[aliases])
+	}
+	require.Equal(t, "collapse", repo.values[mode])
+	for _, invalid := range []string{"", "HIDE", "all"} {
+		rec := doUpdateSettings(t, h, map[string]any{mode: invalid, "site_name": "Invalid"}, nil)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Contains(t, rec.Body.String(), "INVALID_ERROR_REQUESTS_BALANCE_MODE")
+		require.Equal(t, "Other", repo.values["site_name"])
+	}
+}

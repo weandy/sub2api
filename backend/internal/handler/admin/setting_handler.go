@@ -395,6 +395,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 
 		UsageShowCacheRate:        settings.UsageShowCacheRate,
 		UsageShowCacheRateToUsers: settings.UsageShowCacheRateToUsers,
+		ErrorRequestsBalanceMode:  settings.ErrorRequestsBalanceMode,
 
 		ModelPlazaEnabled:       settings.ModelPlazaEnabled,
 		ModelPlazaRequireAuth:   settings.ModelPlazaRequireAuth,

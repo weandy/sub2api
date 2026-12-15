@@ -437,6 +437,10 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeySubscriptionEnabled] = strconv.FormatBool(settings.SubscriptionEnabled)
 	updates[SettingKeyUsageShowCacheRate] = strconv.FormatBool(settings.UsageShowCacheRate)
 	updates[SettingKeyUsageShowCacheRateToUsers] = strconv.FormatBool(settings.UsageShowCacheRateToUsers)
+	if mode := settings.ErrorRequestsBalanceMode; mode != "" && mode != ErrorRequestsBalanceHide && mode != ErrorRequestsBalanceCollapse {
+		return nil, infraerrors.BadRequest("INVALID_ERROR_REQUESTS_BALANCE_MODE", "mode must be hide or collapse")
+	}
+	updates[SettingKeyErrorRequestsBalanceMode] = parseErrorRequestsBalanceMode(settings.ErrorRequestsBalanceMode)
 
 	// Model plaza feature switches + description
 	updates[SettingKeyModelPlazaEnabled] = strconv.FormatBool(settings.ModelPlazaEnabled)

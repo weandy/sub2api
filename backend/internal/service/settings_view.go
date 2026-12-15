@@ -222,6 +222,7 @@ type SystemSettings struct {
 
 	UsageShowCacheRate        bool `json:"usage_show_cache_rate"`
 	UsageShowCacheRateToUsers bool `json:"usage_show_cache_rate_to_users"`
+	ErrorRequestsBalanceMode  string
 
 	// Model Plaza feature (public group/model pricing showcase)
 	ModelPlazaEnabled       bool   `json:"model_plaza_enabled"`

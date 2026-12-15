@@ -112,6 +112,14 @@
               {{ row.status_code }}
             </span>
             <span
+              v-if="(row.collapsed_count ?? 0) > 1"
+              class="rounded bg-gray-100 px-2 py-0.5 text-xs text-gray-700 dark:bg-dark-700 dark:text-gray-200"
+              :title="t('admin.usage.errorInsights.collapsedHint')"
+            >
+              {{ t('admin.usage.errorInsights.collapsed', { count: row.collapsed_count }) }}
+              <span class="sr-only">{{ t('admin.usage.errorInsights.collapsedHint') }}</span>
+            </span>
+            <span
               v-if="row.severity"
               :class="['rounded px-1.5 py-0.5 text-[10px] font-medium', getSeverityClass(row.severity)]"
             >{{ row.severity }}</span>

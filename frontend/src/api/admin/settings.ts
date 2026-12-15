@@ -425,6 +425,8 @@ export function deriveWeChatConnectStoredMode(
 /**
  * System settings interface
  */
+export type ErrorRequestsBalanceMode = 'hide' | 'collapse'
+
 export interface SystemSettings {
   // Registration settings
   registration_enabled: boolean;
@@ -768,6 +770,7 @@ export interface SystemSettings {
 
   // Subscription feature switch (user sidebar "My Subscriptions" entry)
   subscription_enabled: boolean;
+  error_requests_balance_mode: ErrorRequestsBalanceMode;
   usage_show_cache_rate: boolean;
   usage_show_cache_rate_to_users: boolean;
 
@@ -1083,6 +1086,7 @@ export interface UpdateSettingsRequest {
 
   // Subscription feature switch
   subscription_enabled?: boolean;
+  error_requests_balance_mode?: ErrorRequestsBalanceMode;
   usage_show_cache_rate?: boolean;
   usage_show_cache_rate_to_users?: boolean;
 

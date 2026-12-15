@@ -687,8 +687,20 @@ func (s *OpsService) GetErrorLogs(ctx context.Context, filter *OpsErrorLogFilter
 	if err := s.RequireMonitoringEnabled(ctx); err != nil {
 		return nil, err
 	}
+	filter, err := s.usageErrorFilter(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
 	if s.opsRepo == nil {
-		return &OpsErrorLogList{Errors: []*OpsErrorLog{}, Total: 0, Page: 1, PageSize: 20}, nil
+		result := &OpsErrorLogList{Errors: []*OpsErrorLog{}, Page: 1, PageSize: 20}
+		if filter != nil && filter.UsageInsights {
+			result.Page = max(1, filter.Page)
+			if filter.PageSize > 0 {
+				result.PageSize = min(filter.PageSize, 500)
+			}
+			result.Insights = NewEmptyOpsUsageInsights()
+		}
+		return result, nil
 	}
 	result, err := s.opsRepo.ListErrorLogs(ctx, filter)
 	if err != nil {
@@ -715,6 +727,8 @@ func (s *OpsService) ListUserErrorRequests(ctx context.Context, userID int64, fi
 	filter.ExcludeCountTokens = true
 	filter.ModelFuzzy = true // 用户端模型过滤走 ILIKE 模糊；管理端不设此字段，保持精确
 	// 防御：用户端不接受这些 admin-only / 特殊维度
+	filter.UsageInsights = false
+	filter.BalanceMode = ""
 	filter.UserQuery = ""
 	filter.Owner = ""
 	filter.Source = ""

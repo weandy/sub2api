@@ -690,17 +690,19 @@ describe('admin UsageView errors tab filter forwarding', () => {
     vi.useRealTimers()
   })
 
-  it('forwards model/account_id/group_id to listErrorLogs on the errors tab', async () => {
-    const wrapper = mount(UsageView, {
+  const mountUsage = () => mount(UsageView, {
       global: { stubs: {
         AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
         UsageTable: true, UsageExportProgress: true, UsageCleanupDialog: true,
         UserBalanceHistoryModal: true, AuditLogModal: true, Pagination: true, Select: true,
         DateRangePicker: true, Icon: true, TokenUsageTrend: true,
         ModelDistributionChart: true, GroupDistributionChart: true, EndpointDistributionChart: true,
-        UserTokenRanking: true, OpsErrorLogTable: true, OpsErrorDetailModal: true,
+        UserTokenRanking: true, OpsErrorLogTable: true, OpsErrorDetailModal: true, ErrorRequestInsights: true,
       } },
     })
+
+  it('forwards all filters to the opt-in listing on the errors tab', async () => {
+    const wrapper = mountUsage()
     vi.advanceTimersByTime(120)
     await flushPromises()
 
@@ -709,6 +711,11 @@ describe('admin UsageView errors tab filter forwarding', () => {
     vm.filters.model = 'gpt-5.3-codex'
     vm.filters.account_id = 7
     vm.filters.group_id = 3
+    vm.filters.user_id = 2
+    vm.filters.api_key_id = 4
+    vm.filters.error_phase = 'request'
+    vm.filters.error_category = 'billing'
+    vm.filters.status_code = 403
     await flushPromises()
 
     // 切换到「错误请求」标签（第二个 tab 按钮）触发 loadAdminErrors
@@ -718,10 +725,50 @@ describe('admin UsageView errors tab filter forwarding', () => {
 
     expect(listErrorLogs).toHaveBeenCalledWith(expect.objectContaining({
       view: 'all',
+      usage_insights: true,
       model: 'gpt-5.3-codex',
       account_id: 7,
       group_id: 3,
-    }))
+      user_id: 2,
+      api_key_id: 4,
+      phase: 'request',
+      category: 'billing',
+      status_codes: '403',
+    }), expect.any(AbortSignal))
+    expect(wrapper.find('date-range-picker-stub').exists()).toBe(true)
+    expect(wrapper.find('usage-stats-cards-stub').exists()).toBe(false)
+    expect(wrapper.find('error-request-insights-stub').attributes('failed')).toBe('true')
+    await tabs[0].trigger('click')
+    expect(wrapper.find('usage-stats-cards-stub').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('cancels stale requests and refreshes only the error listing while active', async () => {
+    let resolve!: (data: unknown) => void
+    listErrorLogs.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    const wrapper = mountUsage()
+    await flushPromises()
+    const tabs = wrapper.findAll('[data-testid="usage-detail-tab"]')
+    await tabs[1].trigger('click')
+    const firstSignal = listErrorLogs.mock.calls[0][1] as AbortSignal
+    const valid = { raw_total: 0, by_error_type: [], by_account: [], by_group: [], by_model: [] }
+    listErrorLogs.mockResolvedValueOnce({ items: [], total: 0, pages: 1, insights: valid })
+    const usageRequests = list.mock.calls.length
+    wrapper.vm.refreshData()
+    await flushPromises()
+    expect(firstSignal.aborted).toBe(true)
+    resolve({ items: [{ id: 99 }], total: 1, pages: 1 })
+    await flushPromises()
+    expect(wrapper.find('error-request-insights-stub').attributes('failed')).toBe('false')
+    expect(list.mock.calls.length).toBe(usageRequests)
+    await tabs[0].trigger('click')
+    expect(list.mock.calls.length).toBe(usageRequests + 1)
+    listErrorLogs.mockImplementationOnce(() => new Promise(() => {}))
+    await tabs[1].trigger('click')
+    expect(listErrorLogs).toHaveBeenCalledTimes(3)
+    const lastSignal = listErrorLogs.mock.calls[2][1] as AbortSignal
+    wrapper.unmount()
+    expect(lastSignal.aborted).toBe(true)
   })
 })
 

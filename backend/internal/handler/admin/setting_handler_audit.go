@@ -591,6 +591,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.SubscriptionEnabled != after.SubscriptionEnabled {
 		changed = append(changed, "subscription_enabled")
 	}
+	if before.ErrorRequestsBalanceMode != after.ErrorRequestsBalanceMode {
+		changed = append(changed, service.SettingKeyErrorRequestsBalanceMode)
+	}
 	if before.UsageShowCacheRate != after.UsageShowCacheRate {
 		changed = append(changed, service.SettingKeyUsageShowCacheRate)
 	}

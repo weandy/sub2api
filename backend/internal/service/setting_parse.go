@@ -208,6 +208,7 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 
 		SettingKeyUsageShowCacheRate:        "true",
 		SettingKeyUsageShowCacheRateToUsers: "false",
+		SettingKeyErrorRequestsBalanceMode:  ErrorRequestsBalanceHide,
 
 		// Model plaza feature (default disabled; opt-in, public unless require_auth)
 		SettingKeyModelPlazaEnabled:       "false",
@@ -836,6 +837,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	result.SubscriptionEnabled = !isFalseSettingValue(settings[SettingKeySubscriptionEnabled])
 	result.UsageShowCacheRate = !isFalseSettingValue(settings[SettingKeyUsageShowCacheRate])
 	result.UsageShowCacheRateToUsers = settings[SettingKeyUsageShowCacheRateToUsers] == "true"
+	result.ErrorRequestsBalanceMode = parseErrorRequestsBalanceMode(settings[SettingKeyErrorRequestsBalanceMode])
 
 	// Model plaza feature (default: disabled; strict true)
 	result.ModelPlazaEnabled = settings[SettingKeyModelPlazaEnabled] == "true"

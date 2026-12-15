@@ -72,8 +72,9 @@ type OpsErrorLog struct {
 	UserAgent        string `json:"user_agent"`
 
 	// 关联 api_key 名称（LEFT JOIN api_keys 取得；软删只覆盖 key 列，name 保留，故已删 key 仍有原名）。
-	APIKeyName    string `json:"api_key_name,omitempty"`
-	APIKeyDeleted bool   `json:"api_key_deleted,omitempty"`
+	APIKeyName     string `json:"api_key_name,omitempty"`
+	APIKeyDeleted  bool   `json:"api_key_deleted,omitempty"`
+	CollapsedCount int64  `json:"collapsed_count,omitempty"`
 }
 
 type OpsErrorLogDetail struct {
@@ -102,6 +103,9 @@ type OpsErrorLogDetail struct {
 }
 
 type OpsErrorLogFilter struct {
+	UsageInsights bool   `json:"-"`
+	BalanceMode   string `json:"-"`
+
 	StartTime *time.Time
 	EndTime   *time.Time
 
@@ -174,8 +178,9 @@ func (f *OpsErrorLogFilter) SetSort(sortBy, sortOrder string) {
 }
 
 type OpsErrorLogList struct {
-	Errors   []*OpsErrorLog `json:"errors"`
-	Total    int            `json:"total"`
-	Page     int            `json:"page"`
-	PageSize int            `json:"page_size"`
+	Insights *OpsUsageInsights `json:"insights,omitempty"`
+	Errors   []*OpsErrorLog    `json:"errors"`
+	Total    int               `json:"total"`
+	Page     int               `json:"page"`
+	PageSize int               `json:"page_size"`
 }

@@ -7272,6 +7272,25 @@
           </div>
         </div>
 
+        <fieldset class="card p-4 sm:p-6" aria-describedby="error-requests-balance-hint">
+          <legend class="px-1 font-medium text-gray-900 dark:text-white">
+            {{ t('admin.settings.features.errorRequestsBalance.title') }}
+          </legend>
+          <p id="error-requests-balance-hint" class="mb-3 text-sm text-gray-500 dark:text-gray-400">
+            {{ t('admin.settings.features.errorRequestsBalance.hint') }}
+          </p>
+          <div class="space-y-2">
+            <label class="flex items-center gap-2">
+              <input v-model="form.error_requests_balance_mode" type="radio" name="error-requests-balance" value="hide" />
+              {{ t('admin.settings.features.errorRequestsBalance.hide') }}
+            </label>
+            <label class="flex items-center gap-2">
+              <input v-model="form.error_requests_balance_mode" type="radio" name="error-requests-balance" value="collapse" />
+              {{ t('admin.settings.features.errorRequestsBalance.collapse') }}
+            </label>
+          </div>
+        </fieldset>
+
         <div class="card">
           <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
             <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
@@ -10134,6 +10153,7 @@ const form = reactive<SettingsForm>({
   available_channels_enabled: false,
   // Subscription feature switch (user sidebar "My Subscriptions" entry)
   subscription_enabled: true,
+  error_requests_balance_mode: "hide",
   usage_show_cache_rate: true,
   usage_show_cache_rate_to_users: false,
   // Model Plaza feature switches + description
@@ -11873,6 +11893,7 @@ async function saveSettings() {
       available_channels_enabled: form.available_channels_enabled,
       // Subscription feature switch
       subscription_enabled: form.subscription_enabled,
+      error_requests_balance_mode: form.error_requests_balance_mode,
       usage_show_cache_rate: form.usage_show_cache_rate,
       usage_show_cache_rate_to_users: form.usage_show_cache_rate_to_users,
       // Model Plaza feature switches + description

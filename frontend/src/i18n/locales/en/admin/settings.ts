@@ -14,6 +14,12 @@ export default {
         payment: 'Payment',
       },
       features: {
+        errorRequestsBalance: {
+          title: 'Error requests: 403s caused by low user balance',
+          hide: 'Hide (default)',
+          collapse: 'Show the latest record with the total count',
+          hint: 'Only affects the admin usage list. Filtering by 403 shows each record. Charts, logging and alerts are unchanged.',
+        },
         usageCacheRate: {
           title: 'Cache Rate in Usage Records',
           enabled: 'Show the cache rate for each request',

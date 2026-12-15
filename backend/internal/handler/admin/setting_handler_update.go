@@ -12,6 +12,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -354,8 +355,9 @@ type UpdateSettingsRequest struct {
 	// Subscription feature switch (user-facing subscription surface; see SettingKeySubscriptionEnabled)
 	SubscriptionEnabled *bool `json:"subscription_enabled"`
 
-	UsageShowCacheRate        *bool `json:"usage_show_cache_rate"`
-	UsageShowCacheRateToUsers *bool `json:"usage_show_cache_rate_to_users"`
+	UsageShowCacheRate        *bool   `json:"usage_show_cache_rate"`
+	UsageShowCacheRateToUsers *bool   `json:"usage_show_cache_rate_to_users"`
+	ErrorRequestsBalanceMode  *string `json:"error_requests_balance_mode"`
 
 	// Model Plaza feature switches + description
 	ModelPlazaEnabled     *bool   `json:"model_plaza_enabled"`
@@ -507,6 +509,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	auditReq := settingsAuditRequest(req)
 	omitted := omittedSettingKeys(sentFields)
+	if req.ErrorRequestsBalanceMode == nil {
+		omitted[service.SettingKeyErrorRequestsBalanceMode] = struct{}{}
+	} else if *req.ErrorRequestsBalanceMode != service.ErrorRequestsBalanceHide && *req.ErrorRequestsBalanceMode != service.ErrorRequestsBalanceCollapse {
+		response.ErrorFrom(c, infraerrors.BadRequest("INVALID_ERROR_REQUESTS_BALANCE_MODE", "mode must be hide or collapse"))
+		return
+	}
 	if req.RegistrationEmailAliasBlockEnabled == nil {
 		omitted[service.SettingKeyRegistrationEmailAliasBlockEnabled] = struct{}{}
 	}
@@ -521,6 +529,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	errorRequestsBalanceMode := previousSettings.ErrorRequestsBalanceMode
+	if req.ErrorRequestsBalanceMode != nil {
+		errorRequestsBalanceMode = *req.ErrorRequestsBalanceMode
 	}
 	previousAuthSourceDefaults, err := h.settingService.GetAuthSourceDefaultSettings(c.Request.Context())
 	if err != nil {
@@ -1994,6 +2006,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		}(),
 		UsageShowCacheRate:        boolValueOrDefault(req.UsageShowCacheRate, previousSettings.UsageShowCacheRate),
 		UsageShowCacheRateToUsers: boolValueOrDefault(req.UsageShowCacheRateToUsers, previousSettings.UsageShowCacheRateToUsers),
+		ErrorRequestsBalanceMode:  errorRequestsBalanceMode,
 
 		SubscriptionEnabled: func() bool {
 			if req.SubscriptionEnabled != nil {
@@ -2464,6 +2477,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 
 		UsageShowCacheRate:        updatedSettings.UsageShowCacheRate,
 		UsageShowCacheRateToUsers: updatedSettings.UsageShowCacheRateToUsers,
+		ErrorRequestsBalanceMode:  updatedSettings.ErrorRequestsBalanceMode,
 
 		ModelPlazaEnabled:       updatedSettings.ModelPlazaEnabled,
 		ModelPlazaRequireAuth:   updatedSettings.ModelPlazaRequireAuth,

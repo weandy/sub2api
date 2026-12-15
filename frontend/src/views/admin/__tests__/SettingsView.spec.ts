@@ -766,6 +766,21 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
+  it("默认隐藏低余额 403 并用设置表单保存折叠模式", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await wrapper.get("#settings-tab-features").trigger("click");
+    const hide = wrapper.get<HTMLInputElement>('input[name="error-requests-balance"][value="hide"]');
+    const collapse = wrapper.get<HTMLInputElement>('input[name="error-requests-balance"][value="collapse"]');
+    expect(hide.element.checked).toBe(true);
+    await collapse.setValue(true);
+    expect(hide.element.checked).toBe(false);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.calls[0][0]).toMatchObject({ error_requests_balance_mode: "collapse" });
+    wrapper.unmount();
+  });
+
   it("CacheRate preserves the child preference across disabled display and save", async () => {
     getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, channel_monitor_enabled: false, usage_show_cache_rate: false, usage_show_cache_rate_to_users: true });
     const wrapper = mountView();

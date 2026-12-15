@@ -513,6 +513,24 @@ export default {
 
     // Usage Records
     usage: {
+      errorInsights: {
+        byErrorType: 'By error type',
+        byAccount: 'By account',
+        byGroup: 'By group',
+        byModel: 'By requested model',
+        rawTotal: '{count} error requests in this selection',
+        scopeHint: 'Charts count original records. Some low-balance 403s are hidden or grouped in the list. Filter by 403 to see each one.',
+        unassigned: 'Unassigned',
+        unknown: 'Unknown',
+        other: 'Other',
+        countShare: '{count} requests ({percent}%)',
+        loading: 'Loading error distributions',
+        empty: 'No error requests match these filters.',
+        failed: 'Could not load error distributions.',
+        retry: 'Retry',
+        collapsed: '{count} occurrences',
+        collapsedHint: 'This is the latest local low-balance record in the selection. Details apply only to this row. Filter by 403 to see every record.',
+      },
       title: 'Usage Records',
       description: 'View and manage all user usage records',
       userFilter: 'User',
