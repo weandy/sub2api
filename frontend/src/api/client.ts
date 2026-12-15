@@ -5,7 +5,7 @@
 
 import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig, AxiosResponse } from 'axios'
 import type { ApiResponse } from '@/types'
-import { getLocale } from '@/i18n'
+import { getLocale, i18n } from '@/i18n'
 import { expiredSessionLogin } from '@/utils/riskReview'
 import {
   ADMIN_UI_REQUEST_HEADER,
@@ -262,13 +262,19 @@ apiClient.interceptors.response.use(
         }
       }
 
+      const aliasErrorKey = 'auth.errors.EMAIL_ALIAS_NOT_ALLOWED'
+      const message = status === 400 && url.startsWith('/auth/oauth/') &&
+        apiData.reason === 'EMAIL_ALIAS_NOT_ALLOWED' && i18n.global.te(aliasErrorKey)
+        ? i18n.global.t(aliasErrorKey)
+        : apiData.message || apiData.detail || error.message
+
       // Return structured error
       return Promise.reject({
         status,
         code: apiData.code,
         reason: apiData.reason,
         error: apiData.error,
-        message: apiData.message || apiData.detail || error.message,
+        message,
         metadata: apiData.metadata,
         retry_after_seconds: parseRetryAfterSeconds(error.response.headers),
       })

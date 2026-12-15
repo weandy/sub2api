@@ -752,6 +752,20 @@ describe("admin SettingsView payment visible method controls", () => {
     adminSettingsFetch.mockResolvedValue(undefined);
   });
 
+  it.each([undefined, false])("保存注册别名开关（服务端值 %s）", async (stored) => {
+    route.query = { tab: "security" };
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, registration_email_alias_block_enabled: stored });
+    const wrapper = mountView();
+    await flushPromises();
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="registration-email-alias-block"]');
+    expect(toggle.element.checked).toBe(stored ?? true);
+    await toggle.setValue(false);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.calls[0][0]).toMatchObject({ registration_email_alias_block_enabled: false });
+    wrapper.unmount();
+  });
+
   it("CacheRate preserves the child preference across disabled display and save", async () => {
     getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, channel_monitor_enabled: false, usage_show_cache_rate: false, usage_show_cache_rate_to_users: true });
     const wrapper = mountView();

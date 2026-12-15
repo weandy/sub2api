@@ -159,6 +159,13 @@ func (s *AuthService) createEmailOAuthUser(ctx context.Context, email, username,
 	if s.settingService == nil || !s.settingService.IsRegistrationEnabled(ctx) {
 		return nil, ErrRegDisabled
 	}
+	address, err := mail.ParseAddress(email)
+	if err != nil {
+		return nil, infraerrors.BadRequest("INVALID_EMAIL", "invalid email")
+	}
+	if err := s.validateParsedRegistrationEmailAlias(ctx, address.Address); err != nil {
+		return nil, err
+	}
 	if s.settingService.IsRegistrationEmailBlacklisted(ctx, email) {
 		return nil, ErrEmailBlocked
 	}

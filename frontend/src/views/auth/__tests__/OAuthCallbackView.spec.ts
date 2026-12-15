@@ -98,6 +98,13 @@ describe('OAuthCallbackView', () => {
     window.sessionStorage.clear()
   })
 
+  it('本地化浏览器回跳中的邮箱别名错误', () => {
+    locationState.current.hash = '#error=EMAIL_ALIAS_NOT_ALLOWED&error_message=alias'
+    const wrapper = mount(OAuthCallbackView)
+    expect(showErrorMock).toHaveBeenCalledWith('auth.errors.EMAIL_ALIAS_NOT_ALLOWED')
+    wrapper.unmount()
+  })
+
   it('renders localized callback copy actions', () => {
     routeState.query = {
       code: 'oauth-code',

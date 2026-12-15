@@ -1278,6 +1278,9 @@ func (h *AuthHandler) tryOIDCVerifiedEmailFastPath(
 		"",
 		readOAuthPromoCode(c),
 	)
+	if handleRegistrationEmailAliasCallbackError(c, frontendCallback, err) {
+		return true
+	}
 	if err != nil {
 		log.Printf("[OIDC OAuth] verified-email fast path skipped: reason=%s", infraerrors.Reason(err))
 		return false

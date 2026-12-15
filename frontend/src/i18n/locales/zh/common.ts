@@ -248,6 +248,7 @@ export default {
     loginFailed: '登录失败，请检查您的凭据后重试。',
     errors: {
       USER_NOT_ACTIVE: '账号已被禁用',
+      EMAIL_ALIAS_NOT_ALLOWED: '请使用不带 + 的邮箱注册。Gmail 和 Googlemail 用户名也不能包含点号。',
       EMAIL_BLOCKED: '该邮箱不允许注册，请更换其他邮箱。',
     },
     registrationFailed: '注册失败，请重试。',

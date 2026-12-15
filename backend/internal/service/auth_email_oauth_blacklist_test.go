@@ -41,8 +41,9 @@ func TestLoginOrRegisterVerifiedEmailOAuth_BlacklistedExistingUserCanStillSignIn
 
 func TestLoginOrRegisterVerifiedEmailOAuth_BlacklistedNewEmailRejected(t *testing.T) {
 	svc, _, client := newAuthServiceForEmailBindWithRefreshCache(t, map[string]string{
-		service.SettingKeyRegistrationEnabled:        "true",
-		service.SettingKeyRegistrationEmailBlacklist: `["blocked.user@gmail.com"]`,
+		service.SettingKeyRegistrationEmailAliasBlockEnabled: "false",
+		service.SettingKeyRegistrationEnabled:                "true",
+		service.SettingKeyRegistrationEmailBlacklist:         `["blocked.user@gmail.com"]`,
 	}, nil, nil, newEmailBindRefreshTokenCacheStub())
 	ctx := context.Background()
 

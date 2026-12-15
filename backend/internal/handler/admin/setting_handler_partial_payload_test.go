@@ -238,3 +238,25 @@ func TestUpdateSettingsSubscriptionEnabledIsWritableAndKeptWhenOmitted(t *testin
 	require.Equal(t, "false", repo.values[service.SettingKeySubscriptionEnabled],
 		"a payload without subscription_enabled must not flip the stored value back to true")
 }
+
+func TestUpdateSettingsRegistrationEmailAliasBlockPartial(t *testing.T) {
+	const key = "registration_email_alias_block_enabled"
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	for _, tc := range []struct {
+		body map[string]any
+		want bool
+	}{
+		{map[string]any{"site_name": "Example"}, true},
+		{map[string]any{key: false}, false},
+		{map[string]any{key: nil, "site_name": "Other"}, false},
+	} {
+		rec := doUpdateSettings(t, h, tc.body, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp struct{ Data map[string]any }
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Equal(t, tc.want, resp.Data[key])
+	}
+	require.Equal(t, "false", repo.values[key])
+	rec := doUpdateSettings(t, h, map[string]any{key: "false"}, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+}

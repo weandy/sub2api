@@ -343,6 +343,9 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 			readOAuthPromoCode(c),
 			"linuxdo",
 		)
+		if handleRegistrationEmailAliasCallbackError(c, frontendCallback, err) {
+			return
+		}
 		if err == nil {
 			if err := applyPendingOAuthBinding(
 				c.Request.Context(),

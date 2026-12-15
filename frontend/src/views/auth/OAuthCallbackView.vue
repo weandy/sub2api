@@ -371,7 +371,9 @@ onMounted(async () => {
     params.get('error_description') || params.get('error_message') || ''
 
   if (fragmentError) {
-    appStore.showError(fragmentErrorDescription || fragmentError)
+    appStore.showError(fragmentError === 'EMAIL_ALIAS_NOT_ALLOWED'
+      ? t('auth.errors.EMAIL_ALIAS_NOT_ALLOWED')
+      : fragmentErrorDescription || fragmentError)
     return
   }
   if (!tokenResponse) {
@@ -400,7 +402,9 @@ watch(
   error,
   (message) => {
     if (message) {
-      appStore.showError(message)
+      appStore.showError(route.query.error === 'EMAIL_ALIAS_NOT_ALLOWED'
+        ? t('auth.errors.EMAIL_ALIAS_NOT_ALLOWED')
+        : message)
     }
   },
   { immediate: true }

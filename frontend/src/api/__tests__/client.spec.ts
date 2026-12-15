@@ -5,6 +5,7 @@ import type { AxiosInstance } from 'axios'
 // 需要在导入 client 之前设置 mock
 vi.mock('@/i18n', () => ({
   getLocale: () => 'zh-CN',
+  i18n: { global: { te: () => true, t: () => '请使用不带 + 的邮箱注册。' } },
 }))
 
 describe('API Client', () => {
@@ -23,6 +24,18 @@ describe('API Client', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllEnvs()
+  })
+
+  it.each([
+    ['/auth/oauth/pending/send-verify-code', 'EMAIL_ALIAS_NOT_ALLOWED', '请使用不带 + 的邮箱注册。'],
+    ['/auth/register', 'EMAIL_ALIAS_NOT_ALLOWED', 'server message'],
+    ['/auth/oauth/pending/send-verify-code', 'EMAIL_EXISTS', 'server message'],
+  ])('本地化指定的 OAuth 错误 %s %s', async (url, reason, message) => {
+    apiClient.defaults.adapter = (config) => Promise.reject({
+      config,
+      response: { status: 400, data: { code: 400, reason, message: 'server message' }, headers: {} },
+    })
+    await expect(apiClient.post(url)).rejects.toMatchObject({ status: 400, reason, message })
   })
 
   // --- 请求拦截器 ---

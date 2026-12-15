@@ -193,6 +193,9 @@ func (h *AuthHandler) emailOAuthCallbackWithProfile(
 		affiliateCode,
 		readOAuthPromoCode(c),
 	)
+	if handleRegistrationEmailAliasCallbackError(c, frontendCallback, err) {
+		return
+	}
 	if err != nil {
 		if errors.Is(err, service.ErrOAuthInvitationRequired) {
 			if pendingErr := h.createEmailOAuthRegistrationPendingSession(c, provider, frontendCallback, redirectTo, profile); pendingErr != nil {

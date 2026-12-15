@@ -802,7 +802,9 @@ onMounted(async () => {
     }
 
     if (error) {
-      errorMessage.value = errorDesc || error
+      errorMessage.value = error === 'EMAIL_ALIAS_NOT_ALLOWED'
+        ? t('auth.errors.EMAIL_ALIAS_NOT_ALLOWED')
+        : errorDesc || error
       isProcessing.value = false
       return
     }

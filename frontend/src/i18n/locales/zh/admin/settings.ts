@@ -245,6 +245,8 @@ export default {
           "仅允许使用指定域名的邮箱注册账号；留空则不限制（例如 {'@'}qq.com, {'@'}gmail.com, *.edu.cn）",
         emailSuffixWhitelistPlaceholder: "{'@'}example.com, *.edu.cn",
         emailSuffixWhitelistInputHint: '留空则不限制。使用 *.edu.cn 可匹配 edu.cn 及其子域名。',
+        emailAliasBlock: '拦截注册邮箱别名',
+        emailAliasBlockHint: '拒绝所有带 + 的邮箱，以及 Gmail 和 Googlemail 用户名中带点的邮箱。只限制新注册和注册发码。关闭后仍会检查收件箱是否已被注册。',
         emailDomainQuota: '非白名单域名限量注册',
         emailDomainQuotaHint:
           '开启后，白名单非空时，其他可注册主域名各限注册一个账户；关闭时非白名单域名直接拒绝注册。白名单为空时本开关无效果',
