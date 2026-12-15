@@ -52,6 +52,10 @@ const (
 	opencodeGoUsageMaxDelay               = 24 * time.Hour
 	opencodeGoUsageLeaderLockKey          = "opencode:go:usage:leader"
 	opencodeGoUsageLeaderLockTTL          = 2 * time.Minute
+	opencodeGoUsageSettingsCacheTTL       = 60 * time.Second
+	opencodeGoUsageSettingsErrorTTL       = 5 * time.Second
+	opencodeGoUsageSettingsDBTimeout      = 5 * time.Second
+	opencodeGoUsageSettingsRefreshSFKey   = "opencode_go_usage_settings"
 )
 
 var (
@@ -76,15 +80,32 @@ const (
 	OpenCodeGoUsageStatusFailed       = "failed"
 )
 
-// OpenCodeGoUsageSettings controls the opt-in request-driven refresh runner.
+// OpenCodeGoUsageSettings controls the opt-in request-driven refresh runner
+// and OpenCode Go pool governance toggles.
 //
 // IntervalMinutes is the max-wait bound: when model requests keep arriving and
 // the trailing debounce keeps sliding, a refresh is forced after this long.
 // DebounceMinutes is the quiet period after the latest request in a group.
+// StickyOverflow enables one-turn idle-peer borrowing when the sticky OpenCode Go
+// account is at max concurrency.
 type OpenCodeGoUsageSettings struct {
 	Enabled         bool `json:"enabled"`
 	IntervalMinutes int  `json:"interval_minutes"` // max wait while requests continue
 	DebounceMinutes int  `json:"debounce_minutes"` // trailing quiet period after last request
+	StickyOverflow  bool `json:"sticky_overflow"`  // borrow idle peer when sticky slot is full
+}
+
+type cachedOpenCodeGoUsageSettings struct {
+	hasStickyOverflow bool
+	stickyOverflow    bool
+	expiresAt         int64 // unix nano
+}
+
+type openCodeGoUsageSettingsRaw struct {
+	Enabled         *bool `json:"enabled"`
+	IntervalMinutes *int  `json:"interval_minutes"`
+	DebounceMinutes *int  `json:"debounce_minutes"`
+	StickyOverflow  *bool `json:"sticky_overflow"`
 }
 
 // OpenCodeGoUsageWindow is a narrow, sanitized view of one official usage window.
@@ -136,34 +157,141 @@ type openCodeGoUsageRepository interface {
 	ListDueOpenCodeGoUsageAccounts(context.Context, time.Time, time.Duration, time.Duration, int) ([]Account, error)
 }
 
+func (s *SettingService) defaultOpenCodeGoStickyOverflow() bool {
+	return s != nil && s.cfg != nil && s.cfg.Gateway.Scheduling.OpenCodeGoStickyOverflow
+}
+
+func (s *SettingService) storeOpenCodeGoUsageSettingsCache(hasExplicit, stickyOverflow bool, ttl time.Duration) {
+	if s == nil {
+		return
+	}
+	s.openCodeGoUsageSettingsCache.Store(&cachedOpenCodeGoUsageSettings{
+		hasStickyOverflow: hasExplicit,
+		stickyOverflow:    stickyOverflow,
+		expiresAt:         time.Now().Add(ttl).UnixNano(),
+	})
+}
+
+func parseOpenCodeGoUsageSettings(raw string, defaultSticky bool) (*OpenCodeGoUsageSettings, bool, error) {
+	defaults := defaultOpenCodeGoUsageSettings()
+	defaults.StickyOverflow = defaultSticky
+	if strings.TrimSpace(raw) == "" {
+		return defaults, false, nil
+	}
+	var parsed openCodeGoUsageSettingsRaw
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return nil, false, err
+	}
+	settings := *defaults
+	if parsed.Enabled != nil {
+		settings.Enabled = *parsed.Enabled
+	}
+	if parsed.IntervalMinutes != nil && *parsed.IntervalMinutes != 0 {
+		settings.IntervalMinutes = *parsed.IntervalMinutes
+	}
+	if parsed.DebounceMinutes != nil && *parsed.DebounceMinutes != 0 {
+		settings.DebounceMinutes = *parsed.DebounceMinutes
+	}
+	hasSticky := parsed.StickyOverflow != nil
+	if hasSticky {
+		settings.StickyOverflow = *parsed.StickyOverflow
+	}
+	normalizeOpenCodeGoUsageSettings(&settings)
+	return &settings, hasSticky, nil
+}
+
 // GetOpenCodeGoUsageSettings returns fail-safe defaults when the setting is absent.
 func (s *SettingService) GetOpenCodeGoUsageSettings(ctx context.Context) (*OpenCodeGoUsageSettings, error) {
+	defaultSticky := s.defaultOpenCodeGoStickyOverflow()
 	defaults := defaultOpenCodeGoUsageSettings()
+	defaults.StickyOverflow = defaultSticky
 	if s == nil || s.settingRepo == nil {
 		return defaults, nil
 	}
+	s.openCodeGoUsageSettingsMu.Lock()
+	defer s.openCodeGoUsageSettingsMu.Unlock()
 	raw, err := s.settingRepo.GetValue(ctx, SettingKeyOpenCodeGoUsageSettings)
 	if err != nil {
 		if errors.Is(err, ErrSettingNotFound) {
+			s.storeOpenCodeGoUsageSettingsCache(false, defaultSticky, opencodeGoUsageSettingsCacheTTL)
 			return defaults, nil
 		}
 		return nil, fmt.Errorf("get OpenCode Go usage settings: %w", err)
 	}
-	if strings.TrimSpace(raw) == "" {
-		return defaults, nil
-	}
-	settings := *defaults
-	if err := json.Unmarshal([]byte(raw), &settings); err != nil {
+	settings, hasSticky, err := parseOpenCodeGoUsageSettings(raw, defaultSticky)
+	if err != nil {
 		return nil, fmt.Errorf("parse OpenCode Go usage settings: %w", err)
 	}
-	if settings.IntervalMinutes == 0 {
-		settings.IntervalMinutes = defaults.IntervalMinutes
+	s.storeOpenCodeGoUsageSettingsCache(hasSticky, settings.StickyOverflow, opencodeGoUsageSettingsCacheTTL)
+	return settings, nil
+}
+
+// GetOpenCodeGoStickyOverflow returns the live sticky-overflow toggle on the
+// scheduling hot path without blocking on DB I/O. An explicit DB setting wins;
+// when absent or legacy JSON lacks the field, fallback (env/YAML config) applies.
+func (s *SettingService) GetOpenCodeGoStickyOverflow(ctx context.Context, fallback bool) bool {
+	if s == nil {
+		return fallback
 	}
-	if settings.DebounceMinutes == 0 {
-		settings.DebounceMinutes = defaults.DebounceMinutes
+	cached, _ := s.openCodeGoUsageSettingsCache.Load().(*cachedOpenCodeGoUsageSettings)
+	now := time.Now().UnixNano()
+	if cached != nil && now < cached.expiresAt {
+		if cached.hasStickyOverflow {
+			return cached.stickyOverflow
+		}
+		return fallback
 	}
-	normalizeOpenCodeGoUsageSettings(&settings)
-	return &settings, nil
+	if s.settingRepo != nil {
+		bgCtx := context.WithoutCancel(ctx)
+		s.openCodeGoUsageSettingsSF.DoChan(opencodeGoUsageSettingsRefreshSFKey, func() (any, error) {
+			s.refreshOpenCodeGoUsageSettingsCache(bgCtx)
+			return nil, nil
+		})
+	}
+	if cached != nil && cached.hasStickyOverflow {
+		return cached.stickyOverflow
+	}
+	return fallback
+}
+
+// WarmOpenCodeGoUsageSettings synchronously loads persisted OpenCode Go pool
+// settings into the in-memory hot-path cache.
+func (s *SettingService) WarmOpenCodeGoUsageSettings(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.refreshOpenCodeGoUsageSettingsCache(ctx)
+}
+
+func (s *SettingService) refreshOpenCodeGoUsageSettingsCache(ctx context.Context) {
+	if s == nil || s.settingRepo == nil {
+		return
+	}
+	s.openCodeGoUsageSettingsMu.Lock()
+	defer s.openCodeGoUsageSettingsMu.Unlock()
+
+	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opencodeGoUsageSettingsDBTimeout)
+	defer cancel()
+
+	defaultSticky := s.defaultOpenCodeGoStickyOverflow()
+	raw, err := s.settingRepo.GetValue(dbCtx, SettingKeyOpenCodeGoUsageSettings)
+	if err == nil {
+		settings, hasSticky, parseErr := parseOpenCodeGoUsageSettings(raw, defaultSticky)
+		if parseErr == nil {
+			s.storeOpenCodeGoUsageSettingsCache(hasSticky, settings.StickyOverflow, opencodeGoUsageSettingsCacheTTL)
+			return
+		}
+	} else if errors.Is(err, ErrSettingNotFound) {
+		s.storeOpenCodeGoUsageSettingsCache(false, defaultSticky, opencodeGoUsageSettingsCacheTTL)
+		return
+	}
+
+	// Real DB or parse error: keep prior cached entry if any and retry sooner.
+	if prior, _ := s.openCodeGoUsageSettingsCache.Load().(*cachedOpenCodeGoUsageSettings); prior != nil {
+		s.storeOpenCodeGoUsageSettingsCache(prior.hasStickyOverflow, prior.stickyOverflow, opencodeGoUsageSettingsErrorTTL)
+		return
+	}
+	s.storeOpenCodeGoUsageSettingsCache(false, defaultSticky, opencodeGoUsageSettingsErrorTTL)
 }
 
 func (s *SettingService) SetOpenCodeGoUsageSettings(ctx context.Context, settings *OpenCodeGoUsageSettings) error {
@@ -203,7 +331,13 @@ func (s *SettingService) SetOpenCodeGoUsageSettings(ctx context.Context, setting
 	if err != nil {
 		return fmt.Errorf("marshal OpenCode Go usage settings: %w", err)
 	}
-	return s.settingRepo.Set(ctx, SettingKeyOpenCodeGoUsageSettings, string(data))
+	s.openCodeGoUsageSettingsMu.Lock()
+	defer s.openCodeGoUsageSettingsMu.Unlock()
+	if err := s.settingRepo.Set(ctx, SettingKeyOpenCodeGoUsageSettings, string(data)); err != nil {
+		return err
+	}
+	s.storeOpenCodeGoUsageSettingsCache(true, settings.StickyOverflow, opencodeGoUsageSettingsCacheTTL)
+	return nil
 }
 
 func defaultOpenCodeGoUsageSettings() *OpenCodeGoUsageSettings {
@@ -391,6 +525,9 @@ func ProvideOpenCodeGoUsageService(
 	svc := NewOpenCodeGoUsageService(accountRepo, httpUpstream, settingService)
 	svc.lockCache = lockCache
 	svc.db = db
+	if settingService != nil {
+		settingService.WarmOpenCodeGoUsageSettings(context.Background())
+	}
 	svc.Start()
 	return svc
 }

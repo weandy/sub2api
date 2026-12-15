@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import OpenCodeGoUsageCell from '../OpenCodeGoUsageCell.vue'
 import UsageProgressBar from '../UsageProgressBar.vue'
 import type { Account, OpenCodeGoUsageState } from '@/types'
+import { formatDateTime } from '@/utils/format'
 
 const { refreshOpenCodeGoUsage } = vi.hoisted(() => ({
   refreshOpenCodeGoUsage: vi.fn()
@@ -114,8 +115,38 @@ describe('OpenCodeGoUsageCell', () => {
     })
 
     expect(wrapper.find('[data-testid="opencode-go-status-badge"]').exists()).toBe(false)
+    const observedAt = wrapper.get('[data-testid="opencode-go-observed-at"]')
+    expect(observedAt.text()).toContain('admin.accounts.usageWindow.quotaObservedAt')
+    const timeEl = observedAt.get('time')
+    expect(timeEl.attributes('datetime')).toBe('2026-07-22T12:00:00Z')
+    expect(timeEl.text()).toBe(formatDateTime('2026-07-22T12:00:00Z'))
     const query = wrapper.get('[data-testid="opencode-go-usage-query"]')
     expect(query.text()).toContain('admin.accounts.usageWindow.activeQuery')
+  })
+
+  it('shows unknown observation text when snapshot exists without fetched_at and hides line when snapshot is missing', () => {
+    const failedWrapper = mount(OpenCodeGoUsageCell, {
+      props: {
+        account: account(
+          usageState({
+            snapshot: {
+              status: 'failed',
+              last_attempt_at: '2026-07-22T12:00:00Z',
+              next_refresh_at: '2026-07-22T13:00:00Z'
+            }
+          })
+        )
+      }
+    })
+    const observedAt = failedWrapper.get('[data-testid="opencode-go-observed-at"]')
+    expect(observedAt.text()).toContain('admin.accounts.usageWindow.quotaObservedAt')
+    expect(observedAt.text()).toContain('admin.accounts.usageWindow.quotaObservationUnknown')
+    expect(observedAt.find('time').exists()).toBe(false)
+
+    const emptyWrapper = mount(OpenCodeGoUsageCell, {
+      props: { account: account(usageState({ snapshot: undefined })) }
+    })
+    expect(emptyWrapper.find('[data-testid="opencode-go-observed-at"]').exists()).toBe(false)
   })
 
   it('refreshes usage on demand and emits the new state', async () => {

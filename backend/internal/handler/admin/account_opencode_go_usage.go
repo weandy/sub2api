@@ -12,6 +12,13 @@ type openCodeGoUsageAutoRefreshRequest struct {
 	Enabled *bool `json:"enabled" binding:"required"`
 }
 
+type openCodeGoUsageSettingsUpdateRequest struct {
+	Enabled         bool  `json:"enabled"`
+	IntervalMinutes int   `json:"interval_minutes"`
+	DebounceMinutes int   `json:"debounce_minutes"`
+	StickyOverflow  *bool `json:"sticky_overflow"`
+}
+
 func (h *AccountHandler) GetOpenCodeGoUsageSettings(c *gin.Context) {
 	if h.opencodeGoUsage == nil {
 		response.ErrorFrom(c, service.ErrOpenCodeGoUsageUnavailable)
@@ -30,12 +37,29 @@ func (h *AccountHandler) UpdateOpenCodeGoUsageSettings(c *gin.Context) {
 		response.ErrorFrom(c, service.ErrOpenCodeGoUsageUnavailable)
 		return
 	}
-	var req service.OpenCodeGoUsageSettings
+	var req openCodeGoUsageSettingsUpdateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
-	if err := h.opencodeGoUsage.UpdateSettings(c.Request.Context(), &req); err != nil {
+	update := service.OpenCodeGoUsageSettings{
+		Enabled:         req.Enabled,
+		IntervalMinutes: req.IntervalMinutes,
+		DebounceMinutes: req.DebounceMinutes,
+	}
+	if req.StickyOverflow != nil {
+		update.StickyOverflow = *req.StickyOverflow
+	} else {
+		current, err := h.opencodeGoUsage.GetSettings(c.Request.Context())
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		if current != nil {
+			update.StickyOverflow = current.StickyOverflow
+		}
+	}
+	if err := h.opencodeGoUsage.UpdateSettings(c.Request.Context(), &update); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}

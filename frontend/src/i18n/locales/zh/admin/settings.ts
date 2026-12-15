@@ -603,16 +603,18 @@ export default {
         saveFailed: '保存 Ollama Cloud 用量刷新设置失败'
       },
       opencodeGoUsage: {
-        title: 'OpenCode Go 用量刷新',
-        description: '刷新上游 OpenCode Go 账号上报的用量窗口；默认关闭，仅对单独开启的账号生效。',
+        title: 'OpenCode Go 号池治理',
+        description: '统一管理 OpenCode Go 号池的用量窗口自动刷新与满并发粘性借号开关；修改保存后实时生效。',
         enabled: '启用全局自动刷新',
         enabledHint: '仅刷新账号自身也开启自动刷新的账号。手动刷新不受影响。',
         intervalMinutes: '请求持续时的最长等待（分钟）',
         intervalHint: '范围 5–1440 分钟。请求持续不断导致 debounce 一直后移时，最晚在此时间强制刷新。',
         debounceMinutes: '请求安静等待（分钟）',
         debounceHint: '范围 1–60 分钟，且必须小于刷新间隔。最后一次模型请求安静满此时长后再抓取用量。',
-        saved: 'OpenCode Go 用量刷新设置已保存',
-        saveFailed: '保存 OpenCode Go 用量刷新设置失败'
+        stickyOverflow: '满并发粘性借号',
+        stickyOverflowHint: '当会话粘性绑定的 OpenCode Go 账号达到并发上限时，自动借用同分组空闲账号完成本轮请求且不改写原会话粘性；适合 2 个及以上账号组成多号池时开启。',
+        saved: 'OpenCode Go 号池治理设置已保存',
+        saveFailed: '保存 OpenCode Go 号池治理设置失败'
       },
       gatewayForwarding: {
         title: '请求转发行为',

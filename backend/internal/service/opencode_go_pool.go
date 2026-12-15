@@ -149,8 +149,19 @@ func (scheduler *defaultOpenAIAccountScheduler) borrowOrWaitOpenCodeGo(ctx conte
 	})
 }
 
+func (s *OpenAIGatewayService) openCodeGoStickyOverflowEnabled(ctx context.Context) bool {
+	if s == nil {
+		return false
+	}
+	fallback := s.schedulingConfig().OpenCodeGoStickyOverflow
+	if s.settingService != nil {
+		return s.settingService.GetOpenCodeGoStickyOverflow(ctx, fallback)
+	}
+	return fallback
+}
+
 func (s *OpenAIGatewayService) openCodeGoOverflowAllowed(ctx context.Context, req OpenAIAccountScheduleRequest, sticky *Account) bool {
-	return s != nil && s.concurrencyService != nil && s.schedulingConfig().OpenCodeGoStickyOverflow &&
+	return s != nil && s.concurrencyService != nil && s.openCodeGoStickyOverflowEnabled(ctx) &&
 		req.Platform == PlatformOpenCodeGo && isOpenCodeGoSubscription(sticky) && sticky.Concurrency > 0 &&
 		req.GroupID != nil && *req.GroupID > 0 && sticky.matchesSchedulingGroup(req.GroupID) && strings.TrimSpace(req.SessionHash) != "" &&
 		req.GuardianParentAccountID <= 0 && !req.DisableStickyEscape && !req.PreserveStickyBinding &&

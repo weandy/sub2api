@@ -26,6 +26,8 @@ const {
   updateUpstreamBillingProbeSettings,
   getOllamaCloudUsageSettings,
   updateOllamaCloudUsageSettings,
+  getOpenCodeGoUsageSettings,
+  updateOpenCodeGoUsageSettings,
   getGroups,
   listProxies,
   getProviders,
@@ -67,6 +69,13 @@ const {
     debounce_minutes: 1,
   }),
   updateOllamaCloudUsageSettings: vi.fn().mockImplementation(async (payload) => payload),
+  getOpenCodeGoUsageSettings: vi.fn().mockResolvedValue({
+    enabled: false,
+    interval_minutes: 15,
+    debounce_minutes: 1,
+    sticky_overflow: false,
+  }),
+  updateOpenCodeGoUsageSettings: vi.fn().mockImplementation(async (payload) => payload),
   getGroups: vi.fn(),
   listProxies: vi.fn(),
   getProviders: vi.fn(),
@@ -124,6 +133,8 @@ vi.mock("@/api", () => ({
       updateUpstreamBillingProbeSettings,
       getOllamaCloudUsageSettings,
       updateOllamaCloudUsageSettings,
+      getOpenCodeGoUsageSettings,
+      updateOpenCodeGoUsageSettings,
     },
     groups: {
       getAll: getGroups,
@@ -673,6 +684,8 @@ describe("admin SettingsView payment visible method controls", () => {
     updateUpstreamBillingProbeSettings.mockReset();
     getOllamaCloudUsageSettings.mockReset();
     updateOllamaCloudUsageSettings.mockReset();
+    getOpenCodeGoUsageSettings.mockReset();
+    updateOpenCodeGoUsageSettings.mockReset();
     getGroups.mockReset();
     listProxies.mockReset();
     getProviders.mockReset();
@@ -741,6 +754,13 @@ describe("admin SettingsView payment visible method controls", () => {
       debounce_minutes: 1,
     });
     updateOllamaCloudUsageSettings.mockImplementation(async (payload) => payload);
+    getOpenCodeGoUsageSettings.mockResolvedValue({
+      enabled: false,
+      interval_minutes: 15,
+      debounce_minutes: 1,
+      sticky_overflow: false,
+    });
+    updateOpenCodeGoUsageSettings.mockImplementation(async (payload) => payload);
     getGroups.mockResolvedValue([]);
     listProxies.mockResolvedValue({
       items: [],
@@ -2292,5 +2312,43 @@ describe("admin SettingsView platform quota matrix", () => {
     const quotas = payload["default_platform_quotas"] as Record<string, Record<string, unknown>>;
     // 不管输入是什么，提交值应为 null（而非 "" 或 NaN）
     expect(quotas["anthropic"]?.["daily"]).toBe(null);
+  });
+
+  it("loads and saves OpenCode Go sticky overflow toggle independently of auto refresh", async () => {
+    getOpenCodeGoUsageSettings.mockResolvedValueOnce({
+      enabled: false,
+      interval_minutes: 15,
+      debounce_minutes: 1,
+      sticky_overflow: true,
+    });
+
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+
+    const card = wrapper.get('[data-testid="opencode-go-usage-global-settings"]');
+    const autoRefreshToggle = card.get<HTMLInputElement>('[data-testid="opencode-go-usage-global-enabled"]');
+    const stickyOverflowToggle = card.get<HTMLInputElement>('[data-testid="opencode-go-usage-global-sticky-overflow"]');
+
+    expect(autoRefreshToggle.element.checked).toBe(false);
+    expect(stickyOverflowToggle.element.checked).toBe(true);
+
+    // Toggle sticky_overflow off while auto-refresh stays off and save.
+    await stickyOverflowToggle.setValue(false);
+    await card.get('[data-testid="opencode-go-usage-global-save"]').trigger("click");
+    await flushPromises();
+
+    expect(updateOpenCodeGoUsageSettings).toHaveBeenCalledWith({
+      enabled: false,
+      interval_minutes: 15,
+      debounce_minutes: 1,
+      sticky_overflow: false,
+    });
+    expect(showSuccess).toHaveBeenCalled();
+
+    // Verify both locales define sticky overflow copy.
+    expect(zhSettings.settings.opencodeGoUsage.stickyOverflow).toContain("借号");
+    expect(enSettings.settings.opencodeGoUsage.stickyOverflow.toLowerCase()).toContain("overflow");
+    wrapper.unmount();
   });
 });

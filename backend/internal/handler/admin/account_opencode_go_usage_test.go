@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -131,6 +132,112 @@ func TestGetOpenCodeGoUsageSettingsHandlerSuccess(t *testing.T) {
 	require.Equal(t, http.StatusOK, recorder.Code)
 	require.Contains(t, recorder.Body.String(), `"enabled":false`)
 	require.Contains(t, recorder.Body.String(), `"interval_minutes":15`)
+	require.Contains(t, recorder.Body.String(), `"sticky_overflow":false`)
+}
+
+type openCodeGoHandlerSettingRepo struct {
+	values map[string]string
+}
+
+func (r *openCodeGoHandlerSettingRepo) Get(_ context.Context, key string) (*service.Setting, error) {
+	v, ok := r.values[key]
+	if !ok {
+		return nil, service.ErrSettingNotFound
+	}
+	return &service.Setting{Key: key, Value: v}, nil
+}
+
+func (r *openCodeGoHandlerSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	v, ok := r.values[key]
+	if !ok {
+		return "", service.ErrSettingNotFound
+	}
+	return v, nil
+}
+
+func (r *openCodeGoHandlerSettingRepo) Set(_ context.Context, key, value string) error {
+	if r.values == nil {
+		r.values = make(map[string]string)
+	}
+	r.values[key] = value
+	return nil
+}
+
+func (r *openCodeGoHandlerSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := r.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+func (r *openCodeGoHandlerSettingRepo) SetMultiple(_ context.Context, settings map[string]string) error {
+	if r.values == nil {
+		r.values = make(map[string]string)
+	}
+	for k, v := range settings {
+		r.values[k] = v
+	}
+	return nil
+}
+
+func (r *openCodeGoHandlerSettingRepo) GetAll(_ context.Context) (map[string]string, error) {
+	out := make(map[string]string, len(r.values))
+	for k, v := range r.values {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (r *openCodeGoHandlerSettingRepo) Delete(_ context.Context, key string) error {
+	delete(r.values, key)
+	return nil
+}
+
+func TestUpdateOpenCodeGoUsageSettingsStickyOverflowAndLegacyCompat(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	settingRepo := &openCodeGoHandlerSettingRepo{}
+	settingSvc := service.NewSettingService(settingRepo, &config.Config{})
+	usageSvc := service.NewOpenCodeGoUsageService(nil, nil, settingSvc)
+	t.Cleanup(usageSvc.Stop)
+	handler := &AccountHandler{opencodeGoUsage: usageSvc}
+
+	// 1. Explicitly enable sticky_overflow.
+	ctx, rec := newOpenCodeGoUsageHandlerContext(
+		http.MethodPut,
+		"/admin/accounts/opencode-go-usage/settings",
+		`{"enabled":false,"interval_minutes":15,"debounce_minutes":1,"sticky_overflow":true}`,
+		"",
+	)
+	handler.UpdateOpenCodeGoUsageSettings(ctx)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"sticky_overflow":true`)
+
+	// 2. Legacy client omits sticky_overflow while updating interval/enabled: must preserve true.
+	ctx, rec = newOpenCodeGoUsageHandlerContext(
+		http.MethodPut,
+		"/admin/accounts/opencode-go-usage/settings",
+		`{"enabled":true,"interval_minutes":20,"debounce_minutes":2}`,
+		"",
+	)
+	handler.UpdateOpenCodeGoUsageSettings(ctx)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"enabled":true`)
+	require.Contains(t, rec.Body.String(), `"interval_minutes":20`)
+	require.Contains(t, rec.Body.String(), `"sticky_overflow":true`)
+
+	// 3. Explicitly disable sticky_overflow.
+	ctx, rec = newOpenCodeGoUsageHandlerContext(
+		http.MethodPut,
+		"/admin/accounts/opencode-go-usage/settings",
+		`{"enabled":true,"interval_minutes":20,"debounce_minutes":2,"sticky_overflow":false}`,
+		"",
+	)
+	handler.UpdateOpenCodeGoUsageSettings(ctx)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"sticky_overflow":false`)
 }
 
 func TestOpenCodeGoUsageStateEmbeddedInListAndDetail(t *testing.T) {

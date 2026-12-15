@@ -1289,7 +1289,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			return markStickySessionHit(selection, stickyHit), selectErr
 		}
 		if stickyAccountID > 0 && stickyAccountID == account.ID && s.concurrencyService != nil {
-			if stickyHit && err == nil && result != nil && !result.Acquired && cfg.OpenCodeGoStickyOverflow {
+			if stickyHit && err == nil && result != nil && !result.Acquired && s.openCodeGoStickyOverflowEnabled(ctx) {
 				if peer, peerErr := s.tryOpenCodeGoIdlePeer(ctx, poolRequest, account, nil, nil); peer != nil || peerErr != nil {
 					return peer, peerErr
 				}
@@ -1371,7 +1371,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 							return markStickySessionHit(selection, true), nil
 						}
 
-						if err == nil && result != nil && !result.Acquired && cfg.OpenCodeGoStickyOverflow {
+						if err == nil && result != nil && !result.Acquired && s.openCodeGoStickyOverflowEnabled(ctx) {
 							if peer, peerErr := s.tryOpenCodeGoIdlePeer(ctx, poolRequest, account, accounts, nil); peer != nil || peerErr != nil {
 								return peer, peerErr
 							}

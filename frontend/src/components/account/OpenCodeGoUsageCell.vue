@@ -38,6 +38,17 @@
     >
       {{ statusLabel }}
     </span>
+    <div
+      v-if="snapshot"
+      class="text-[10px] text-gray-500 dark:text-gray-400"
+      data-testid="opencode-go-observed-at"
+    >
+      {{ t('admin.accounts.usageWindow.quotaObservedAt') }}
+      <time v-if="snapshot.fetched_at" :datetime="snapshot.fetched_at">
+        {{ formatDateTime(snapshot.fetched_at) }}
+      </time>
+      <span v-else>{{ t('admin.accounts.usageWindow.quotaObservationUnknown') }}</span>
+    </div>
     <div class="flex items-center pt-0.5">
       <button
         type="button"
@@ -72,6 +83,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import type { Account, OpenCodeGoUsageState } from '@/types'
+import { formatDateTime } from '@/utils/format'
 import UsageProgressBar from './UsageProgressBar.vue'
 
 const props = defineProps<{ account: Account }>()

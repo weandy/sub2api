@@ -1246,6 +1246,8 @@ export interface OpenCodeGoUsageSettings {
   interval_minutes: number
   /** Trailing quiet period after the latest model request (minutes). */
   debounce_minutes: number
+  /** Borrow an idle peer for one turn when the sticky OpenCode Go slot is full. */
+  sticky_overflow?: boolean
 }
 
 export interface GrokCatalogScope {

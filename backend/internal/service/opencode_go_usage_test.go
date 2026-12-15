@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/stretchr/testify/require"
@@ -981,6 +982,76 @@ func TestOpenCodeGoUsageSettingsDefaultOffAndValidation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 45, settings.IntervalMinutes)
 	require.Equal(t, 1, settings.DebounceMinutes)
+}
+
+func TestOpenCodeGoStickyOverflowDynamicSettingsAndCache(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("falls back to config default when absent or legacy JSON lacks field", func(t *testing.T) {
+		repo := &upstreamBillingProbeSettingRepo{}
+		cfg := &config.Config{}
+		cfg.Gateway.Scheduling.OpenCodeGoStickyOverflow = true
+		svc := NewSettingService(repo, cfg)
+
+		settings, err := svc.GetOpenCodeGoUsageSettings(ctx)
+		require.NoError(t, err)
+		require.True(t, settings.StickyOverflow)
+		require.True(t, svc.GetOpenCodeGoStickyOverflow(ctx, true))
+		require.False(t, svc.GetOpenCodeGoStickyOverflow(ctx, false))
+
+		// Legacy JSON without sticky_overflow keeps config/fallback semantics.
+		repo.values = map[string]string{
+			SettingKeyOpenCodeGoUsageSettings: `{"enabled":true,"interval_minutes":20,"debounce_minutes":2}`,
+		}
+		svc.WarmOpenCodeGoUsageSettings(ctx)
+		settings, err = svc.GetOpenCodeGoUsageSettings(ctx)
+		require.NoError(t, err)
+		require.True(t, settings.StickyOverflow)
+		require.True(t, svc.GetOpenCodeGoStickyOverflow(ctx, true))
+		require.False(t, svc.GetOpenCodeGoStickyOverflow(ctx, false))
+	})
+
+	t.Run("explicit DB setting overrides config default and hot-updates cache", func(t *testing.T) {
+		repo := &upstreamBillingProbeSettingRepo{}
+		cfg := &config.Config{}
+		cfg.Gateway.Scheduling.OpenCodeGoStickyOverflow = false
+		svc := NewSettingService(repo, cfg)
+
+		require.False(t, svc.GetOpenCodeGoStickyOverflow(ctx, false))
+
+		require.NoError(t, svc.SetOpenCodeGoUsageSettings(ctx, &OpenCodeGoUsageSettings{
+			Enabled:         false,
+			IntervalMinutes: 15,
+			DebounceMinutes: 1,
+			StickyOverflow:  true,
+		}))
+		// Hot cache reflects immediately without restarting.
+		require.True(t, svc.GetOpenCodeGoStickyOverflow(ctx, false))
+
+		settings, err := svc.GetOpenCodeGoUsageSettings(ctx)
+		require.NoError(t, err)
+		require.True(t, settings.StickyOverflow)
+
+		// Explicit false overrides even when fallback/env default is true.
+		require.NoError(t, svc.SetOpenCodeGoUsageSettings(ctx, &OpenCodeGoUsageSettings{
+			Enabled:         false,
+			IntervalMinutes: 15,
+			DebounceMinutes: 1,
+			StickyOverflow:  false,
+		}))
+		require.False(t, svc.GetOpenCodeGoStickyOverflow(ctx, true))
+	})
+
+	t.Run("warm loads persisted explicit true into cold cache", func(t *testing.T) {
+		repo := &upstreamBillingProbeSettingRepo{
+			values: map[string]string{
+				SettingKeyOpenCodeGoUsageSettings: `{"enabled":false,"interval_minutes":15,"debounce_minutes":1,"sticky_overflow":true}`,
+			},
+		}
+		svc := NewSettingService(repo, &config.Config{})
+		svc.WarmOpenCodeGoUsageSettings(ctx)
+		require.True(t, svc.GetOpenCodeGoStickyOverflow(ctx, false))
+	})
 }
 
 func TestOpenCodeGoUsageStateFromAccount(t *testing.T) {

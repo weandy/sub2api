@@ -4957,6 +4957,21 @@
                     </p>
                   </div>
                 </div>
+                <div class="flex items-center justify-between gap-4 border-t border-gray-100 pt-4 dark:border-dark-700">
+                  <div>
+                    <label class="font-medium text-gray-900 dark:text-white">
+                      {{ t("admin.settings.opencodeGoUsage.stickyOverflow") }}
+                    </label>
+                    <p class="text-sm text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.opencodeGoUsage.stickyOverflowHint") }}
+                    </p>
+                  </div>
+                  <Toggle
+                    v-model="opencodeGoUsageForm.sticky_overflow"
+                    :aria-label="t('admin.settings.opencodeGoUsage.stickyOverflow')"
+                    data-testid="opencode-go-usage-global-sticky-overflow"
+                  />
+                </div>
                 <div class="flex justify-end border-t border-gray-100 pt-4 dark:border-dark-700">
                   <button
                     type="button"
@@ -9335,6 +9350,7 @@ const opencodeGoUsageForm = reactive({
   enabled: false,
   interval_minutes: 15,
   debounce_minutes: 1,
+  sticky_overflow: false,
 });
 
 // Overload Cooldown (529) 状态
@@ -12283,10 +12299,11 @@ async function saveOllamaCloudUsageSettings() {
 async function loadOpenCodeGoUsageSettings() {
   opencodeGoUsageLoading.value = true;
   try {
-    Object.assign(
-      opencodeGoUsageForm,
-      await adminAPI.accounts.getOpenCodeGoUsageSettings(),
-    );
+    const settings = await adminAPI.accounts.getOpenCodeGoUsageSettings();
+    Object.assign(opencodeGoUsageForm, {
+      ...settings,
+      sticky_overflow: Boolean(settings.sticky_overflow),
+    });
   } catch (_error: unknown) {
     // Keep the fail-safe disabled defaults when this optional setting cannot be loaded.
   } finally {
@@ -12300,7 +12317,10 @@ async function saveOpenCodeGoUsageSettings() {
     const updated = await adminAPI.accounts.updateOpenCodeGoUsageSettings({
       ...opencodeGoUsageForm,
     });
-    Object.assign(opencodeGoUsageForm, updated);
+    Object.assign(opencodeGoUsageForm, {
+      ...updated,
+      sticky_overflow: Boolean(updated.sticky_overflow),
+    });
     appStore.showSuccess(t("admin.settings.opencodeGoUsage.saved"));
   } catch (error: unknown) {
     appStore.showError(

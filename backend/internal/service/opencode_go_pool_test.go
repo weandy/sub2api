@@ -476,3 +476,104 @@ func TestOpenCodeGoStickyOverflowSnapshotHydrationAndRecheck(t *testing.T) {
 		require.EqualValues(t, 2, owner, "sticky session must rebind to healthy peer after stale sticky fails DB recheck")
 	})
 }
+
+func TestOpenCodeGoStickyOverflowHotToggleViaSettingService(t *testing.T) {
+	for _, mode := range []string{"single", "batch", "advanced"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			group := int64(7)
+			accounts := []Account{goPoolAccount(1, 50, time.Now()), goPoolAccount(2, 50, time.Now())}
+			cfg := &config.Config{}
+			cfg.Gateway.Scheduling.OpenCodeGoStickyOverflow = false
+			cfg.Gateway.Scheduling.StickySessionMaxWaiting = 3
+			cfg.Gateway.Scheduling.LoadBatchEnabled = mode == "batch"
+
+			settingRepo := &upstreamBillingProbeSettingRepo{}
+			settingSvc := NewSettingService(settingRepo, cfg)
+			sticky := &schedulerTestGatewayCache{}
+			var acquired, released []int64
+			cache := schedulerTestConcurrencyCache{
+				loadMap:        map[int64]*AccountLoadInfo{1: {AccountID: 1, CurrentConcurrency: 1, LoadRate: 100}, 2: {AccountID: 2}},
+				acquireResults: map[int64]bool{1: false, 2: true},
+				acquiredIDs:    &acquired,
+				releasedIDs:    &released,
+			}
+			svc := &OpenAIGatewayService{
+				cfg:                cfg,
+				accountRepo:        schedulerTestOpenAIAccountRepo{accounts: accounts},
+				cache:              sticky,
+				concurrencyService: NewConcurrencyService(cache),
+				settingService:     settingSvc,
+			}
+			req := OpenAIAccountScheduleRequest{
+				Platform:          PlatformOpenCodeGo,
+				GroupID:           &group,
+				SessionHash:       "sticky-hot-toggle",
+				StickyAccountID:   1,
+				RequestedModel:    "deepseek-v4.1-flash",
+				RequiredTransport: OpenAIUpstreamTransportHTTPSSE,
+			}
+			require.NoError(t, svc.BindStickySession(ctx, &group, req.SessionHash, 1))
+
+			selectNext := func() *AccountSelectionResult {
+				if mode == "advanced" {
+					scheduler := &defaultOpenAIAccountScheduler{service: svc, stats: newOpenAIAccountRuntimeStats()}
+					result, _, err := scheduler.Select(ctx, req)
+					require.NoError(t, err)
+					return result
+				}
+				result, err := svc.selectAccountWithLoadAwareness(ctx, &group, req.Platform, req.SessionHash, req.RequestedModel, nil, false, "", false)
+				require.NoError(t, err)
+				return result
+			}
+
+			// Default off: must not use OpenCode Go borrow path.
+			result := selectNext()
+			require.False(t, result.OpenCodeGoBorrowed)
+			if mode == "advanced" {
+				// Advanced mode falls through to sticky escape (re-bind) rather than borrowing.
+				if result.ReleaseFunc != nil {
+					result.ReleaseFunc()
+				}
+				require.NoError(t, svc.BindStickySession(ctx, &group, req.SessionHash, 1))
+			} else {
+				require.NotNil(t, result.WaitPlan)
+				require.EqualValues(t, 1, result.WaitPlan.AccountID)
+			}
+
+			// Hot-enable via SettingService without touching static config.
+			require.NoError(t, settingSvc.SetOpenCodeGoUsageSettings(ctx, &OpenCodeGoUsageSettings{
+				Enabled:         false,
+				IntervalMinutes: 15,
+				DebounceMinutes: 1,
+				StickyOverflow:  true,
+			}))
+			result = selectNext()
+			require.True(t, result.OpenCodeGoBorrowed)
+			require.True(t, result.Acquired)
+			require.EqualValues(t, 2, result.Account.ID)
+			result.ReleaseFunc()
+			owner, err := svc.getStickySessionAccountID(ctx, &group, req.SessionHash)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, owner, "borrowing must preserve sticky owner")
+
+			// Hot-disable immediately stops borrowing.
+			require.NoError(t, settingSvc.SetOpenCodeGoUsageSettings(ctx, &OpenCodeGoUsageSettings{
+				Enabled:         false,
+				IntervalMinutes: 15,
+				DebounceMinutes: 1,
+				StickyOverflow:  false,
+			}))
+			result = selectNext()
+			require.False(t, result.OpenCodeGoBorrowed)
+			if mode == "advanced" {
+				if result.ReleaseFunc != nil {
+					result.ReleaseFunc()
+				}
+			} else {
+				require.NotNil(t, result.WaitPlan)
+				require.EqualValues(t, 1, result.WaitPlan.AccountID)
+			}
+		})
+	}
+}

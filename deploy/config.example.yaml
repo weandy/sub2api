@@ -606,6 +606,8 @@ gateway:
     # Sticky session max waiting queue size
     # 粘性会话最大排队长度
     sticky_session_max_waiting: 3
+    # OpenCode Go sticky concurrency overflow fallback (can be overridden live in Admin Settings)
+    # OpenCode Go 满并发粘性借号默认值（可在管理后台系统设置中实时覆盖）
     opencode_go_sticky_overflow: false
     # Sticky session wait timeout (duration)
     # 粘性会话等待超时（时间段）
