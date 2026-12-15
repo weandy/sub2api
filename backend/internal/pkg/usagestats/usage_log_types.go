@@ -346,6 +346,8 @@ type AccountUsageHistory struct {
 
 // AccountUsageSummary represents summary statistics for an account
 type AccountUsageSummary struct {
+	CacheRate *AccountCacheRate `json:"cache_rate,omitempty"`
+
 	Days              int     `json:"days"`
 	ActualDaysUsed    int     `json:"actual_days_used"`
 	TotalCost         float64 `json:"total_cost"`      // 账号口径费用

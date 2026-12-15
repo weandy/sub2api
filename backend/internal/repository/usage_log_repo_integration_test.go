@@ -897,6 +897,94 @@ func (s *UsageLogRepoSuite) TestGetUserDashboardStats() {
 
 // --- GetAccountTodayStats ---
 
+type cacheRateSample struct {
+	at                                  time.Time
+	input, read, write, output          int
+	images, duration, price, multiplier any
+	total, actual                       float64
+}
+
+func (s *UsageLogRepoSuite) cacheRateAccount(samples ...cacheRateSample) int64 {
+	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: uuid.NewString()})
+	user := mustCreateUser(s.T(), s.client, &service.User{Email: uuid.NewString() + "@test.com"})
+	for _, sample := range samples {
+		key := mustCreateApiKey(s.T(), s.client, &service.APIKey{UserID: user.ID, Key: "sk-" + uuid.NewString(), Name: "cache"})
+		_, err := s.tx.ExecContext(s.ctx, `
+			INSERT INTO usage_logs(user_id,api_key_id,account_id,request_id,model,created_at,
+				input_tokens,cache_read_tokens,cache_creation_tokens,output_tokens,image_count,image_size,
+				duration_ms,account_stats_cost,account_rate_multiplier,total_cost,actual_cost)
+			VALUES ($1,$2,$3,$4,'cache-model',$5,$6,$7,$8,$9,$10,'1K',$11,$12,$13,$14,$15)`,
+			user.ID, key.ID, account.ID, uuid.NewString(), sample.at, sample.input, sample.read, sample.write,
+			sample.output, sample.images, sample.duration, sample.price, sample.multiplier, sample.total, sample.actual)
+		s.Require().NoError(err)
+	}
+	return account.ID
+}
+
+func cacheRateSamples(day time.Time) []cacheRateSample {
+	return []cacheRateSample{
+		{at: day.Add(-40*time.Minute - time.Microsecond), input: 30, read: 50, write: 20, total: 1000, actual: 2000, duration: 700},
+		{at: day.Add(-40 * time.Minute), read: 1, total: 500, actual: 600, duration: 900},
+		{at: day, input: 99, price: 2, multiplier: 3, total: 10, actual: 1, duration: 100},
+		{at: day.Add(10 * time.Minute), input: 1, read: 99, images: 1, multiplier: 2, total: 20, actual: 2, duration: 300},
+		{at: day.Add(12 * time.Minute), output: 5, price: 4, total: 30, actual: 3},
+	}
+}
+
+func (s *UsageLogRepoSuite) TestAccountCacheRateBatch() {
+	day := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	asOf := day.Add(20 * time.Minute)
+	samples := cacheRateSamples(day)
+	main := s.cacheRateAccount(samples...)
+	boundary := s.cacheRateAccount(append(samples, cacheRateSample{at: asOf, read: 10})...)
+	empty := s.cacheRateAccount()
+	image := s.cacheRateAccount(samples[3])
+	write := s.cacheRateAccount(cacheRateSample{at: day, write: 8})
+	large := s.cacheRateAccount(cacheRateSample{at: day, input: 1500000000, read: 1500000000, write: 1000000000})
+	result, err := s.repo.GetAccountTodayStatsBatch(s.ctx, []int64{main, boundary, empty, image, write, large}, asOf)
+	s.Require().NoError(err)
+	stats := result[main]
+	s.Require().Equal(int64(3), stats.Requests)
+	s.Require().Equal(int64(204), stats.Tokens)
+	s.Require().Equal(50.0, stats.Cost)
+	s.Require().Equal(60.0, stats.StandardCost)
+	s.Require().Equal(6.0, stats.UserCost)
+	rates := stats.CacheRate
+	s.Require().Equal(int64(2), rates.Last60m.N)
+	s.Require().Equal(50.0, *rates.Last60m.AvgPct)
+	s.Require().Equal(1.0, *rates.Last60m.WeightedPct)
+	s.Require().Equal(int64(1), rates.Today.N)
+	s.Require().Zero(*rates.Today.AvgPct)
+	s.Require().Zero(*rates.Today.WeightedPct)
+	s.Require().Equal(int64(4), result[boundary].Requests)
+	s.Require().Equal(rates, result[boundary].CacheRate)
+	s.Require().Equal(&usagestats.AccountCacheRate{}, result[empty].CacheRate)
+	s.Require().Equal(&usagestats.AccountCacheRate{}, result[image].CacheRate)
+	s.Require().Equal(int64(1), result[write].CacheRate.Today.N)
+	s.Require().Zero(*result[write].CacheRate.Today.AvgPct)
+	s.Require().Equal(int64(4000000000), result[large].Tokens)
+	s.Require().Equal(37.5, *result[large].CacheRate.Today.AvgPct)
+}
+
+func (s *UsageLogRepoSuite) TestAccountCacheRateMidnight() {
+	day := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	yesterday := s.cacheRateAccount(cacheRateSample{at: day.Add(-time.Hour), read: 1})
+	today := s.cacheRateAccount(cacheRateSample{at: day, input: 1})
+	for _, test := range []struct {
+		offset                                     time.Duration
+		yesterdayRolling, todayRolling, todayCount int64
+	}{
+		{0, 1, 0, 0}, {time.Hour, 0, 1, 1}, {12 * time.Hour, 0, 0, 1},
+	} {
+		result, err := s.repo.GetAccountTodayStatsBatch(s.ctx, []int64{yesterday, today}, day.Add(test.offset))
+		s.Require().NoError(err)
+		s.Require().Zero(result[yesterday].Requests)
+		s.Require().Equal(test.yesterdayRolling, result[yesterday].CacheRate.Last60m.N)
+		s.Require().Equal(test.todayRolling, result[today].CacheRate.Last60m.N)
+		s.Require().Equal(test.todayCount, result[today].CacheRate.Today.N)
+	}
+}
+
 func (s *UsageLogRepoSuite) TestGetAccountTodayStats() {
 	user := mustCreateUser(s.T(), s.client, &service.User{Email: "acctoday@test.com"})
 	apiKey := mustCreateApiKey(s.T(), s.client, &service.APIKey{UserID: user.ID, Key: "sk-acctoday", Name: "k"})
@@ -1571,6 +1659,46 @@ func (s *UsageLogRepoSuite) TestGetModelStatsWithFilters() {
 
 // --- GetAccountUsageStats ---
 
+func (s *UsageLogRepoSuite) TestAccountCacheRateSummary() {
+	day := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	asOf := day.Add(20 * time.Minute)
+	start, end := day.AddDate(0, 0, -29), day.AddDate(0, 0, 1)
+	main := s.cacheRateAccount(append(cacheRateSamples(day), cacheRateSample{at: asOf, read: 10})...)
+	batch, err := s.repo.GetAccountTodayStatsBatch(s.ctx, []int64{main}, asOf)
+	s.Require().NoError(err)
+	for _, from := range []time.Time{day, start} {
+		resp, err := s.repo.GetAccountUsageStats(s.ctx, main, from, end, asOf)
+		s.Require().NoError(err)
+		rates := resp.Summary.CacheRate
+		s.Require().Equal(batch[main].CacheRate.Last60m, rates.Last60m)
+		s.Require().Equal(batch[main].CacheRate.Today, rates.Today)
+		s.Require().Equal(int64(4), resp.Summary.Today.Requests)
+		if from.Equal(day) {
+			s.Require().Equal(200.0, resp.Summary.AvgDurationMs)
+			s.Require().Equal(rates.Today, *rates.Period)
+		} else {
+			s.Require().Equal(500.0, resp.Summary.AvgDurationMs)
+			period := rates.Period
+			s.Require().Equal(int64(3), period.N)
+			s.Require().Equal(50.0, *period.AvgPct)
+			s.Require().Equal(25.5, *period.WeightedPct)
+			s.Require().Equal(int64(51), period.CacheReadTokens)
+			s.Require().Equal(int64(20), period.CacheCreationTokens)
+			s.Require().Equal(int64(129), period.InputTokens)
+		}
+	}
+	uneven := s.cacheRateAccount(cacheRateSample{at: start.Add(-time.Microsecond), read: 100}, cacheRateSample{at: start, read: 1},
+		cacheRateSample{at: day, input: 1}, cacheRateSample{at: day, input: 2}, cacheRateSample{at: day, input: 3})
+	resp, err := s.repo.GetAccountUsageStats(s.ctx, uneven, start, end, asOf)
+	s.Require().NoError(err)
+	s.Require().Equal(int64(4), resp.Summary.CacheRate.Period.N)
+	s.Require().Equal(25.0, *resp.Summary.CacheRate.Period.AvgPct)
+	resp, err = s.repo.GetAccountUsageStats(s.ctx, s.cacheRateAccount(), start, end, asOf)
+	s.Require().NoError(err)
+	s.Require().Nil(resp.Summary.Today)
+	s.Require().Equal(&usagestats.AccountCacheRate{Period: &usagestats.CacheRateStats{}}, resp.Summary.CacheRate)
+}
+
 func (s *UsageLogRepoSuite) TestGetAccountUsageStats() {
 	user := mustCreateUser(s.T(), s.client, &service.User{Email: "accstats@test.com"})
 	apiKey := mustCreateApiKey(s.T(), s.client, &service.APIKey{UserID: user.ID, Key: "sk-accstats", Name: "k"})
@@ -1610,7 +1738,7 @@ func (s *UsageLogRepoSuite) TestGetAccountUsageStats() {
 	startTime := base
 	endTime := base.Add(72 * time.Hour)
 
-	resp, err := s.repo.GetAccountUsageStats(s.ctx, account.ID, startTime, endTime)
+	resp, err := s.repo.GetAccountUsageStats(s.ctx, account.ID, startTime, endTime, base.Add(48*time.Hour))
 	s.Require().NoError(err, "GetAccountUsageStats")
 
 	s.Require().Len(resp.History, 2, "expected 2 days of history")
@@ -1626,7 +1754,7 @@ func (s *UsageLogRepoSuite) TestGetAccountUsageStats_EmptyRange() {
 	startTime := base
 	endTime := base.Add(72 * time.Hour)
 
-	resp, err := s.repo.GetAccountUsageStats(s.ctx, account.ID, startTime, endTime)
+	resp, err := s.repo.GetAccountUsageStats(s.ctx, account.ID, startTime, endTime, base.Add(48*time.Hour))
 	s.Require().NoError(err, "GetAccountUsageStats empty")
 
 	s.Require().Len(resp.History, 0)

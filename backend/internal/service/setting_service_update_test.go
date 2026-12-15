@@ -21,6 +21,28 @@ type settingUpdateRepoStub struct {
 	setMultipleErr error
 }
 
+func TestCacheRateSettings(t *testing.T) {
+	ctx := context.Background()
+	initial := &forwardedIPMigrationRepoStub{values: map[string]string{}}
+	require.NoError(t, NewSettingService(initial, &config.Config{}).InitializeDefaultSettings(ctx))
+	require.Equal(t, "true", initial.values[SettingKeyUsageShowCacheRate])
+	require.Equal(t, "false", initial.values[SettingKeyUsageShowCacheRateToUsers])
+	for _, values := range []map[string]string{{}, {SettingKeyUsageShowCacheRateToUsers: "on"}} {
+		settings, err := NewSettingService(&settingGetAllRepoStub{values: values}, &config.Config{}).GetAllSettings(ctx)
+		require.NoError(t, err)
+		require.True(t, settings.UsageShowCacheRate)
+		require.False(t, settings.UsageShowCacheRateToUsers)
+	}
+	repo := &settingUpdateRepoStub{}
+	require.NoError(t, NewSettingService(repo, &config.Config{}).UpdateSettings(ctx, &SystemSettings{UsageShowCacheRateToUsers: true}))
+	require.Equal(t, "false", repo.updates[SettingKeyUsageShowCacheRate])
+	require.Equal(t, "true", repo.updates[SettingKeyUsageShowCacheRateToUsers])
+	settings, err := NewSettingService(&settingGetAllRepoStub{values: repo.updates}, &config.Config{}).GetAllSettings(ctx)
+	require.NoError(t, err)
+	require.False(t, settings.UsageShowCacheRate)
+	require.True(t, settings.UsageShowCacheRateToUsers)
+}
+
 func (s *settingUpdateRepoStub) Get(ctx context.Context, key string) (*Setting, error) {
 	panic("unexpected Get call")
 }

@@ -112,7 +112,72 @@ const cnUsageCellStubs = {
   }
 }
 
+const cacheSample = { n: 28, avg_pct: 41.5, weighted_pct: 1, cache_read_tokens: 1, cache_creation_tokens: 0, input_tokens: 99 }
+const todayStats = {
+  requests: 0, tokens: 0, cost: 0, standard_cost: 0, user_cost: 0,
+  cache_rate: { last_60m: cacheSample, today: { ...cacheSample, n: 0, avg_pct: null, weighted_pct: null } }
+}
+
 describe('AccountUsageCell', () => {
+  it.each([
+    ['anthropic', 'oauth'], ['anthropic', 'setup-token'], ['openai', 'oauth'], ['antigravity', 'oauth'],
+    ['grok', 'oauth'], ['gemini', 'oauth'], ['gemini', 'service_account'], ['gemini', 'apikey'],
+    ['gemini', 'apikey', { credentials: { base_url: 'https://third.example' } }],
+    ['openai', 'apikey'], ['anthropic', 'bedrock'], ['other', 'oauth'], ['kimi', 'apikey'],
+    ['command_code', 'apikey'], ['cline', 'apikey'], ['kimi', 'apikey', { ollama_cloud_usage: makeOllamaUsage(42) }],
+    ['ollama_cloud', 'apikey', { ollama_cloud_usage: makeOllamaUsage(42) }],
+    ['openai', 'apikey', { opencode_go_usage: makeOpenCodeGoUsage(42) }]
+  ] as const)('CacheRate follows %s %s quota content exactly once', async (platform, type, extra) => {
+    const requestBatchedUsage = vi.fn()
+    getUsage.mockResolvedValue({ error: 'upstream unavailable' })
+    const wrapper = mount(AccountUsageCell, {
+      props: {
+        account: makeAccount({ id: 42, platform, type, ...extra }),
+        requestBatchedUsage, todayStats, batchedUsageError: 'upstream unavailable'
+      },
+      global: { stubs: { ...cnUsageCellStubs, AccountQuotaInfo: true, GrokQuotaProbeCell: true } }
+    })
+    try {
+      await flushPromises()
+      const root = wrapper.element
+      const rows = wrapper.findAll('[data-testid="account-cache-rate-list"]')
+      expect(rows).toHaveLength(1)
+      expect(root.lastElementChild).toBe(rows[0].element)
+      expect(Array.from(rows[0].element.children, cell => cell.textContent)).toEqual([
+        'admin.accounts.cacheRate.last60m', '41.5%', 'n=28',
+        'admin.accounts.cacheRate.today', 'admin.accounts.cacheRate.notCollected', ''
+      ])
+      requestBatchedUsage.mockClear()
+      await wrapper.setProps({ todayStatsLoading: true })
+      expect(wrapper.text()).toContain('41.5%')
+      await wrapper.setProps({ todayStatsError: true, todayStatsLoading: false })
+      await rows[0].trigger('focus')
+      expect(document.body.textContent).toContain('admin.accounts.cacheRate.stale')
+      expect(requestBatchedUsage).not.toHaveBeenCalled()
+      expect(wrapper.element).toBe(root)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('CacheRate distinguishes loading, failure, and legacy results without replacing the root', async () => {
+    const wrapper = mount(AccountUsageCell, {
+      props: { account: makeAccount({ platform: 'openai', type: 'apikey' }), todayStatsLoading: true }
+    })
+    const root = wrapper.element
+    expect(wrapper.get('[data-testid="cache-rate-loading"]').element.children).toHaveLength(2)
+    await wrapper.setProps({ todayStatsLoading: false, todayStatsError: true })
+    expect(wrapper.text()).toContain('admin.accounts.cacheRate.loadFailed')
+    await wrapper.setProps({ todayStatsError: false, todayStats: { ...todayStats, cache_rate: undefined } })
+    expect(wrapper.find('[data-testid="account-cache-rate-list"]').exists()).toBe(false)
+    await wrapper.setProps({ todayStats: null })
+    expect(wrapper.text().trim()).toBe('-')
+    await wrapper.setProps({ account: makeAccount({ platform: 'other', type: 'oauth' }), todayStats })
+    expect(wrapper.element).toBe(root)
+    expect(wrapper.text()).toContain('41.5%')
+    wrapper.unmount()
+  })
+
   it('shows small nonzero Antigravity quota usage', async () => {
     getUsage.mockResolvedValue({
       antigravity_quota: {
@@ -269,9 +334,10 @@ describe('AccountUsageCell', () => {
   it.each(['anthropic', 'gemini'] as const)('defers mobile %s snapshot refresh until visible', async (platform) => {
     vi.mocked(window.matchMedia).mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList)
     let notify: IntersectionObserverCallback = () => {}
+    const observe = vi.fn()
     vi.stubGlobal('IntersectionObserver', class {
       constructor(callback: IntersectionObserverCallback) { notify = callback }
-      observe() {}
+      observe = observe
       disconnect() {}
     })
     const account = makeAccount({ id: 98401, platform, extra: {} })
@@ -279,6 +345,9 @@ describe('AccountUsageCell', () => {
     const wrapper = mount(AccountUsageCell, { props: { account } })
     try {
       await flushPromises()
+      expect(observe).toHaveBeenCalledWith(wrapper.element)
+      await wrapper.setProps({ todayStats })
+      expect(wrapper.text()).toContain('41.5%')
       await wrapper.setProps({ account: { ...account, last_used_at: '2026-11-16T10:00:00Z' } })
       expect(getUsage).not.toHaveBeenCalled()
       notify([{ isIntersecting: true }] as IntersectionObserverEntry[], {} as IntersectionObserver)

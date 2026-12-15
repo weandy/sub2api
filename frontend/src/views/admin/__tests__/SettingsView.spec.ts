@@ -752,6 +752,35 @@ describe("admin SettingsView payment visible method controls", () => {
     adminSettingsFetch.mockResolvedValue(undefined);
   });
 
+  it("CacheRate preserves the child preference across disabled display and save", async () => {
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, channel_monitor_enabled: false, usage_show_cache_rate: false, usage_show_cache_rate_to_users: true });
+    const wrapper = mountView();
+    await flushPromises();
+    await wrapper.get("#settings-tab-features").trigger("click");
+    const master = wrapper.get<HTMLInputElement>('[data-testid="usage-show-cache-rate"]');
+    const users = wrapper.get<HTMLInputElement>('[data-testid="usage-show-cache-rate-to-users"]');
+    expect(master.element.checked).toBe(false);
+    expect(users.element.checked).toBe(false);
+    expect(users.element.disabled).toBe(true);
+    await master.setValue(true);
+    expect(users.element.disabled).toBe(false);
+    expect(users.element.checked).toBe(true);
+    await master.setValue(false);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings.mock.calls[0][0]).toMatchObject({ usage_show_cache_rate: false, usage_show_cache_rate_to_users: true });
+    expect(fetchPublicSettings).toHaveBeenCalledWith(true);
+    expect(adminSettingsFetch).toHaveBeenCalledWith(true);
+    await master.setValue(true);
+    expect(users.element.checked).toBe(true);
+    await users.setValue(false);
+    updateSettings.mockRejectedValueOnce(new Error("save failed"));
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(fetchPublicSettings).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
   it("opens the notification anchor, tests SMTP with verification off and isolates channel drafts from the settings form", async () => {
     route.query = { tab: "email" };
     route.hash = "#notification-channels";

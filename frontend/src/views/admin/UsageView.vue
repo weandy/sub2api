@@ -124,6 +124,7 @@
 
         <div v-show="activeTab === 'usage'" class="overflow-hidden rounded-b-2xl">
           <UsageTable
+            :show-cache-rate="showCacheRate"
             flat
             :data="usageLogs"
             :loading="loading"
@@ -186,6 +187,8 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { resolveUsageCacheRateVisibility } from '@/utils/featureFlags'
+import { formatRequestCacheRate } from '@/utils/cacheRate'
 import { saveAs } from 'file-saver'
 import { useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'; import { adminAPI } from '@/api/admin'; import { adminUsageAPI } from '@/api/admin/usage'
@@ -209,6 +212,7 @@ import type { AdminUsageLog, TrendDataPoint, ModelStat, GroupStat, EndpointStat,
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const showCacheRate = computed(() => resolveUsageCacheRateVisibility(appStore.cachedPublicSettings, 'admin'))
 type DistributionMetric = 'tokens' | 'actual_cost'
 type EndpointSource = 'inbound' | 'upstream' | 'path'
 type ModelDistributionSource = 'requested' | 'upstream' | 'mapping'
@@ -573,6 +577,7 @@ const getRequestTypeLabel = (log: AdminUsageLog): string => {
 }
 
 const exportToExcel = async () => {
+  const includeCacheRate = showCacheRate.value
   if (exporting.value) return; exporting.value = true; exportProgress.show = true
   const c = new AbortController(); exportAbortController = c
   try {
@@ -585,6 +590,7 @@ const exportToExcel = async () => {
       t('usage.type'),
       t('admin.usage.inputTokens'), t('admin.usage.outputTokens'),
       t('admin.usage.cacheReadTokens'), t('admin.usage.cacheCreationTokens'),
+      ...(includeCacheRate ? [t('usage.cacheRate')] : []),
       t('admin.usage.inputCost'), t('admin.usage.outputCost'),
       t('usage.imageInputCost'), t('usage.imageOutputCost'),
       t('admin.usage.cacheReadCost'), t('admin.usage.cacheCreationCost'),
@@ -604,6 +610,7 @@ const exportToExcel = async () => {
         log.upstream_model || log.model, log.upstream_response_model || '', log.upstream_model_mismatch == null ? '' : t(log.upstream_model_mismatch ? 'common.yes' : 'common.no'), formatReasoningEffort(log.reasoning_effort), formatReasoningEffort(log.upstream_reasoning_effort || log.reasoning_effort), log.group?.name || '',
         log.inbound_endpoint || '', log.upstream_endpoint || '', getRequestTypeLabel(log),
         log.input_tokens, log.output_tokens, log.cache_read_tokens, log.cache_creation_tokens,
+        ...(includeCacheRate ? [formatRequestCacheRate(log)] : []),
         log.input_cost ?? 0, log.output_cost ?? 0,
         log.image_input_cost ?? 0, log.image_output_cost ?? 0,
         log.cache_read_cost ?? 0, log.cache_creation_cost ?? 0,

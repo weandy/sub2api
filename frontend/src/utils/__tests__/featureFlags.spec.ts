@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { useAppStore } from '@/stores/app'
-import { FeatureFlags, isFeatureFlagEnabled, makeSidebarFlag, resolveFeatureFlag } from '@/utils/featureFlags'
+import { FeatureFlags, isFeatureFlagEnabled, makeSidebarFlag, resolveFeatureFlag, resolveUsageCacheRateVisibility } from '@/utils/featureFlags'
 import type { PublicSettings } from '@/types'
 
 vi.mock('@/api/admin/system', () => ({
@@ -11,6 +11,24 @@ vi.mock('@/api/admin/system', () => ({
 vi.mock('@/api/auth', () => ({
   getPublicSettings: vi.fn(),
 }))
+
+describe('CacheRate visibility', () => {
+  it('defaults by view, independently of role', () => {
+    expect(FeatureFlags.usageShowCacheRate).toMatchObject({ key: 'usage_show_cache_rate', mode: 'opt-out' })
+    expect(FeatureFlags.usageShowCacheRateToUsers).toMatchObject({ key: 'usage_show_cache_rate_to_users', mode: 'opt-in' })
+    for (const settings of [undefined, null, {}]) {
+      expect(resolveUsageCacheRateVisibility(settings, 'admin')).toBe(true)
+      expect(resolveUsageCacheRateVisibility(settings, 'user')).toBe(false)
+    }
+    for (const master of [false, true]) {
+      for (const child of [false, true]) {
+        const settings = { usage_show_cache_rate: master, usage_show_cache_rate_to_users: child }
+        expect(resolveUsageCacheRateVisibility(settings, 'admin')).toBe(master)
+        expect(resolveUsageCacheRateVisibility(settings, 'user')).toBe(master && child)
+      }
+    }
+  })
+})
 
 describe('FeatureFlags.subscription', () => {
   beforeEach(() => {

@@ -14,6 +14,13 @@ export default {
         payment: '支付设置',
       },
       features: {
+        usageCacheRate: {
+          title: '使用记录缓存率展示',
+          enabled: '显示单条请求缓存率',
+          enabledHint: '总开关（默认开启）。开启后在使用记录耗时列第 4 行及导出文件中输出单条缓存率。',
+          toUsers: '向普通用户展示缓存率',
+          toUsersHint: '默认关闭（仅管理员可见）。开启后终端用户在个人使用记录与 CSV 导出中也可看到单条缓存率。'
+        },
         channelMonitor: {
           title: '渠道监控',
           description: '启用后在 V1 主动探测与 V2 被动用量监控中二选一。关闭后两种模式的后台任务均停止，用户端入口隐藏。',

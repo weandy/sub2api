@@ -560,6 +560,9 @@ const (
 	// admin "site billing mode" selector. Defaults to true (opt-out feature).
 	SettingKeySubscriptionEnabled = "subscription_enabled"
 
+	SettingKeyUsageShowCacheRate        = "usage_show_cache_rate"
+	SettingKeyUsageShowCacheRateToUsers = "usage_show_cache_rate_to_users"
+
 	// SettingKeyModelPlazaEnabled is a DB-backed soft switch for the Model Plaza page
 	// (public group/model pricing showcase). When false: the plaza endpoint returns 404
 	// and the header entry is hidden. Defaults to false (opt-in feature).

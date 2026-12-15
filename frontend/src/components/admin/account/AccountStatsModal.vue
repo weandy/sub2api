@@ -213,6 +213,7 @@
                   >{{ formatNumber(stats.summary.today_upstream_errors) }}</span
                 >
               </div>
+              <AccountCacheRateRows v-if="stats.summary.cache_rate" :cache-rate="stats.summary.cache_rate" variant="overview" />
             </div>
           </div>
 
@@ -334,6 +335,14 @@
                   formatTokens(Math.round(stats.summary.avg_daily_tokens))
                 }}</span>
               </div>
+              <div v-if="stats.summary.cache_rate?.period" data-testid="period-cache-read" class="flex items-center justify-between gap-2">
+                <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.stats.periodCacheRead') }}</span>
+                <span class="text-sm font-semibold text-gray-900 dark:text-white">
+                  {{ stats.summary.cache_rate.period.n > 0
+                    ? formatTokens(stats.summary.cache_rate.period.cache_read_tokens)
+                    : t('admin.accounts.cacheRate.notCollected') }}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -376,6 +385,7 @@
                   formatNumber(stats.summary.total_upstream_errors)
                 }}</span>
               </div>
+              <AccountCacheRateRows v-if="stats.summary.cache_rate?.period" :cache-rate="stats.summary.cache_rate" variant="period" />
             </div>
           </div>
 
@@ -493,6 +503,7 @@ import {
 } from 'chart.js'
 import { Line } from 'vue-chartjs'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import AccountCacheRateRows from '@/components/account/AccountCacheRateRows.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
 import EndpointDistributionChart from '@/components/charts/EndpointDistributionChart.vue'
@@ -689,31 +700,27 @@ const lineChartOptions = computed(() => ({
   }
 }))
 
-// Load stats when modal opens
+let requestSeq = 0
 watch(
-  () => props.show,
-  async (newVal) => {
-    if (newVal && props.account) {
-      await loadStats()
-    } else {
-      stats.value = null
-    }
-  }
-)
-
-const loadStats = async () => {
-  if (!props.account) return
-
-  loading.value = true
-  try {
-    stats.value = await adminAPI.accounts.getStats(props.account.id, 30)
-  } catch (error) {
-    console.error('Failed to load account stats:', error)
+  [() => props.show, () => props.account?.id],
+  async ([show, accountId]) => {
+    const seq = ++requestSeq
     stats.value = null
-  } finally {
-    loading.value = false
-  }
-}
+    loading.value = Boolean(show && accountId)
+    if (!show || !accountId) return
+    try {
+      const result = await adminAPI.accounts.getStats(accountId, 30)
+      if (seq === requestSeq) stats.value = result
+    } catch (error) {
+      if (seq !== requestSeq) return
+      console.error('Failed to load account stats:', error)
+      stats.value = null
+    } finally {
+      if (seq === requestSeq) loading.value = false
+    }
+  },
+  { immediate: true }
+)
 
 const handleClose = () => {
   emit('close')

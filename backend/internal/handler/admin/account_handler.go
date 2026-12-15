@@ -1745,7 +1745,7 @@ func (h *AccountHandler) GetStats(c *gin.Context) {
 	endTime := timezone.StartOfDay(now.AddDate(0, 0, 1))
 	startTime := timezone.StartOfDay(now.AddDate(0, 0, -days+1))
 
-	stats, err := h.accountUsageService.GetAccountUsageStats(c.Request.Context(), accountID, startTime, endTime)
+	stats, err := h.accountUsageService.GetAccountUsageStats(c.Request.Context(), accountID, startTime, endTime, now)
 	if err != nil {
 		scopedOpenAIError(c, err)
 		return
@@ -2727,8 +2727,10 @@ func (h *AccountHandler) GetBatchTodayStats(c *gin.Context) {
 		return
 	}
 
+	asOf := timezone.Now()
+	todayStart := timezone.StartOfDay(asOf)
 	cacheKey := buildAccountTodayStatsBatchCacheKey(accountIDs)
-	if cached, ok := accountTodayStatsBatchCache.Get(cacheKey); ok {
+	if cached, ok := getAccountTodayStatsSnapshot(cacheKey, todayStart); ok {
 		if cached.ETag != "" {
 			c.Header("ETag", cached.ETag)
 			c.Header("Vary", "If-None-Match")
@@ -2742,17 +2744,19 @@ func (h *AccountHandler) GetBatchTodayStats(c *gin.Context) {
 		return
 	}
 
-	stats, err := h.accountUsageService.GetTodayStatsBatch(c.Request.Context(), accountIDs)
+	stats, err := h.accountUsageService.GetTodayStatsBatchAt(c.Request.Context(), accountIDs, asOf)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 
-	payload := gin.H{"stats": stats}
-	cached := accountTodayStatsBatchCache.Set(cacheKey, payload)
-	if cached.ETag != "" {
-		c.Header("ETag", cached.ETag)
-		c.Header("Vary", "If-None-Match")
+	payload := accountTodayStatsSnapshot{Stats: stats, dayStart: todayStart}
+	if payload.cacheable(accountIDs, timezone.Today()) {
+		cached := accountTodayStatsBatchCache.Set(cacheKey, payload)
+		if cached.ETag != "" {
+			c.Header("ETag", cached.ETag)
+			c.Header("Vary", "If-None-Match")
+		}
 	}
 	c.Header("X-Snapshot-Cache", "miss")
 	response.Success(c, payload)

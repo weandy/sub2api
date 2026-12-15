@@ -264,6 +264,21 @@
               <span class="font-medium tabular-nums" :class="LATENCY_TEXT_CLASSES[durationSeverity(row.duration_ms ?? 0)]">{{ formatDuration(row.duration_ms) }}</span>
               <span class="text-gray-400 dark:text-gray-500" :title="t('usage.outputTpsHint')">{{ t('usage.outputTps') }}</span>
               <span data-testid="output-tps" class="font-medium tabular-nums text-gray-700 dark:text-gray-300">{{ formatUsageOutputRate(row) }}</span>
+              <template v-if="props.showCacheRate">
+                <span class="text-gray-400 dark:text-gray-500">{{ t('usage.cacheRate') }}</span>
+                <span
+                  data-testid="usage-cache-rate"
+                  class="cursor-help font-medium tabular-nums"
+                  :class="requestCacheRateTone(row)"
+                  tabindex="0"
+                  :aria-describedby="cacheTooltipRow === row ? cacheTooltipId : undefined"
+                  @mouseenter="showCacheTooltip($event, row)"
+                  @focus="showCacheTooltip($event, row)"
+                  @mouseleave="hideCacheTooltip"
+                  @blur="hideCacheTooltip"
+                  @keydown.esc="hideCacheTooltip"
+                >{{ formatRequestCacheRate(row) }}</span>
+              </template>
             </div>
           </div>
         </template>
@@ -420,6 +435,23 @@
     </div>
   </Teleport>
 
+  <Teleport v-if="props.showCacheRate && cacheTooltip" to="body">
+    <div
+      :id="cacheTooltipId"
+      ref="cacheTooltipEl"
+      role="tooltip"
+      class="pointer-events-none fixed z-[99999] max-w-[min(22rem,calc(100vw-16px))] space-y-1 break-words rounded-lg bg-gray-900 p-3 text-xs text-white shadow-lg"
+      :style="{ left: `${cachePosition.x}px`, top: `${cachePosition.y}px` }"
+    >
+      <p v-if="cacheTooltip.reason === 'image'">{{ t('usage.cacheRateImageExcluded') }}</p>
+      <p v-else-if="cacheTooltip.reason">{{ t('usage.cacheRateNoInput') }}</p>
+      <template v-else>
+        <p>{{ t('usage.cacheRateTokens', cacheTooltip) }}</p>
+        <p class="tabular-nums">{{ t('usage.cacheRateFormula', cacheTooltip) }}</p>
+      </template>
+    </div>
+  </Teleport>
+
   <!-- Cost Tooltip Portal -->
   <Teleport to="body">
     <div
@@ -560,7 +592,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, type Ref } from 'vue'
+import { computed, nextTick, ref, shallowRef, useId, watch, type Ref } from 'vue'
+import { formatRequestCacheRate, getRequestCacheRate, requestCacheRateTone } from '@/utils/cacheRate'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { formatDateTime, formatReasoningEffort, reasoningEffortValuesEqual } from '@/utils/format'
@@ -624,6 +657,7 @@ interface Props {
   defaultSortKey?: string
   defaultSortOrder?: 'asc' | 'desc'
   showAccountBilling?: boolean
+  showCacheRate?: boolean
   showUpstreamEndpoint?: boolean
   /** 嵌入统一卡片内使用：去掉自身卡片外观 */
   flat?: boolean
@@ -635,6 +669,7 @@ const props = withDefaults(defineProps<Props>(), {
   defaultSortKey: '',
   defaultSortOrder: 'asc',
   showAccountBilling: true,
+  showCacheRate: false,
   showUpstreamEndpoint: true,
   flat: false
 })
@@ -786,6 +821,31 @@ const placeTooltip = async (
   )
   position.value = { x: left, y: top }
 }
+
+const cacheTooltipId = useId()
+const cacheTooltipRow = shallowRef<AdminUsageLog | null>(null)
+const cacheTooltipEl = ref<HTMLElement | null>(null)
+const cachePosition = ref({ x: 0, y: 0 })
+const cacheTooltip = computed(() => {
+  const row = cacheTooltipRow.value
+  if (!row) return null
+  const { input, read, creation, reason } = getRequestCacheRate(row)
+  return {
+    reason, input: input.toLocaleString(), read: read.toLocaleString(),
+    creation: creation.toLocaleString(), rate: formatRequestCacheRate(row)
+  }
+})
+
+function showCacheTooltip(event: Event, row: AdminUsageLog) {
+  cacheTooltipRow.value = row
+  placeTooltip((event.currentTarget as HTMLElement).getBoundingClientRect(), cacheTooltipEl, cachePosition)
+}
+
+function hideCacheTooltip() {
+  cacheTooltipRow.value = null
+}
+
+watch([() => props.showCacheRate, () => props.data], hideCacheTooltip)
 
 // Cost tooltip functions
 const showTooltip = (event: MouseEvent, row: AdminUsageLog) => {

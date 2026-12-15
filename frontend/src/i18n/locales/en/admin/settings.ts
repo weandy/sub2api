@@ -14,6 +14,13 @@ export default {
         payment: 'Payment',
       },
       features: {
+        usageCacheRate: {
+          title: 'Cache Rate in Usage Records',
+          enabled: 'Show the cache rate for each request',
+          enabledHint: 'On by default. Shows the per-request cache rate on the fourth line of the latency column and in exports.',
+          toUsers: 'Show cache rates to users',
+          toUsersHint: 'Off by default (admins only). When enabled, users can also see the per-request cache rate in their usage records and CSV exports.'
+        },
         channelMonitor: {
           title: 'Channel Monitor',
           description: 'Choose either V1 active probes or V2 passive usage monitoring. When disabled, both background jobs stop and the user entry is hidden.',

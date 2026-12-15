@@ -19,6 +19,23 @@ type settingHandlerPublicRepoStub struct {
 	values map[string]string
 }
 
+func TestCacheRatePublicSettings(t *testing.T) {
+	repo := &settingHandlerPublicRepoStub{values: map[string]string{}}
+	handler := NewSettingHandler(service.NewSettingService(repo, &config.Config{}), "test")
+	for _, master := range []bool{true, false} {
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
+		handler.GetPublicSettings(ctx)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var resp struct{ Data map[string]any }
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Equal(t, master, resp.Data["usage_show_cache_rate"])
+		require.Equal(t, !master, resp.Data["usage_show_cache_rate_to_users"])
+		repo.values["usage_show_cache_rate"], repo.values["usage_show_cache_rate_to_users"] = "disabled", "true"
+	}
+}
+
 func (s *settingHandlerPublicRepoStub) Get(ctx context.Context, key string) (*service.Setting, error) {
 	panic("unexpected Get call")
 }

@@ -2,13 +2,99 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"github.com/stretchr/testify/require"
 )
+
+type legacyCacheRateRepo struct {
+	usageBatchLogRepoStub
+	legacy, single int
+	fallback       atomic.Int64
+}
+
+func (repo *legacyCacheRateRepo) GetAccountWindowStatsBatch(context.Context, []int64, time.Time) (map[int64]*usagestats.AccountStats, error) {
+	repo.legacy++
+	return map[int64]*usagestats.AccountStats{1: {Requests: 2}}, nil
+}
+
+func (repo *legacyCacheRateRepo) GetAccountTodayStats(context.Context, int64) (*usagestats.AccountStats, error) {
+	repo.single++
+	return &usagestats.AccountStats{Requests: 4}, nil
+}
+
+func (repo *legacyCacheRateRepo) GetAccountWindowStats(context.Context, int64, time.Time) (*usagestats.AccountStats, error) {
+	repo.fallback.Add(1)
+	return &usagestats.AccountStats{Requests: 3}, nil
+}
+
+type cacheRateBatchRepo struct {
+	legacyCacheRateRepo
+	calls int
+	ids   []int64
+	asOf  time.Time
+	err   error
+}
+
+func (repo *cacheRateBatchRepo) GetAccountTodayStatsBatch(_ context.Context, ids []int64, asOf time.Time) (map[int64]*usagestats.AccountStats, error) {
+	repo.calls++
+	repo.ids, repo.asOf = ids, asOf
+	return map[int64]*usagestats.AccountStats{1: {Requests: 1, CacheRate: &usagestats.AccountCacheRate{Today: usagestats.CacheRateStats{N: 1}}}, 2: {CacheRate: &usagestats.AccountCacheRate{}}}, repo.err
+}
+
+func TestCacheRateTodaySelection(t *testing.T) {
+	repo := &cacheRateBatchRepo{}
+	svc := &AccountUsageService{usageLogRepo: repo}
+	ctx := context.Background()
+	asOf := time.Date(2026, 12, 15, 0, 20, 0, 0, time.UTC)
+	result, err := svc.GetTodayStatsBatchAt(ctx, []int64{-1, 0}, asOf)
+	require.NoError(t, err)
+	require.Empty(t, result)
+	require.Zero(t, repo.calls)
+	result, err = svc.GetTodayStatsBatchAt(ctx, []int64{2, 1, 2, -1, 0, 3}, asOf)
+	require.NoError(t, err)
+	require.Equal(t, []int64{2, 1, 3}, repo.ids)
+	require.Equal(t, asOf, repo.asOf)
+	require.Equal(t, int64(1), result[1].CacheRate.Today.N)
+	require.Equal(t, &usagestats.AccountCacheRate{}, result[2].CacheRate)
+	require.Nil(t, result[3].CacheRate)
+	single, err := svc.GetTodayStats(ctx, 1)
+	require.NoError(t, err)
+	require.Equal(t, result[1], single)
+	require.Equal(t, []int64{1}, repo.ids)
+	require.Equal(t, 2, repo.calls)
+	require.Zero(t, repo.single)
+	require.Zero(t, repo.fallback.Load())
+	repo.err = errors.New("batch failed")
+	_, err = svc.GetTodayStats(ctx, 1)
+	require.ErrorIs(t, err, repo.err)
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = svc.GetTodayStatsBatch(cancelled, []int64{1})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Zero(t, repo.fallback.Load())
+	result, err = svc.GetTodayStatsBatch(ctx, []int64{1, 2})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), repo.fallback.Load())
+	require.Equal(t, int64(3), result[1].Requests)
+	require.Nil(t, result[1].CacheRate)
+	require.Zero(t, repo.legacy)
+	svc.usageLogRepo = &repo.legacyCacheRateRepo
+	result, err = svc.GetTodayStatsBatch(ctx, []int64{1})
+	require.NoError(t, err)
+	require.Equal(t, 1, repo.legacy)
+	require.Equal(t, int64(2), result[1].Requests)
+	single, err = svc.GetTodayStats(ctx, 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, repo.single)
+	require.Equal(t, int64(4), single.Requests)
+}
 
 // Minimal UsageLogRepository stub for batch usage tests (HEAD lacks geminiUsageLogRepoStub).
 type usageBatchLogRepoStub struct{}
@@ -109,7 +195,7 @@ func (r *usageBatchLogRepoStub) GetGlobalStats(context.Context, time.Time, time.
 func (r *usageBatchLogRepoStub) GetStatsWithFilters(context.Context, usagestats.UsageLogFilters) (*usagestats.UsageStats, error) {
 	return nil, nil
 }
-func (r *usageBatchLogRepoStub) GetAccountUsageStats(context.Context, int64, time.Time, time.Time) (*usagestats.AccountUsageStatsResponse, error) {
+func (r *usageBatchLogRepoStub) GetAccountUsageStats(context.Context, int64, time.Time, time.Time, time.Time) (*usagestats.AccountUsageStatsResponse, error) {
 	return nil, nil
 }
 func (r *usageBatchLogRepoStub) GetUserStatsAggregated(context.Context, int64, time.Time, time.Time) (*usagestats.UsageStats, error) {

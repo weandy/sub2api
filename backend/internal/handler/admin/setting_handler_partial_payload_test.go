@@ -3,13 +3,48 @@
 package admin
 
 import (
+	"encoding/json"
 	"net/http"
+	"strconv"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestCacheRatePartialSettings(t *testing.T) {
+	const master, child = "usage_show_cache_rate", "usage_show_cache_rate_to_users"
+	handler, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	before := &service.SystemSettings{UsageShowCacheRate: true}
+	for _, test := range []struct {
+		body        map[string]any
+		show, users bool
+		changed     []string
+	}{
+		{map[string]any{child: true}, true, true, []string{child}},
+		{map[string]any{master: false}, false, true, []string{master}},
+		{map[string]any{"site_name": "Test", master: nil, child: nil}, false, true, nil},
+		{map[string]any{master: true}, true, true, []string{master}},
+		{map[string]any{child: false}, true, false, []string{child}},
+	} {
+		rec := doUpdateSettings(t, handler, test.body, nil)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var resp struct{ Data map[string]any }
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Equal(t, test.show, resp.Data[master])
+		require.Equal(t, test.users, resp.Data[child])
+		if before.UsageShowCacheRate && !before.UsageShowCacheRateToUsers {
+			require.NotContains(t, repo.values, master)
+		} else {
+			require.Equal(t, strconv.FormatBool(test.show), repo.values[master])
+		}
+		require.Equal(t, strconv.FormatBool(test.users), repo.values[child])
+		after := &service.SystemSettings{UsageShowCacheRate: test.show, UsageShowCacheRateToUsers: test.users}
+		require.ElementsMatch(t, test.changed, diffSettings(before, after, nil, nil, UpdateSettingsRequest{}))
+		before = after
+	}
+}
 
 // Saving settings is a whole-document PUT. A client that sends only the field it
 // cares about must not reset everything else: a payload as small as

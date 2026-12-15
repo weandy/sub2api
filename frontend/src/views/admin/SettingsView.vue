@@ -7263,6 +7263,48 @@
         <div class="card">
           <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
             <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+              {{ t('admin.settings.features.usageCacheRate.title') }}
+            </h2>
+          </div>
+          <div class="space-y-5 p-6">
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t('admin.settings.features.usageCacheRate.enabled') }}
+                </label>
+                <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.settings.features.usageCacheRate.enabledHint') }}
+                </p>
+              </div>
+              <Toggle
+                v-model="form.usage_show_cache_rate"
+                data-testid="usage-show-cache-rate"
+                :aria-label="t('admin.settings.features.usageCacheRate.enabled')"
+              />
+            </div>
+            <div class="flex items-center justify-between gap-4" :class="{ 'opacity-50': !form.usage_show_cache_rate }">
+              <div>
+                <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t('admin.settings.features.usageCacheRate.toUsers') }}
+                </label>
+                <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.settings.features.usageCacheRate.toUsersHint') }}
+                </p>
+              </div>
+              <Toggle
+                data-testid="usage-show-cache-rate-to-users"
+                :aria-label="t('admin.settings.features.usageCacheRate.toUsers')"
+                :disabled="!form.usage_show_cache_rate"
+                :model-value="form.usage_show_cache_rate && form.usage_show_cache_rate_to_users"
+                @update:model-value="form.usage_show_cache_rate && (form.usage_show_cache_rate_to_users = $event)"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+            <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
               {{ t('admin.settings.features.availableChannels.title') }}
             </h2>
             <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
@@ -10079,6 +10121,8 @@ const form = reactive<SettingsForm>({
   available_channels_enabled: false,
   // Subscription feature switch (user sidebar "My Subscriptions" entry)
   subscription_enabled: true,
+  usage_show_cache_rate: true,
+  usage_show_cache_rate_to_users: false,
   // Model Plaza feature switches + description
   model_plaza_enabled: false,
   model_plaza_require_auth: false,
@@ -11815,6 +11859,8 @@ async function saveSettings() {
       available_channels_enabled: form.available_channels_enabled,
       // Subscription feature switch
       subscription_enabled: form.subscription_enabled,
+      usage_show_cache_rate: form.usage_show_cache_rate,
+      usage_show_cache_rate_to_users: form.usage_show_cache_rate_to_users,
       // Model Plaza feature switches + description
       model_plaza_enabled: form.model_plaza_enabled,
       model_plaza_require_auth: form.model_plaza_require_auth,

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { reactive } from 'vue'
 
 import UsageView from '../UsageView.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
@@ -92,9 +93,9 @@ vi.mock('@/api', () => ({
   },
 }))
 
-const appStoreState = vi.hoisted(() => ({
+const appStoreState = reactive({
   cachedPublicSettings: { allow_user_view_error_requests: true } as Record<string, unknown>,
-}))
+})
 
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
@@ -160,7 +161,7 @@ function mountUsageView() {
         DateRangePicker: true,
         Icon: true,
         UsageStatsCards: { name: 'UsageStatsCards', props: ['stats'], template: '<div />' },
-        UsageTable: { ...chartStub, props: ['columns'] },
+        UsageTable: { ...chartStub, props: ['columns', 'showCacheRate'] },
         UserErrorRequestsTable: { name: 'UserErrorRequestsTable', props: ['rows', 'total', 'loading'], template: '<div />' },
         ModelDistributionChart: chartStub,
         GroupDistributionChart: chartStub,
@@ -417,6 +418,48 @@ describe('user UsageView', () => {
     expect(getStats).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: null }))
     expect(getDashboardModels).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: null }))
     expect(getDashboardSnapshotV2).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: null }))
+  })
+
+  it('CacheRate CSV snapshots both switches and aligns pages', async () => {
+    query.mockResolvedValueOnce({ items: [usageLog], total: 1001, pages: 2 })
+    const wrapper = mountUsageView()
+    await flushPromises()
+    const table = wrapper.findComponent(UsageTable)
+    expect(table.props('showCacheRate')).toBe(false)
+    appStoreState.cachedPublicSettings = { usage_show_cache_rate: false, usage_show_cache_rate_to_users: true }
+    await flushPromises()
+    expect(table.props('showCacheRate')).toBe(false)
+    appStoreState.cachedPublicSettings.usage_show_cache_rate = true
+    await flushPromises()
+    expect(table.props('showCacheRate')).toBe(true)
+    query.mockImplementationOnce(async () => {
+      appStoreState.cachedPublicSettings.usage_show_cache_rate = false
+      return { items: [{ ...usageLog, input_tokens: 2000, cache_read_tokens: 1 }] }
+    }).mockResolvedValueOnce({ items: [{ ...usageLog, image_count: 1 }, { ...usageLog, cache_read_tokens: 0 }] })
+    const create = URL.createObjectURL
+    const revoke = URL.revokeObjectURL
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    let csv = ''
+    const OriginalBlob = Blob
+    vi.stubGlobal('Blob', vi.fn((parts: BlobPart[]) => {
+      csv = parts.join('')
+      return new OriginalBlob(parts)
+    }))
+    URL.createObjectURL = () => 'blob:export'
+    URL.revokeObjectURL = vi.fn()
+    try {
+      await (wrapper.vm as any).exportToCSV()
+      const [headers, ...rows] = csv.split('\n').map(line => line.split(','))
+      expect(headers.slice(11, 14)).toEqual(['Cache Creation Tokens', 'Cache Rate', 'Rate Multiplier'])
+      expect(rows.map(row => row[12])).toEqual(['<0.1%', '-', '0%'])
+      for (const row of rows) expect(row).toHaveLength(headers.length)
+    } finally {
+      vi.unstubAllGlobals()
+      URL.createObjectURL = create
+      URL.revokeObjectURL = revoke
+      click.mockRestore()
+      wrapper.unmount()
+    }
   })
 
   it('exports csv with current filters and without admin-only fields', async () => {

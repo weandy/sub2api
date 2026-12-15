@@ -27,13 +27,14 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key
+      t: (key: string, args?: Record<string, string>) => args?.rate ?? args?.count ?? key
     })
   }
 })
 
 function makeStats(withUpstreamErrors: boolean): AccountUsageStatsResponse {
   const errors = (value: number) => (withUpstreamErrors ? { upstream_errors: value } : {})
+  const sample = { n: 28, avg_pct: 41.5, weighted_pct: 1, cache_read_tokens: 1, cache_creation_tokens: 0, input_tokens: 99 }
   return {
     history: [
       { date: '2026-11-10', label: '11/10', requests: 5, tokens: 100, cost: 1, actual_cost: 1, user_cost: 1, ...errors(0) },
@@ -41,6 +42,11 @@ function makeStats(withUpstreamErrors: boolean): AccountUsageStatsResponse {
       { date: '2026-11-12', label: '11/12', requests: 3, tokens: 50, cost: 1, actual_cost: 1, user_cost: 1, ...errors(2) }
     ],
     summary: {
+      cache_rate: {
+        last_60m: sample,
+        today: { ...sample, n: 0, avg_pct: null, weighted_pct: null },
+        period: { ...sample, avg_pct: 82.4, weighted_pct: 91.1, cache_read_tokens: 1500 }
+      },
       days: 30,
       actual_days_used: 2,
       total_cost: 2,
@@ -85,6 +91,67 @@ const mountModal = async () => {
 describe('AccountStatsModal upstream errors', () => {
   beforeEach(() => {
     getStats.mockReset()
+  })
+
+  it.each([true, false])('CacheRate augments three cards independently of upstream errors: %s', async enabled => {
+    const stats = makeStats(enabled)
+    stats.summary.today = null
+    getStats.mockResolvedValue(stats)
+    const wrapper = await mountModal()
+    try {
+      expect(getStats).toHaveBeenCalledTimes(1)
+      expect(getStats).toHaveBeenCalledWith(1, 30)
+      for (const title of ['totalCost', 'totalRequests', 'avgDailyCost', 'avgDailyRequests', 'todayOverview',
+        'highestCostDay', 'highestRequestDay', 'accumulatedTokens', 'performance', 'recentActivity',
+        'last60mAvgCache', 'todayAvgCache', 'periodCacheRead', 'periodAvgCache']) {
+        expect(wrapper.text()).toContain(`admin.accounts.stats.${title}`)
+      }
+      const overview = wrapper.get('[data-testid="account-cache-rate-overview"]')
+      expect(overview.text()).toContain('41.5%')
+      expect(overview.text()).toContain('n=28')
+      expect(overview.text()).not.toContain('n=0')
+      expect(overview.text()).toContain('admin.accounts.cacheRate.notCollected')
+      expect(wrapper.text()).toContain('1.50K')
+      const period = wrapper.get('[data-testid="account-cache-rate-period"]')
+      expect(period.text()).toContain('82.4%')
+      expect(period.text()).toContain('91.1%')
+      await period.trigger('focus')
+      const tip = document.body.querySelector('[role="tooltip"]')!
+      expect(tip.textContent).toContain('28')
+      expect(tip.textContent).toContain('1,500 / 0 / 99')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('CacheRate ignores a late account response, handles zero and legacy reports, and invalidates on close', async () => {
+    let resolveOld!: (data: AccountUsageStatsResponse) => void
+    const pending = () => new Promise<AccountUsageStatsResponse>(resolve => { resolveOld = resolve })
+    const current = makeStats(false)
+    Object.assign(current.summary.cache_rate!.period!, { avg_pct: 0, weighted_pct: 0, cache_read_tokens: 0 })
+    const legacy = makeStats(false)
+    delete legacy.summary.cache_rate
+    getStats.mockReturnValueOnce(pending()).mockResolvedValueOnce(current).mockResolvedValueOnce(legacy)
+    const wrapper = await mountModal()
+    await wrapper.setProps({ account: { id: 2 } as Account })
+    await flushPromises()
+    resolveOld(makeStats(true))
+    await flushPromises()
+    expect(wrapper.get('[data-testid="account-cache-rate-period"]').text()).toContain('0.0%')
+    expect(wrapper.get('[data-testid="period-cache-read"]').text()).toContain('0')
+    expect(wrapper.text()).not.toContain('82.4%')
+    await wrapper.setProps({ account: { id: 3 } as Account })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('periodCacheRead')
+    expect(wrapper.text()).not.toContain('last60mAvgCache')
+    getStats.mockReturnValueOnce(pending())
+    await wrapper.setProps({ account: { id: 4 } as Account })
+    await wrapper.setProps({ show: false })
+    resolveOld(makeStats(true))
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('82.4%')
+    expect(getStats).toHaveBeenCalledTimes(4)
+    wrapper.unmount()
   })
 
   it('adds an upstream error trend line and summary rows when reported', async () => {

@@ -1,5 +1,6 @@
 <template>
-  <div ref="rootRef" v-if="showUsageWindows" :aria-busy="loading || activeQueryLoading">
+  <div ref="rootRef" :aria-busy="showUsageWindows ? loading || activeQueryLoading : undefined">
+    <template v-if="showUsageWindows">
     <!-- Anthropic OAuth and Setup Token accounts: fetch real usage data -->
     <template
       v-if="
@@ -691,10 +692,10 @@
     <template v-else>
       <div class="text-xs text-gray-400">-</div>
     </template>
-  </div>
+    </template>
 
-  <!-- Non-OAuth/Setup-Token accounts -->
-  <div ref="rootRef" v-else>
+    <!-- Non-OAuth/Setup-Token accounts -->
+    <template v-else>
     <!-- Gemini API Key accounts: show quota info -->
     <AccountQuotaInfo v-if="account.platform === 'gemini' && !isGeminiThirdPartyApiKey" :account="account" />
     <!-- Key/Bedrock accounts: show today stats + optional quota bars -->
@@ -776,6 +777,19 @@
         class="text-xs text-gray-400"
       >-</div>
     </div>
+    </template>
+    <AccountCacheRateRows
+      v-if="todayStats?.cache_rate"
+      variant="list"
+      :cache-rate="todayStats.cache_rate"
+      :stale="todayStatsError"
+    />
+    <div v-else-if="todayStatsLoading" data-testid="cache-rate-loading" class="mt-1.5 space-y-1" aria-hidden="true">
+      <div v-for="line in 2" :key="line" class="h-3 w-full animate-pulse rounded bg-gray-200 dark:bg-gray-700"></div>
+    </div>
+    <div v-else-if="todayStatsError" class="mt-1 text-xs text-red-600 dark:text-red-400">
+      {{ t('admin.accounts.cacheRate.loadFailed') }}
+    </div>
   </div>
 </template>
 
@@ -791,6 +805,7 @@ import { isOfficialGeminiBaseUrl } from '@/utils/geminiExplicitCache'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import UsageProgressBar from './UsageProgressBar.vue'
 import AccountQuotaInfo from './AccountQuotaInfo.vue'
+import AccountCacheRateRows from './AccountCacheRateRows.vue'
 import ClaudeResetCreditsCell from './ClaudeResetCreditsCell.vue'
 import OpenAIQuotaResetCell from './OpenAIQuotaResetCell.vue'
 import GrokQuotaProbeCell from './GrokQuotaProbeCell.vue'
@@ -813,6 +828,7 @@ const props = withDefaults(
     account: Account
     todayStats?: WindowStats | null
     todayStatsLoading?: boolean
+    todayStatsError?: boolean
     manualRefreshToken?: number
     batchedUsage?: AccountUsageInfo | null
     batchedUsageError?: string | null
@@ -822,6 +838,7 @@ const props = withDefaults(
   {
     todayStats: null,
     todayStatsLoading: false,
+    todayStatsError: false,
     manualRefreshToken: 0,
     batchedUsage: null,
     batchedUsageError: null,

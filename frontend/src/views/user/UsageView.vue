@@ -183,6 +183,7 @@
 
       <template v-if="activeTab === 'usage'">
         <UsageTable
+          :show-cache-rate="showCacheRate"
           :data="usageLogs"
           :loading="loading"
           :columns="visibleColumns"
@@ -227,7 +228,8 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
-import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
+import { FeatureFlags, resolveFeatureFlag, resolveUsageCacheRateVisibility } from '@/utils/featureFlags'
+import { formatRequestCacheRate } from '@/utils/cacheRate'
 import { keysAPI, usageAPI, userGroupsAPI } from '@/api'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Pagination from '@/components/common/Pagination.vue'
@@ -262,6 +264,7 @@ import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const showCacheRate = computed(() => resolveUsageCacheRateVisibility(appStore.cachedPublicSettings, 'user'))
 
 type DistributionMetric = 'tokens' | 'actual_cost'
 type EndpointSource = 'inbound' | 'upstream' | 'path'
@@ -661,6 +664,7 @@ const queryExportPage = async (params: UsageQueryParams) => {
 }
 
 const exportToCSV = async () => {
+  const includeCacheRate = showCacheRate.value
   if (pagination.total === 0) {
     appStore.showWarning(t('usage.noDataToExport'))
     return
@@ -692,6 +696,7 @@ const exportToCSV = async () => {
       'Output Tokens',
       'Cache Read Tokens',
       'Cache Creation Tokens',
+      ...(includeCacheRate ? ['Cache Rate'] : []),
       'Rate Multiplier',
       'Billed Cost',
       'Original Cost',
@@ -711,6 +716,7 @@ const exportToCSV = async () => {
       log.output_tokens,
       log.cache_read_tokens,
       log.cache_creation_tokens,
+      ...(includeCacheRate ? [formatRequestCacheRate(log)] : []),
       log.rate_multiplier,
       log.actual_cost.toFixed(8),
       log.total_cost.toFixed(8),

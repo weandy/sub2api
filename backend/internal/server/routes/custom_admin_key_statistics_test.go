@@ -79,7 +79,7 @@ func (s *scopedRouteStatisticsLogs) GetAccountWindowStats(context.Context, int64
 	s.reads.Add(1)
 	return &usagestats.AccountStats{Requests: 7, Cost: 12}, nil
 }
-func (s *scopedRouteStatisticsLogs) GetAccountUsageStats(context.Context, int64, time.Time, time.Time) (*usagestats.AccountUsageStatsResponse, error) {
+func (s *scopedRouteStatisticsLogs) GetAccountUsageStats(context.Context, int64, time.Time, time.Time, time.Time) (*usagestats.AccountUsageStatsResponse, error) {
 	s.reads.Add(1)
 	return &usagestats.AccountUsageStatsResponse{}, nil
 }

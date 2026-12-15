@@ -279,6 +279,8 @@ export interface PublicSettings {
   available_channels_enabled: boolean
   /** When false, the whole user-facing subscription surface is hidden. Default true. */
   subscription_enabled: boolean
+  usage_show_cache_rate?: boolean
+  usage_show_cache_rate_to_users?: boolean
   /** Mirrors payment config BALANCE_PAYMENT_DISABLED; true = balance top-up closed (subscription-only site). */
   payment_balance_disabled: boolean
   model_plaza_enabled: boolean
@@ -1442,7 +1444,23 @@ export interface AccountSchedulerGroupScore {
 }
 
 // Account Usage types
+export interface CacheRateStats {
+  n: number
+  avg_pct: number | null
+  weighted_pct: number | null
+  cache_read_tokens: number
+  cache_creation_tokens: number
+  input_tokens: number
+}
+
+export interface AccountCacheRate {
+  last_60m: CacheRateStats
+  today: CacheRateStats
+  period?: CacheRateStats
+}
+
 export interface WindowStats {
+  cache_rate?: AccountCacheRate | null
   requests: number
   tokens: number
   cost: number // Account cost (account multiplier)
@@ -2338,6 +2356,7 @@ export interface AccountUsageHistory {
 }
 
 export interface AccountUsageSummary {
+  cache_rate?: AccountCacheRate | null
   days: number
   actual_days_used: number
   total_cost: number // Account cost (account multiplier)

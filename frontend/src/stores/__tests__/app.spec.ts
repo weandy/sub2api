@@ -20,6 +20,8 @@ function createPublicSettings(overrides: Partial<PublicSettings> = {}): PublicSe
     registration_enabled: false,
     email_verify_enabled: false,
     force_email_on_third_party_signup: false,
+    usage_show_cache_rate: true,
+    usage_show_cache_rate_to_users: false,
     registration_email_suffix_whitelist: [],
     promo_code_enabled: true,
     password_reset_enabled: false,
@@ -415,6 +417,18 @@ describe('useAppStore', () => {
       expect(store.siteLogo).toBe('/logo.png')
       expect(store.siteVersion).toBe('1.0.0')
       expect(store.publicSettingsLoaded).toBe(true)
+    })
+
+    it('CacheRate preserves injected preferences until a forced API refresh', async () => {
+      const initial = createPublicSettings({ usage_show_cache_rate: false, usage_show_cache_rate_to_users: true })
+      window.__APP_CONFIG__ = initial
+      const store = useAppStore()
+      expect(store.initFromInjectedConfig()).toBe(true)
+      expect(store.cachedPublicSettings).toMatchObject({ usage_show_cache_rate: false, usage_show_cache_rate_to_users: true })
+      vi.mocked(getPublicSettings).mockResolvedValueOnce(createPublicSettings())
+      await store.fetchPublicSettings(true)
+      expect(store.cachedPublicSettings).toMatchObject({ usage_show_cache_rate: true, usage_show_cache_rate_to_users: false })
+      expect(window.__APP_CONFIG__).toEqual(store.cachedPublicSettings)
     })
 
     it('无注入配置时返回 false', () => {

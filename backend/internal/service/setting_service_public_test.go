@@ -267,6 +267,31 @@ func TestSettingService_GetPublicSettings_SubscriptionEnabledOnlyExplicitFalseDi
 	}
 }
 
+func TestCacheRatePublicSettings(t *testing.T) {
+	for _, test := range []struct {
+		master, child string
+		show, users   bool
+	}{{"", "", true, false}, {"true", "true", true, true}, {"true", "false", true, false}, {"false", "true", false, true}, {"false", "false", false, false}, {"off", "1", false, false}} {
+		values := map[string]string{}
+		if test.master != "" {
+			values[SettingKeyUsageShowCacheRate], values[SettingKeyUsageShowCacheRateToUsers] = test.master, test.child
+		}
+		svc := NewSettingService(&settingPublicRepoStub{values: values}, &config.Config{})
+		settings, err := svc.GetPublicSettings(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, test.show, settings.UsageShowCacheRate)
+		require.Equal(t, test.users, settings.UsageShowCacheRateToUsers)
+		raw, err := svc.GetPublicSettingsForInjection(context.Background())
+		require.NoError(t, err)
+		data, err := json.Marshal(raw)
+		require.NoError(t, err)
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(data, &payload))
+		require.Equal(t, test.show, payload[SettingKeyUsageShowCacheRate])
+		require.Equal(t, test.users, payload[SettingKeyUsageShowCacheRateToUsers])
+	}
+}
+
 // The SSR injection payload must mirror the switch so the opt-out flag does not
 // flicker off on first render before the async public-settings fetch resolves.
 func TestSettingService_GetPublicSettingsForInjection_MirrorsSubscriptionEnabled(t *testing.T) {

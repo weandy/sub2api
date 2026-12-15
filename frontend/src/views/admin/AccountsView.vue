@@ -330,6 +330,7 @@
               :account="row"
               :today-stats="todayStatsByAccountId[String(row.id)] ?? null"
               :today-stats-loading="todayStatsLoading"
+              :today-stats-error="!!todayStatsError"
               :manual-refresh-token="usageManualRefreshToken"
               :batched-usage="usageBatchByAccountId[String(row.id)] ?? null"
               :batched-usage-error="usageBatchErrorByAccountId[String(row.id)] ?? null"
@@ -940,6 +941,7 @@ const queueBatchedUsage = (account: Account, options?: { force?: boolean }) => {
 }
 
 const refreshTodayStatsBatch = async () => {
+  const reqSeq = ++todayStatsReqSeq.value
   // Why this checks both columns:
   // - today_stats column shows dedicated today's metrics.
   // - usage column also embeds today's stats for Key/Bedrock rows.
@@ -951,7 +953,6 @@ const refreshTodayStatsBatch = async () => {
   }
 
   const accountIDs = accounts.value.map(account => account.id)
-  const reqSeq = ++todayStatsReqSeq.value
   if (accountIDs.length === 0) {
     todayStatsByAccountId.value = {}
     todayStatsError.value = null
@@ -1120,7 +1121,7 @@ const toggleColumn = (key: string) => {
     hiddenColumns.add(key)
   }
   saveColumnsToStorage()
-  if ((key === 'today_stats' || key === 'usage') && wasHidden) {
+  if ((key === 'today_stats' || key === 'usage') && (wasHidden || (hiddenColumns.has('today_stats') && hiddenColumns.has('usage')))) {
     refreshTodayStatsBatch().catch((error) => {
       console.error('Failed to load account today stats after showing column:', error)
     })
@@ -1282,6 +1283,10 @@ const applyUpstreamBillingRateSnapshots = async (
   if (result.total !== pagination.total || !sameAccountIDOrder(nextIDs, currentIDs)) {
     try {
       await load({ refreshTodayStats: false })
+      const previousIDs = new Set(currentIDs)
+      if (accounts.value.some(account => !previousIDs.has(account.id))) {
+        await refreshTodayStatsBatch()
+      }
     } catch (error) {
       console.error('Failed to reconcile upstream billing sort:', error)
     }

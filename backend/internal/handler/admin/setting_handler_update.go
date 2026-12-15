@@ -353,6 +353,9 @@ type UpdateSettingsRequest struct {
 	// Subscription feature switch (user-facing subscription surface; see SettingKeySubscriptionEnabled)
 	SubscriptionEnabled *bool `json:"subscription_enabled"`
 
+	UsageShowCacheRate        *bool `json:"usage_show_cache_rate"`
+	UsageShowCacheRateToUsers *bool `json:"usage_show_cache_rate_to_users"`
+
 	// Model Plaza feature switches + description
 	ModelPlazaEnabled     *bool   `json:"model_plaza_enabled"`
 	ModelPlazaRequireAuth *bool   `json:"model_plaza_require_auth"`
@@ -503,6 +506,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	auditReq := settingsAuditRequest(req)
 	omitted := omittedSettingKeys(sentFields)
+	if req.UsageShowCacheRate == nil {
+		omitted[service.SettingKeyUsageShowCacheRate] = struct{}{}
+	}
+	if req.UsageShowCacheRateToUsers == nil {
+		omitted[service.SettingKeyUsageShowCacheRateToUsers] = struct{}{}
+	}
 
 	previousSettings, err := h.settingService.GetAllSettings(c.Request.Context())
 	if err != nil {
@@ -1978,6 +1987,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.AvailableChannelsEnabled
 		}(),
+		UsageShowCacheRate:        boolValueOrDefault(req.UsageShowCacheRate, previousSettings.UsageShowCacheRate),
+		UsageShowCacheRateToUsers: boolValueOrDefault(req.UsageShowCacheRateToUsers, previousSettings.UsageShowCacheRateToUsers),
+
 		SubscriptionEnabled: func() bool {
 			if req.SubscriptionEnabled != nil {
 				return *req.SubscriptionEnabled
@@ -2443,6 +2455,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 
 		AvailableChannelsEnabled: updatedSettings.AvailableChannelsEnabled,
 		SubscriptionEnabled:      updatedSettings.SubscriptionEnabled,
+
+		UsageShowCacheRate:        updatedSettings.UsageShowCacheRate,
+		UsageShowCacheRateToUsers: updatedSettings.UsageShowCacheRateToUsers,
 
 		ModelPlazaEnabled:       updatedSettings.ModelPlazaEnabled,
 		ModelPlazaRequireAuth:   updatedSettings.ModelPlazaRequireAuth,

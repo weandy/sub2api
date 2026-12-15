@@ -588,6 +588,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.SubscriptionEnabled != after.SubscriptionEnabled {
 		changed = append(changed, "subscription_enabled")
 	}
+	if before.UsageShowCacheRate != after.UsageShowCacheRate {
+		changed = append(changed, service.SettingKeyUsageShowCacheRate)
+	}
+	if before.UsageShowCacheRateToUsers != after.UsageShowCacheRateToUsers {
+		changed = append(changed, service.SettingKeyUsageShowCacheRateToUsers)
+	}
 	if before.ModelPlazaEnabled != after.ModelPlazaEnabled {
 		changed = append(changed, "model_plaza_enabled")
 	}

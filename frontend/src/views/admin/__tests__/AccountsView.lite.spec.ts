@@ -3,6 +3,7 @@ import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 
 import AccountsView from '../AccountsView.vue'
+import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
 
 const {
@@ -186,6 +187,89 @@ describe('admin AccountsView lite account list', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it('CacheRate distributes mixed rows once, skips hidden columns and refreshes even after 304', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(window, 'matchMedia').mockImplementation(() => ({
+      matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn()
+    }) as unknown as MediaQueryList)
+    const key = { ...listRow, id: 43, type: 'apikey' }
+    listAccounts.mockResolvedValue({ items: [{ ...listRow, platform: 'anthropic' }, key], total: 2, pages: 1 })
+    const stats = (average: number) => {
+      const sample = { n: 3, avg_pct: average, weighted_pct: 1, input_tokens: 99, cache_read_tokens: 1, cache_creation_tokens: 0 }
+      return { requests: 3, cost: 1, tokens: 100, cache_rate: { last_60m: sample, today: sample } }
+    }
+    getBatchTodayStats.mockResolvedValue({ stats: { 42: stats(50), 43: stats(75) } })
+    const wrapper = mountView(true, true)
+    const view = wrapper.vm as any
+    try {
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(1)
+      await flushPromises()
+      expect(view.hiddenColumns.has('today_stats')).toBe(true)
+      expect(getBatchTodayStats).toHaveBeenCalledTimes(1)
+      expect(getBatchTodayStats).toHaveBeenCalledWith([42, 43])
+      expect(wrapper.findAllComponents(AccountUsageCell).map(cell => cell.props('todayStats'))).toEqual([stats(50), stats(75)])
+      expect(getBatchUsage).toHaveBeenCalledTimes(1)
+      view.toggleColumn('usage')
+      await view.refreshTodayStatsBatch()
+      expect(getBatchTodayStats).toHaveBeenCalledTimes(1)
+      view.toggleColumn('usage')
+      await flushPromises()
+      expect(getBatchTodayStats).toHaveBeenCalledTimes(2)
+      await view.refreshAccountsIncrementally()
+      expect(getBatchTodayStats).toHaveBeenCalledTimes(3)
+      expect(getBatchUsage).toHaveBeenCalledTimes(1)
+      getBatchTodayStats.mockRejectedValueOnce(new Error('stats failure'))
+      await view.refreshTodayStatsBatch()
+      await flushPromises()
+      const cell = wrapper.getComponent(AccountUsageCell)
+      expect(cell.props('todayStatsError')).toBe(true)
+      expect(cell.props('todayStats')).toEqual(stats(50))
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('CacheRate discards stale pages and hidden responses, reconciles only new billing IDs', async () => {
+    const wrapper = mountView()
+    const view = wrapper.vm as any
+    try {
+      await flushPromises()
+      let finish!: (value: unknown) => void
+      const pending = () => new Promise(resolve => { finish = resolve })
+      getBatchTodayStats.mockReturnValueOnce(pending())
+      const old = view.refreshTodayStatsBatch()
+      view.toggleColumn('usage')
+      finish({ stats: { 42: { requests: 123 } } })
+      await old
+      expect(view.todayStatsByAccountId['42'].requests).not.toBe(123)
+      view.toggleColumn('usage')
+      await flushPromises()
+      getBatchTodayStats.mockReturnValueOnce(pending())
+      const late = view.refreshTodayStatsBatch()
+      listAccounts.mockResolvedValue({ items: [{ ...listRow, id: 44 }], total: 2, pages: 2 })
+      view.handlePageChange(2)
+      await flushPromises()
+      finish({ stats: { 42: { requests: 123 } } })
+      await late
+      expect(Object.keys(view.todayStatsByAccountId)).toEqual(['44'])
+      getBatchTodayStats.mockClear()
+      listAccounts.mockResolvedValue({ items: [listRow, { ...listRow, id: 44 }], total: 2, pages: 1 })
+      await view.applyUpstreamBillingRateSnapshots({ items: [{ account_id: 42 }, { account_id: 44 }], total: 2 })
+      expect(getBatchTodayStats).toHaveBeenCalledTimes(1)
+      expect(getBatchTodayStats).toHaveBeenCalledWith([42, 44])
+      listAccounts.mockResolvedValue({ items: [{ ...listRow, id: 44 }, listRow], total: 2, pages: 1 })
+      await view.applyUpstreamBillingRateSnapshots({ items: [{ account_id: 44 }, { account_id: 42 }], total: 2 })
+      expect(getBatchTodayStats).toHaveBeenCalledTimes(1)
+      listAccounts.mockResolvedValue({ items: [], total: 0, pages: 0 })
+      await view.load()
+      expect(view.todayStatsByAccountId).toEqual({})
+      expect(getBatchTodayStats).toHaveBeenCalledTimes(1)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('loads proxies with account counts and passes them to create and edit modals', async () => {

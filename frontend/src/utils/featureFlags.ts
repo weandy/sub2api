@@ -94,6 +94,16 @@ function defineFlag<K extends keyof PublicSettings>(
  * public-settings-driven switch; see the "Adding a new flag" checklist above.
  */
 export const FeatureFlags = {
+  usageShowCacheRate: defineFlag({
+    key: 'usage_show_cache_rate',
+    mode: 'opt-out',
+    label: 'Usage Cache Rate',
+  }),
+  usageShowCacheRateToUsers: defineFlag({
+    key: 'usage_show_cache_rate_to_users',
+    mode: 'opt-in',
+    label: 'User Usage Cache Rate',
+  }),
   channelMonitor: defineFlag({
     key: 'channel_monitor_enabled',
     mode: 'opt-out',
@@ -152,6 +162,14 @@ export type RegisteredFeatureFlag = keyof typeof FeatureFlags
 export function isFeatureFlagEnabled(flag: FeatureFlagDefinition): boolean {
   const appStore = useAppStore()
   return resolveFeatureFlag(appStore.cachedPublicSettings, flag)
+}
+
+export function resolveUsageCacheRateVisibility(
+  settings: Partial<PublicSettings> | null | undefined,
+  view: 'admin' | 'user',
+): boolean {
+  return resolveFeatureFlag(settings, FeatureFlags.usageShowCacheRate) &&
+    (view === 'admin' || resolveFeatureFlag(settings, FeatureFlags.usageShowCacheRateToUsers))
 }
 
 /**

@@ -31,7 +31,7 @@ func (r *upstreamErrorUsageLogRepoStub) GetAccountTodayStats(context.Context, in
 	return &usagestats.AccountStats{Requests: 3}, nil
 }
 
-func (r *upstreamErrorUsageLogRepoStub) GetAccountUsageStats(context.Context, int64, time.Time, time.Time) (*usagestats.AccountUsageStatsResponse, error) {
+func (r *upstreamErrorUsageLogRepoStub) GetAccountUsageStats(context.Context, int64, time.Time, time.Time, time.Time) (*usagestats.AccountUsageStatsResponse, error) {
 	return r.usageStats, nil
 }
 
@@ -47,6 +47,37 @@ func (r *upstreamErrorUsageLogRepoStub) GetAccountDailyUpstreamErrorCounts(conte
 }
 
 type opsMonitoringStatusStub bool
+
+type monitoredCacheRateRepo struct{ upstreamErrorUsageLogRepoStub }
+
+func (repo *monitoredCacheRateRepo) GetAccountTodayStatsBatch(context.Context, []int64, time.Time) (map[int64]*usagestats.AccountStats, error) {
+	return repo.windowStats, nil
+}
+
+func TestCacheRateUpstreamErrorIndependence(t *testing.T) {
+	asOf := time.Date(2026, 12, 15, 0, 20, 0, 0, timezone.Location())
+	rates := &usagestats.AccountCacheRate{Last60m: usagestats.CacheRateStats{N: 2}}
+	for _, test := range []struct {
+		enabled bool
+		err     error
+	}{{true, nil}, {false, nil}, {true, errors.New("ops failure")}} {
+		repo := &monitoredCacheRateRepo{}
+		repo.windowStats = map[int64]*usagestats.AccountStats{1: {CacheRate: rates}}
+		repo.errorsErr = test.err
+		svc := &AccountUsageService{usageLogRepo: repo, opsMonitoring: opsMonitoringStatusStub(test.enabled)}
+		result, err := svc.GetTodayStatsBatchAt(context.Background(), []int64{1}, asOf)
+		require.NoError(t, err)
+		require.Equal(t, rates, result[1].CacheRate)
+		if test.enabled {
+			require.Equal(t, timezone.StartOfDay(asOf), repo.batchStartAt)
+		}
+		if test.enabled && test.err == nil {
+			require.Zero(t, *result[1].UpstreamErrors)
+		} else {
+			require.Nil(t, result[1].UpstreamErrors)
+		}
+	}
+}
 
 func (s opsMonitoringStatusStub) IsMonitoringEnabled(context.Context) bool { return bool(s) }
 
@@ -98,6 +129,22 @@ func TestGetTodayStats_UpstreamErrorQueryFailureKeepsUsageStats(t *testing.T) {
 	require.Nil(t, result.UpstreamErrors)
 }
 
+func TestCacheRateSummaryErrorOnlyDay(t *testing.T) {
+	day := time.Date(2025, 1, 15, 0, 0, 0, 0, timezone.Location())
+	rates := &usagestats.AccountCacheRate{Period: &usagestats.CacheRateStats{}}
+	repo := &upstreamErrorUsageLogRepoStub{
+		usageStats:  &usagestats.AccountUsageStatsResponse{Summary: usagestats.AccountUsageSummary{CacheRate: rates, ActualDaysUsed: 1}},
+		dailyCounts: map[string]int64{"2025-01-15": 7},
+	}
+	svc := &AccountUsageService{usageLogRepo: repo, opsMonitoring: opsMonitoringStatusStub(true)}
+	stats, err := svc.GetAccountUsageStats(context.Background(), 1, day, day.AddDate(0, 0, 1), day.Add(time.Minute))
+	require.NoError(t, err)
+	require.Nil(t, stats.Summary.Today)
+	require.Equal(t, rates, stats.Summary.CacheRate)
+	require.Equal(t, int64(7), *stats.Summary.TodayUpstreamErrors)
+	require.Equal(t, 1, stats.Summary.ActualDaysUsed)
+}
+
 func TestGetAccountUsageStats_MergesDailyUpstreamErrors(t *testing.T) {
 	today := timezone.Now().Format("2006-01-02")
 	yesterday := timezone.Now().AddDate(0, 0, -1).Format("2006-01-02")
@@ -116,7 +163,8 @@ func TestGetAccountUsageStats_MergesDailyUpstreamErrors(t *testing.T) {
 	}
 	svc := &AccountUsageService{usageLogRepo: repo, opsMonitoring: opsMonitoringStatusStub(true)}
 
-	stats, err := svc.GetAccountUsageStats(context.Background(), 1, time.Now().AddDate(0, 0, -3), time.Now())
+	now := timezone.Now()
+	stats, err := svc.GetAccountUsageStats(context.Background(), 1, now.AddDate(0, 0, -3), now, now)
 	require.NoError(t, err)
 	require.Len(t, stats.History, 3)
 
@@ -144,7 +192,8 @@ func TestGetAccountUsageStats_OmitsUpstreamErrorsWhenMonitoringDisabled(t *testi
 	}
 	svc := &AccountUsageService{usageLogRepo: repo, opsMonitoring: opsMonitoringStatusStub(false)}
 
-	stats, err := svc.GetAccountUsageStats(context.Background(), 1, time.Now().AddDate(0, 0, -3), time.Now())
+	now := timezone.Now()
+	stats, err := svc.GetAccountUsageStats(context.Background(), 1, now.AddDate(0, 0, -3), now, now)
 	require.NoError(t, err)
 	require.Zero(t, repo.dailyCalls)
 	require.Len(t, stats.History, 1)

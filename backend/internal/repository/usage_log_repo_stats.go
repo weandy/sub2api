@@ -334,6 +334,95 @@ func (r *usageLogRepository) GetAccountWindowStats(ctx context.Context, accountI
 	return stats, nil
 }
 
+const cacheRateWindowColumns = `
+       COUNT(*) FILTER (WHERE ok_60m) AS n_60m,
+       (AVG(100.0 * rd / NULLIF(den, 0)) FILTER (WHERE ok_60m))::double precision AS avg_60m,
+       (100.0 * (SUM(rd) FILTER (WHERE ok_60m)) /
+           NULLIF(SUM(den) FILTER (WHERE ok_60m), 0))::double precision AS weighted_60m,
+       COALESCE(SUM(rd) FILTER (WHERE ok_60m), 0) AS read_60m,
+       COALESCE(SUM(wr) FILTER (WHERE ok_60m), 0) AS write_60m,
+       COALESCE(SUM(inp) FILTER (WHERE ok_60m), 0) AS input_60m,
+       COUNT(*) FILTER (WHERE ok_today) AS n_today,
+       (AVG(100.0 * rd / NULLIF(den, 0)) FILTER (WHERE ok_today))::double precision AS avg_today,
+       (100.0 * (SUM(rd) FILTER (WHERE ok_today)) /
+           NULLIF(SUM(den) FILTER (WHERE ok_today), 0))::double precision AS weighted_today,
+       COALESCE(SUM(rd) FILTER (WHERE ok_today), 0) AS read_today,
+       COALESCE(SUM(wr) FILTER (WHERE ok_today), 0) AS write_today,
+       COALESCE(SUM(inp) FILTER (WHERE ok_today), 0) AS input_today`
+
+func cacheRateScanTargets(dest []any, windows ...*usagestats.CacheRateStats) []any {
+	for _, window := range windows {
+		dest = append(dest, &window.N, &window.AvgPct, &window.WeightedPct, &window.CacheReadTokens, &window.CacheCreationTokens, &window.InputTokens)
+	}
+	return dest
+}
+
+func (r *usageLogRepository) GetAccountTodayStatsBatch(ctx context.Context, accountIDs []int64, asOf time.Time) (result map[int64]*usagestats.AccountStats, err error) {
+	result = make(map[int64]*usagestats.AccountStats, len(accountIDs))
+	if len(accountIDs) == 0 {
+		return result, nil
+	}
+	const query = `
+WITH base AS (
+    SELECT account_id, created_at,
+           COALESCE(input_tokens, 0) AS inp,
+           COALESCE(cache_read_tokens, 0) AS rd,
+           COALESCE(cache_creation_tokens, 0) AS wr,
+           COALESCE(output_tokens, 0) AS out_tok,
+           COALESCE(image_count, 0) = 0 AS no_image,
+           COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1) AS account_cost,
+           total_cost, actual_cost
+    FROM usage_logs
+    WHERE account_id = ANY($1::bigint[])
+      AND created_at >= LEAST($2::timestamptz, $3::timestamptz)
+), measured AS (
+    SELECT base.*, inp::numeric + rd + wr AS den
+    FROM base
+), marked AS (
+    SELECT measured.*,
+           created_at >= $2 AS in_day,
+           no_image AND den > 0 AND created_at >= $3 AND created_at < $4::timestamptz AS ok_60m,
+           no_image AND den > 0 AND created_at >= $2 AND created_at < $4::timestamptz AS ok_today
+    FROM measured
+)
+SELECT account_id,
+       COUNT(*) FILTER (WHERE in_day) AS requests,
+       COALESCE(SUM(inp::bigint + out_tok + wr + rd) FILTER (WHERE in_day), 0)::bigint AS tokens,
+       COALESCE(SUM(account_cost) FILTER (WHERE in_day), 0) AS cost,
+       COALESCE(SUM(total_cost) FILTER (WHERE in_day), 0) AS standard_cost,
+       COALESCE(SUM(actual_cost) FILTER (WHERE in_day), 0) AS user_cost,` + cacheRateWindowColumns + `
+FROM marked
+GROUP BY account_id`
+	rows, err := r.sql.QueryContext(ctx, query, pq.Array(accountIDs), timezone.StartOfDay(asOf), asOf.Add(-time.Hour), asOf)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			result, err = nil, closeErr
+		}
+	}()
+	for rows.Next() {
+		var accountID int64
+		rates := &usagestats.AccountCacheRate{}
+		stats := &usagestats.AccountStats{CacheRate: rates}
+		dest := []any{&accountID, &stats.Requests, &stats.Tokens, &stats.Cost, &stats.StandardCost, &stats.UserCost}
+		if err := rows.Scan(cacheRateScanTargets(dest, &rates.Last60m, &rates.Today)...); err != nil {
+			return nil, err
+		}
+		result[accountID] = stats
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, id := range accountIDs {
+		if result[id] == nil {
+			result[id] = &usagestats.AccountStats{CacheRate: &usagestats.AccountCacheRate{}}
+		}
+	}
+	return result, nil
+}
+
 // GetAccountWindowStatsBatch 批量获取同一窗口起点下多个账号的统计数据。
 // 返回 map[accountID]*AccountStats，未命中的账号会返回零值统计，便于上层直接复用。
 func (r *usageLogRepository) GetAccountWindowStatsBatch(ctx context.Context, accountIDs []int64, startTime time.Time) (map[int64]*usagestats.AccountStats, error) {
@@ -982,7 +1071,7 @@ func (r *usageLogRepository) GetUpstreamEndpointStatsWithFilters(ctx context.Con
 }
 
 // GetAccountUsageStats returns comprehensive usage statistics for an account over a time range
-func (r *usageLogRepository) GetAccountUsageStats(ctx context.Context, accountID int64, startTime, endTime time.Time) (resp *AccountUsageStatsResponse, err error) {
+func (r *usageLogRepository) GetAccountUsageStats(ctx context.Context, accountID int64, startTime, endTime, asOf time.Time) (resp *AccountUsageStatsResponse, err error) {
 	daysCount := int(endTime.Sub(startTime).Hours()/24) + 1
 	if daysCount <= 0 {
 		daysCount = 30
@@ -1066,13 +1155,47 @@ func (r *usageLogRepository) GetAccountUsageStats(ctx context.Context, accountID
 		actualDaysUsed = 1
 	}
 
-	avgQuery := "SELECT COALESCE(AVG(duration_ms), 0) as avg_duration_ms FROM usage_logs WHERE account_id = $1 AND created_at >= $2 AND created_at < $3"
+	const avgQuery = `
+WITH base AS (
+    SELECT created_at, duration_ms,
+           COALESCE(input_tokens, 0) AS inp,
+           COALESCE(cache_read_tokens, 0) AS rd,
+           COALESCE(cache_creation_tokens, 0) AS wr,
+           COALESCE(image_count, 0) = 0 AS no_image
+    FROM usage_logs
+    WHERE account_id = $1
+      AND created_at >= LEAST($2::timestamptz, $3::timestamptz, $5::timestamptz)
+      AND created_at < $6::timestamptz
+), measured AS (
+    SELECT base.*, inp::numeric + rd + wr AS den
+    FROM base
+), marked AS (
+    SELECT measured.*,
+           created_at >= $5 AS in_period,
+           no_image AND den > 0 AND created_at >= $3 AND created_at < $4::timestamptz AS ok_60m,
+           no_image AND den > 0 AND created_at >= $2 AND created_at < $4::timestamptz AS ok_today,
+           no_image AND den > 0 AND created_at >= $5 AND created_at < $4::timestamptz AS ok_period
+    FROM measured
+)
+SELECT COALESCE(AVG(duration_ms) FILTER (WHERE in_period), 0) AS avg_duration_ms,` + cacheRateWindowColumns + `,
+       COUNT(*) FILTER (WHERE ok_period) AS n_period,
+       (AVG(100.0 * rd / NULLIF(den, 0)) FILTER (WHERE ok_period))::double precision AS avg_period,
+       (100.0 * (SUM(rd) FILTER (WHERE ok_period)) /
+           NULLIF(SUM(den) FILTER (WHERE ok_period), 0))::double precision AS weighted_period,
+       COALESCE(SUM(rd) FILTER (WHERE ok_period), 0) AS read_period,
+       COALESCE(SUM(wr) FILTER (WHERE ok_period), 0) AS write_period,
+       COALESCE(SUM(inp) FILTER (WHERE ok_period), 0) AS input_period
+FROM marked`
 	var avgDuration float64
-	if err := scanSingleRow(ctx, r.sql, avgQuery, []any{accountID, startTime, endTime}, &avgDuration); err != nil {
+	rates := &usagestats.AccountCacheRate{Period: &usagestats.CacheRateStats{}}
+	args := []any{accountID, timezone.StartOfDay(asOf), asOf.Add(-time.Hour), asOf, startTime, endTime}
+	dest := cacheRateScanTargets([]any{&avgDuration}, &rates.Last60m, &rates.Today, rates.Period)
+	if err := scanSingleRow(ctx, r.sql, avgQuery, args, dest...); err != nil {
 		return nil, err
 	}
 
 	summary := AccountUsageSummary{
+		CacheRate:         rates,
 		Days:              daysCount,
 		ActualDaysUsed:    actualDaysUsed,
 		TotalCost:         totalAccountCost,
@@ -1087,7 +1210,7 @@ func (r *usageLogRepository) GetAccountUsageStats(ctx context.Context, accountID
 		AvgDurationMs:     avgDuration,
 	}
 
-	todayStr := timezone.Now().Format("2006-01-02")
+	todayStr := asOf.In(timezone.Location()).Format("2006-01-02")
 	for i := range history {
 		if history[i].Date == todayStr {
 			summary.Today = &struct {

@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -224,7 +226,10 @@ func TestScopedAdminBatchAuthorizationPrecedesETag(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc := &scopedStatisticsAccounts{accounts: map[int64]*service.Account{1: {ID: 1, Platform: "openai", Type: "oauth", GroupIDs: []int64{1}}, 2: {ID: 2, Platform: "openai", Type: "oauth", GroupIDs: []int64{2}}}}
 	h := &AccountHandler{adminService: svc}
-	cached := accountTodayStatsBatchCache.Set(buildAccountTodayStatsBatchCacheKey([]int64{1, 2}), gin.H{"stats": "CACHE_SECRET"})
+	cached := accountTodayStatsBatchCache.Set(buildAccountTodayStatsBatchCacheKey([]int64{1, 2}), accountTodayStatsSnapshot{
+		Stats:    map[int64]*service.WindowStats{1: {Requests: 987654321, CacheRate: &usagestats.AccountCacheRate{}}, 2: {CacheRate: &usagestats.AccountCacheRate{}}},
+		dayStart: timezone.Today(),
+	})
 	r := gin.New()
 	r.Use(func(c *gin.Context) { statisticsContext(c, "accounts.stats.read") })
 	r.Use(h.ScopedAdminKeyAccounts)
@@ -236,4 +241,5 @@ func TestScopedAdminBatchAuthorizationPrecedesETag(t *testing.T) {
 	require.Equal(t, 404, w.Code, w.Body.String())
 	require.Empty(t, w.Header().Get("ETag"))
 	require.NotContains(t, w.Body.String(), "CACHE_SECRET")
+	require.NotContains(t, w.Body.String(), "987654321")
 }

@@ -93,7 +93,9 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => localizedMessages[locale][key] ?? messages[key] ?? key,
+      t: (key: string, args?: Record<string, string>) => key === 'usage.cacheRateFormula' && args
+        ? `${args.read} / (${args.input} + ${args.read} + ${args.creation}) = ${args.rate}`
+        : localizedMessages[locale][key] ?? messages[key] ?? key,
     }),
   }
 })
@@ -145,6 +147,40 @@ const baseImageRow = {
 }
 
 describe('admin UsageTable tooltip', () => {
+  it('CacheRate adds a reactive fourth line and cleans up formula and exclusion details', async () => {
+    const row = { ...baseImageRow, image_count: 0, input_tokens: 1280, cache_read_tokens: 98400, cache_creation_tokens: 2100 }
+    const wrapper = mount(UsageTable, {
+      props: { data: [row], columns: [] },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+    const grid = wrapper.get('[data-testid="output-tps"]').element.parentElement!
+    expect(grid.children.length).toBe(6)
+    expect(grid.parentElement!.classList.contains('items-stretch')).toBe(true)
+    await wrapper.setProps({ showCacheRate: true })
+    const cell = wrapper.get('[data-testid="usage-cache-rate"]')
+    expect(grid.children[7]).toBe(cell.element)
+    expect(cell.text()).toBe('96.7%')
+    await cell.trigger('mouseenter')
+    expect(wrapper.get('[role="tooltip"]').text()).toContain('98,400 / (1,280 + 98,400 + 2,100) = 96.7%')
+    await cell.trigger('mouseleave')
+    expect(wrapper.find('[role="tooltip"]').exists()).toBe(false)
+    await cell.trigger('focus')
+    expect(wrapper.find('[role="tooltip"]').exists()).toBe(true)
+    await cell.trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('[role="tooltip"]').exists()).toBe(false)
+    await cell.trigger('focus')
+    await wrapper.setProps({ data: [baseImageRow] })
+    expect(wrapper.find('[role="tooltip"]').exists()).toBe(false)
+    const image = wrapper.get('[data-testid="usage-cache-rate"]')
+    expect(image.text()).toBe('-')
+    await image.trigger('focus')
+    expect(wrapper.get('[role="tooltip"]').text()).toContain('usage.cacheRateImageExcluded')
+    await wrapper.setProps({ showCacheRate: false })
+    expect(wrapper.find('[role="tooltip"]').exists()).toBe(false)
+    expect(grid.children.length).toBe(6)
+    wrapper.unmount()
+  })
+
   it('shows the two OpenAI cache-write buckets without Anthropic lifetime labels', async () => {
     const row = { ...baseImageRow, image_count: 0, billing_mode: 'token', cache_creation_tokens: 2399, cache_creation_30m_tokens: 9, cache_creation_12h_tokens: 2390 }
     const wrapper = mount(UsageTable, {

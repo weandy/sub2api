@@ -89,8 +89,10 @@ vi.mock('@/api/admin/ops', () => ({
   listErrorLogs,
 }))
 
+const cacheSettings = ref<Record<string, boolean>>({})
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
+    get cachedPublicSettings() { return cacheSettings.value },
     showError: vi.fn(),
     showWarning: vi.fn(),
     showSuccess: vi.fn(),
@@ -808,6 +810,7 @@ describe('admin UsageView Excel export', () => {
 		getSnapshotV2.mockReset().mockResolvedValue({ trend: [], models: [], groups: [] })
 		getModelStats.mockReset().mockResolvedValue({ models: [] })
 		aoaToSheet.mockClear()
+		cacheSettings.value = {}
 		sheetAddAoa.mockClear()
 		saveAs.mockClear()
 		xlsxWrite.mockClear()
@@ -815,6 +818,27 @@ describe('admin UsageView Excel export', () => {
 
 	afterEach(() => {
 		vi.useRealTimers()
+	})
+
+	it.each([undefined, false, true])('CacheRate Excel snapshots the switch across pages: %s', async (master) => {
+		if (master !== undefined) cacheSettings.value = { usage_show_cache_rate: master, usage_show_cache_rate_to_users: true }
+		exportList.mockImplementationOnce(async () => {
+			cacheSettings.value = { usage_show_cache_rate: master === false }
+			return { items: Array(100).fill({ input_tokens: 1, cache_read_tokens: 1 }), total: 101 }
+		}).mockResolvedValueOnce({ items: [{ image_count: 1 }], total: 101 })
+		const wrapper = mountRouteFilteredUsageView()
+		await (wrapper.vm as any).exportToExcel()
+		const headers = aoaToSheet.mock.calls[0][0][0]
+		const index = headers.indexOf('admin.usage.cacheCreationTokens') + 1
+		expect(headers.includes('usage.cacheRate')).toBe(master !== false)
+		expect(headers[index + Number(master !== false)]).toBe('admin.usage.inputCost')
+		expect(sheetAddAoa).toHaveBeenCalledTimes(2)
+		for (const [page, call] of sheetAddAoa.mock.calls.entries()) {
+			const row = call[1][0]
+			expect(row).toHaveLength(headers.length)
+			if (master !== false) expect(row[index]).toBe(page ? '-' : '50.0%')
+		}
+		wrapper.unmount()
 	})
 
 	it('exports requested, sent, response, and mismatch as separate admin columns', async () => {
