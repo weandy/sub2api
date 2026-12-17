@@ -1830,7 +1830,8 @@ func ChatCompletionsChunkToResponsesEvents(
 						OutputIndex: state.RefusalIndex, Item: &item,
 					}),
 					chatToResponsesEvent(state, "response.content_part.added", &ResponsesStreamEvent{
-						OutputIndex: state.RefusalIndex, ItemID: state.RefusalItemID, Part: &ResponsesContentPart{Type: "refusal"},
+						OutputIndex: state.RefusalIndex, ItemID: state.RefusalItemID,
+						Part: &ResponsesContentPart{Type: "refusal"},
 					}),
 				)
 			}
@@ -1839,6 +1840,7 @@ func ChatCompletionsChunkToResponsesEvents(
 				OutputIndex: state.RefusalIndex, ItemID: state.RefusalItemID, Delta: *refusal,
 			}))
 		}
+
 		for _, toolCall := range choice.Delta.ToolCalls {
 			idx := chatToolCallSlot(state, toolCall)
 			stored, ok := state.ToolCalls[idx]
@@ -2065,6 +2067,8 @@ func synthesizeChatReasoningFallbackMessage(state *ChatCompletionsToResponsesStr
 	if state == nil ||
 		!canSynthesizeChatReasoning(state.FinishReason, state.RefusalItemID != "") ||
 		state.MessageItemID != "" ||
+		state.RefusalItemID != "" ||
+		state.FinishReason == "content_filter" ||
 		state.Text.Len() > 0 ||
 		state.Reasoning.Len() == 0 ||
 		len(state.ToolCalls) > 0 {
@@ -2285,8 +2289,13 @@ func closeChatToolItems(state *ChatCompletionsToResponsesStreamState) []Response
 }
 
 func (state *ChatCompletionsToResponsesStreamState) refusalItem(status string) ResponsesOutput {
-	return ResponsesOutput{Type: "message", ID: state.RefusalItemID, Role: "assistant", Status: status,
-		Content: []ResponsesContentPart{{Type: "refusal", Refusal: state.Refusal.String()}}}
+	return ResponsesOutput{
+		Type:    "message",
+		ID:      state.RefusalItemID,
+		Role:    "assistant",
+		Status:  status,
+		Content: []ResponsesContentPart{{Type: "refusal", Refusal: state.Refusal.String()}},
+	}
 }
 
 func (state *ChatCompletionsToResponsesStreamState) chatOutput() []ResponsesOutput {
@@ -2322,6 +2331,7 @@ func (state *ChatCompletionsToResponsesStreamState) chatOutput() []ResponsesOutp
 			Status: "completed",
 		}
 	}
+
 	for i := 0; i < len(state.ToolCalls); i++ {
 		toolCall, ok := state.ToolCalls[i]
 		if !ok || toolCall == nil {

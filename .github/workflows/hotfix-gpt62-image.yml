@@ -116,7 +116,7 @@ jobs:
         id: patch
         env:
           UPSTREAM_TAG: ${{ needs.plan.outputs.tag }}
-          PATCH_BASE_SHA: 'b0d97176144fddc6e860a011bb43e10397650165'
+          PATCH_BASE_SHA: 'bbdd6de93857a7c3c1a678488f9a963ba4406896'
         run: |
           set -euo pipefail
           git -C hotfix-repo diff --binary "${PATCH_BASE_SHA}" HEAD -- backend/ frontend/ > "$RUNNER_TEMP/gpt62-hotfix.patch"
@@ -149,7 +149,8 @@ jobs:
         env:
           CGO_ENABLED: '0'
         run: |
-          go test -count=1 -v ./internal/service -run 'TestGPT62_|TestHasCodexDeveloperPrefix'
+          go test -tags=unit -count=1 -v ./internal/service -run 'TestResponsesCacheableCodexDefaults|TestApplyCodexOAuthTransform_GPT62And63|TestForwardAsChatCompletions_OAuthGPT62And63|TestCCStream|TestScanCCStream|TestForwardResponses_ChatFallbackStreamIdleTimeout|TestForwardAsRawChatCompletions_StreamIdle'
+          go test -count=1 ./internal/pkg/apicompat -run 'TestChatToResponses'
           go test -count=1 ./internal/service -run 'TestApplyCodexOAuth|TestOpenAIChatCompletions|TestOpenAIGateway'
           go test -count=1 ./internal/service -run 'TestContentModeration|TestAdminNotification|TestRiskAdmin|TestNotificationEmailRiskAdmin'
           go test -count=1 ./internal/handler/admin ./internal/repository ./internal/server/routes ./internal/server/middleware -run 'AdminNotification|ContentModeration|AuditLog|CORS'

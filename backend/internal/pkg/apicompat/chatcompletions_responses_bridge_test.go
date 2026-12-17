@@ -297,7 +297,6 @@ func TestChatToResponsesStreamsRefusal(t *testing.T) {
 	require.Equal(t, "content_filter", terminal.Response.IncompleteDetails.Reason)
 	require.Equal(t, []ResponsesContentPart{{Type: "refusal", Refusal: first + rest}}, message.Content)
 }
-
 func TestChatToResponsesReasoningAndRefusal(t *testing.T) {
 	for _, finish := range []string{"length", "content_filter", "", "stop"} {
 		for _, text := range []string{"", "real"} {

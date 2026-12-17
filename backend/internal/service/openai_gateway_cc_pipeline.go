@@ -316,8 +316,11 @@ type ccStreamScanState struct {
 	Usage OpenAIUsage
 	// FirstTokenMs 为首个实际输出 chunk（排除 usage-only chunk）的到达时延。
 	FirstTokenMs *int
-	Terminal     openAIRawStreamTerminalState
-	// Err 为 scanner 读错误（客户端 context 取消不属于此类，会原样带出）。
+	Terminal openAIRawStreamTerminalState
+	// SawDone 表示上游发出了 [DONE] 哨兵。
+	SawDone bool
+	// Err 为 scanner 读错误或读间隔超时 errAnthropicNativeStreamIdle（客户端
+	// context 取消不属于此类，会原样带出）。
 	// 非 nil 时调用方必须跳过 finalize 并返回 usage-incomplete 错误，避免
 	// 把上游截断伪装成正常收尾。
 	Err error
@@ -337,11 +340,15 @@ func (s *OpenAIGatewayService) scanCCStream(
 	requestID string,
 	startTime time.Time,
 	emit func(*apicompat.ChatCompletionsChunk),
-	keepalive func() error,
+	keepalive ...func() error,
 ) ccStreamScanState {
 	var st ccStreamScanState
 
 	idle, heartbeat := ccStreamIntervals(s.cfg, account)
+	var beat func() error
+	if len(keepalive) > 0 {
+		beat = keepalive[0]
+	}
 	onLine := func(line string) error {
 		// Ollama Cloud DeepSeek 出站：在解析成 chunk 之前把 reasoning/thinking 归一化
 		// 成 reasoning_content，让协议转换器看到与官方 DeepSeek 完全一致的形态。
@@ -356,6 +363,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 		}
 		st.Terminal.ObserveDataLine(payload)
 		if payload == "[DONE]" {
+			st.SawDone = true
 			return nil
 		}
 		// 观察上游 CC chunk 回显的 model / service_tier（计费以回显为准）。
@@ -365,15 +373,16 @@ func (s *OpenAIGatewayService) scanCCStream(
 			observer.ObserveOpenAI([]byte(payload), "")
 		}
 
+		if usage := extractCCStreamUsage(payload); usage != nil {
+			st.Usage = *usage
+		}
+
 		var chunk apicompat.ChatCompletionsChunk
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
 			logger.L().Warn(logPrefix+": failed to parse chat stream chunk",
 				zap.String("request_id", requestID),
 			)
 			return nil
-		}
-		if usage := extractCCStreamUsage(payload); usage != nil {
-			st.Usage = *usage
 		}
 		if st.FirstTokenMs == nil && !isOpenAIChatUsageOnlyStreamChunk(payload) && chatChunkStartsResponsesOutput(&chunk) {
 			ms := int(time.Since(startTime).Milliseconds())
@@ -384,7 +393,25 @@ func (s *OpenAIGatewayService) scanCCStream(
 		}
 		return nil
 	}
-	st.Err = s.runCCStream(resp.Body, idle, heartbeat, ccStreamHooks{OnLine: onLine, Keepalive: keepalive, written: c.Writer.Size})
+	st.Err = s.runCCStream(resp.Body, idle, heartbeat, ccStreamHooks{OnLine: onLine, Keepalive: beat, written: c.Writer.Size})
+	if errors.Is(st.Err, errAnthropicNativeStreamIdle) {
+		_ = resp.Body.Close()
+		logger.L().Warn(logPrefix+": data interval timeout",
+			zap.String("request_id", requestID),
+			zap.String("model", upstreamModel),
+			zap.Duration("interval", idle),
+		)
+		if s.rateLimitService != nil && c.Request != nil {
+			s.rateLimitService.HandleStreamTimeout(c.Request.Context(), account, upstreamModel)
+		}
+	} else if err := st.Err; err != nil {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			logger.L().Warn(logPrefix+": stream read error",
+				zap.Error(err),
+				zap.String("request_id", requestID),
+			)
+		}
+	}
 	return st
 }
 

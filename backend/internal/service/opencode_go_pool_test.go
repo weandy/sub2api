@@ -130,7 +130,7 @@ func TestOpenCodeGoPoolSelectors(t *testing.T) {
 				require.EqualValues(t, 2, order[0].account.ID)
 				return
 			}
-			result, err := svc.selectAccountWithLoadAwareness(context.Background(), &group, req.Platform, req.SessionHash, req.RequestedModel, nil, false, "", false)
+			result, err := svc.selectAccountWithLoadAwareness(context.Background(), &group, req.Platform, req.SessionHash, req.RequestedModel, nil, false, "", false, OpenAIUpstreamTransportAny)
 			require.NoError(t, err)
 			require.True(t, result.Acquired)
 			defer result.ReleaseFunc()
@@ -193,7 +193,7 @@ func TestOpenCodeGoStickyOverflow(t *testing.T) {
 					require.Equal(t, !result.OpenCodeGoBorrowed, decision.StickySessionHit)
 					return result
 				}
-				result, err := svc.selectAccountWithLoadAwareness(ctx, &group, req.Platform, req.SessionHash, req.RequestedModel, nil, false, "", false)
+				result, err := svc.selectAccountWithLoadAwareness(ctx, &group, req.Platform, req.SessionHash, req.RequestedModel, nil, false, "", false, OpenAIUpstreamTransportAny)
 				require.NoError(t, err)
 				return result
 			}
@@ -522,7 +522,7 @@ func TestOpenCodeGoStickyOverflowHotToggleViaSettingService(t *testing.T) {
 					require.NoError(t, err)
 					return result
 				}
-				result, err := svc.selectAccountWithLoadAwareness(ctx, &group, req.Platform, req.SessionHash, req.RequestedModel, nil, false, "", false)
+				result, err := svc.selectAccountWithLoadAwareness(ctx, &group, req.Platform, req.SessionHash, req.RequestedModel, nil, false, "", false, OpenAIUpstreamTransportAny)
 				require.NoError(t, err)
 				return result
 			}

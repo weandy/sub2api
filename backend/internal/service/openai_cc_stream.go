@@ -11,7 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-var errCCStreamIdle = errors.New("chat stream data interval timeout")
+var errCCStreamIdle = errAnthropicNativeStreamIdle
 
 type ccStreamHooks struct {
 	OnLine     func(string) error
@@ -21,11 +21,14 @@ type ccStreamHooks struct {
 }
 
 func ccStreamIntervals(cfg *config.Config, account *Account) (idle, heartbeat time.Duration) {
-	if cfg != nil && isOpenCodeGoSubscription(account) {
-		idle = time.Duration(cfg.Gateway.StreamDataIntervalTimeout) * time.Second
+	if cfg == nil {
+		return 0, 0
+	}
+	idle = anthropicNativeStreamInterval(cfg)
+	if isOpenCodeGoSubscription(account) {
 		heartbeat = time.Duration(cfg.Gateway.StreamKeepaliveInterval) * time.Second
 	}
-	return
+	return idle, heartbeat
 }
 
 func writeCCKeepalive(c *gin.Context, writeHeaders func()) error {
@@ -75,6 +78,9 @@ func (scan *ccStreamScanState) finish(c *gin.Context, account *Account, requestI
 		return nil
 	}
 	started := OpenAICompactKeepaliveAdjustedWrittenSize(c) != before
+	if errors.Is(scan.Err, errCCStreamIdle) && !scan.SawDone && !scan.Terminal.sawFinishReason {
+		return ccReadFailure(c, account, requestID, scan.Err, started || scan.Terminal.sawUsage)
+	}
 	if cause := ccStreamEndError(&scan.Terminal, scan.Err, started); cause != nil {
 		return ccReadFailure(c, account, requestID, cause, started || scan.Terminal.sawUsage)
 	}

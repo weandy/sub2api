@@ -36,16 +36,16 @@ func (e ResponsesStreamEvent) MarshalJSON() ([]byte, error) {
 		return json.Marshal(m)
 
 	case "response.refusal.delta", "response.refusal.done":
-		fields := e.wireBase()
-		e.putItemID(fields)
-		fields["output_index"] = e.OutputIndex
-		fields["content_index"] = e.ContentIndex
+		m := e.wireBase()
+		e.putItemID(m)
+		m["output_index"] = e.OutputIndex
+		m["content_index"] = e.ContentIndex
 		if e.Type == "response.refusal.done" {
-			fields["refusal"] = e.Refusal
+			m["refusal"] = e.Refusal
 		} else {
-			fields["delta"] = e.Delta
+			m["delta"] = e.Delta
 		}
-		return json.Marshal(fields)
+		return json.Marshal(m)
 
 	case "response.output_text.annotation.added":
 		m := e.wireBase()
