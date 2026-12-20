@@ -281,11 +281,11 @@ func TestOpenAIResponsesReasoningOnlyCompletedFailsOver(t *testing.T) {
 		"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}]
 	}`)
 
-	_, err := svc.Forward(context.Background(), c, account, body)
+	result, err := svc.Forward(context.Background(), c, account, body)
 	require.Error(t, err)
 	var failoverErr *UpstreamFailoverError
-	require.True(t, errors.As(err, &failoverErr), "reasoning-only completed must produce UpstreamFailoverError, got: %v", err)
-	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
+	require.False(t, errors.As(err, &failoverErr))
+	require.True(t, result.HasBillableUsage())
 	require.Empty(t, recorder.Body.String(), "no empty success stream may reach the client")
 }
 

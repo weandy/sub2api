@@ -98,7 +98,7 @@ func TestResponsesTerraToolsCapabilityFailover(t *testing.T) {
 	require.Equal(t, OpenAIResponsesToolsUnsupportedReason, failover.Reason)
 	require.True(t, failover.ShouldRetryNextAccount())
 	require.False(t, failover.ShouldReportAccountScheduleFailure())
-	require.Contains(t, failover.ClientMessage, "gpt-6.1-terra")
+	require.Contains(t, failover.ClientMessage, "public-alias")
 	require.False(t, c.Writer.Written())
 	require.Empty(t, rec.Body.String())
 	require.Empty(t, upstream.requests)

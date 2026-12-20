@@ -15,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
+	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -444,7 +445,12 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	turn int,
 	replayCollector *openAIWSToolCallReplayCollector,
 	writeClientMessage func([]byte) error,
-) (*OpenAIForwardResult, error) {
+) (outcome *OpenAIForwardResult, outcomeErr error) {
+	ctx, purchase := beginOpenAIPurchase(ctx, c, account, payload, true)
+	defer func() {
+		outcome, outcomeErr = s.finishOpenAIPurchase(ctx, purchase, outcome, outcomeErr)
+	}()
+
 	if s == nil {
 		return nil, errors.New("service is nil")
 	}
@@ -457,7 +463,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	if writeClientMessage == nil {
 		return nil, errors.New("client websocket writer is nil")
 	}
-	responseModelObserver := &upstreamResponseModelObserver{}
+	responseModelObserver := beginUpstreamResponseModelObservation(c)
 
 	body, err := prepareOpenAIWSHTTPBridgeBody(account, payload)
 	if err != nil {
@@ -598,6 +604,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			return nil, buildErr
 		}
 		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+		if errors.Is(err, errOpenAIPricingMissing) {
+			return nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, err.Error(), err)
+		}
 		if err != nil {
 			if turn == 1 {
 				return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)

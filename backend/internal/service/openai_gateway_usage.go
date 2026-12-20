@@ -225,12 +225,7 @@ func groupBillsOpenAIFastAtStandard(apiKey *APIKey, account *Account, serviceTie
 //	    OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(a.extra->'allowed_models')
 //	                   WHERE btrim(value) <> ''));
 //
-// 上线后观察断言：日志中 `openai_usage.pricing_missing_record_zero_cost` 出现
-// 次数必须为 0（出现即回滚放量）。定价门禁已前移到上游 I/O 之前的请求期预检
-// （openai_gateway_ollama_cloud_pricing_preflight.go，未定价直接 400，不发上游）；
-// 记账阶段不再拒绝——这里只保留零成本落账 + 本告警作为「预检漏放」的兜底观测，
-// 两者不互相遮蔽：告警出现即说明有请求绕过了预检，需要排查而不是靠记账阶段补拒。
-//
+// 定价预检遗漏或运行中价格变更的请求由 openai.pricing_pending_reconciliation 跟踪。
 
 func (usage OpenAIUsage) billingUsageTokens() UsageTokens {
 	creationTokens := usage.CacheCreationInputTokens
@@ -345,6 +340,12 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		!compositeAliasHasExplicitChannelPrice(s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey), billingModel) {
 		billingModel = concreteBillingModel
 	}
+	// Passthrough may send a channel alias verbatim. Match the final
+	// account mapping candidate used by the per-turn pricing preflight.
+	var wsMappedModel string
+	if result.OpenAIWSMode && account.IsOpenAI() {
+		wsMappedModel = account.GetMappedModel(upstreamSentModel(result.Model, result.UpstreamModel))
+	}
 	billingModels := usageBillingModelCandidates(
 		billingModel,
 		concreteBillingModel,
@@ -353,6 +354,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		input.OriginalModel,
 		result.UpstreamModel,
 		result.Model,
+		wsMappedModel,
 	)
 	billingModels = s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, billingModels)
 	serviceTier := ""
@@ -377,24 +379,11 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		pricingAt,
 	)
 	if err != nil {
-		if !isUsagePricingUnavailableError(err) {
-			return err
-		}
-		// 定价缺失回到既有的全平台 fail-open 设计：零成本落账 + Warn 告警。
-		// ollama_cloud 的请求期拒绝已前移到上游 I/O 之前的定价预检（见
-		// openai_gateway_ollama_cloud_pricing_preflight.go）；记账阶段拒绝会在
-		// 上游已调用、响应已写给客户端之后连 usage 记录一起丢掉，比零成本记录
-		// 更难发现，故不再在此拒绝——本告警是「预检漏放」的观测依据。
-		logger.L().With(
-			zap.String("component", "service.openai_gateway"),
-			zap.Strings("billing_models", billingModels),
-			zap.String("requested_model", input.OriginalModel),
-			zap.String("mapped_model", input.ChannelMappedModel),
-			zap.String("upstream_model", result.UpstreamModel),
-			zap.Int64("api_key_id", apiKey.ID),
-			zap.Int64("account_id", account.ID),
-		).Warn("openai_usage.pricing_missing_record_zero_cost", zap.Error(err))
-		cost = &CostBreakdown{BillingMode: string(BillingModeToken)}
+		logger.L().Error("openai.pricing_pending_reconciliation",
+			zap.Strings("billing_models", billingModels), zap.String("request_id", result.RequestID),
+			zap.Int64("api_key_id", apiKey.ID), zap.Int64("account_id", account.ID),
+			zap.Any("usage", result.Usage), zap.Bool("usage_estimated", result.UsageEstimated), zap.Error(err))
+		return err
 	}
 	// response_model：按上游成功响应自报的模型计费（渠道显式开启才生效）。
 	// 采纳条件见 responseModelBillingDeclaration + hasIdentifiedOpenAIResponsePricing
@@ -418,7 +407,12 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			// 内部做渠道定价判断时使用的模型，且"首候选有渠道价"必然意味着首候选就是实际
 			// 定价基准（有渠道价就一定能算出价，循环不会落到后续候选）。
 			baselineChannelPriced := s.resolveOpenAIChannelPricing(ctx, baselineBillingModel, apiKey) != nil
-			if responseErr == nil && responseModelBillingAdoptable(cost, responseCost, baselineChannelPriced, responseChannelPriced) {
+			// An explicitly enabled response-model tariff must also cover a more
+			// expensive identified model. Preserve explicit channel and free prices.
+			higherPrice := account.IsOpenAI() && responseCost != nil && cost != nil && cost.TotalCost > 0 &&
+				responseCost.TotalCost > cost.TotalCost && responseCost.ActualCost >= cost.ActualCost &&
+				(!baselineChannelPriced || responseChannelPriced)
+			if responseErr == nil && (higherPrice || responseModelBillingAdoptable(cost, responseCost, baselineChannelPriced, responseChannelPriced)) {
 				logResponseModelBillingApplied("service.openai_gateway", account, result.RequestID,
 					baselineBillingModel, responseModel, cost, responseCost)
 				billingModels = responseModels
@@ -446,12 +440,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			modelLongContextExempt,
 			pricingAt,
 		)
-		if standardErr != nil && !isUsagePricingUnavailableError(standardErr) {
+		if standardErr != nil {
 			return standardErr
 		}
-		// Missing pricing already fell back to a zero-cost log above; keep that
-		// usage row instead of dropping it on the Standard re-evaluation.
-		if standardErr == nil && cost != nil && standardCost != nil {
+		if cost != nil && standardCost != nil {
 			cost.ActualCost = standardCost.ActualCost
 		}
 	}
@@ -631,13 +623,14 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		return nil
 	}
 
+	payloadHash := resolveUsageBillingPayloadFingerprint(ctx, input.RequestPayloadHash)
 	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
 		Cost:                       cost,
 		User:                       user,
 		APIKey:                     apiKey,
 		Account:                    account,
 		Subscription:               subscription,
-		RequestPayloadHash:         resolveUsageBillingPayloadFingerprint(ctx, input.RequestPayloadHash),
+		RequestPayloadHash:         payloadHash,
 		IsSubscriptionBill:         isSubscriptionBilling && !simpleModeKeyRateLimitOnly,
 		AccountRateMultiplier:      accountRateMultiplier,
 		APIKeyService:              input.APIKeyService,
@@ -646,8 +639,14 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}, s.billingDeps(), s.usageBillingRepo)
 
 	if billingErr != nil {
-		usageLog.ActualCost = 0
-		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
+		// Preserve the exact deduplication key and amount. A normal usage row
+		// would mask an unsettled transaction or conflict with its recovery.
+		logger.L().Error("openai.billing_pending_reconciliation",
+			zap.String("request_id", requestID), zap.Int64("api_key_id", apiKey.ID), zap.Int64("user_id", user.ID),
+			zap.Int64("account_id", account.ID), zap.String("model", billingModel),
+			zap.Float64("actual_cost", usageLog.ActualCost), zap.Float64("total_cost", usageLog.TotalCost),
+			zap.Any("usage", result.Usage), zap.Bool("usage_estimated", result.UsageEstimated),
+			zap.String("payload_hash", payloadHash), zap.Error(billingErr))
 		return billingErr
 	}
 	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
@@ -810,9 +809,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 		if searchCost != nil {
 			return searchCost, nil
 		}
-		// 空候选按「无价可循」处理并携带 ErrModelPricingUnavailable：上层据此走
-		// 零成本+告警落账，而不是丢弃整条 usage 记录。CN 账号的 claude-* 候选被
-		// filterCNProviderBillingModelCandidates 全数过滤后即落到这里。
+		// 空候选也需要进入定价对账路径。
 		if lastErr == nil {
 			lastErr = fmt.Errorf("%w: openai usage billing model is empty", ErrModelPricingUnavailable)
 		}
@@ -1253,10 +1250,7 @@ func groupMediaPricingLooksIncomplete(group *Group) bool {
 // （数倍～数十倍）静默误计，且 usage 日志显示的正是 claude-* 名，无从察觉。
 // ollama_cloud 同理：它服务的是自家托管模型（qwen3.5/gpt-oss/nemotron 等），
 // 请求里的 claude-* 名不会真的被 Claude 服务，放行即按 Anthropic 价误计。
-// 候选全部落空时走既有的零成本+告警路径（openai_usage.pricing_missing_record_
-// zero_cost；ollama_cloud 已由 B2-④ 收窄为显式拒绝），与定价层「未知型号不回退
-// 以避免误计价」的既有设计意图一致；运营者的修复手段是配置账号级 model_mapping
-// （映射到已定价的 CN/ollama 模型）或分组/渠道显式定价。
+// 候选全部落空时保留用量并记录定价对账错误。
 func (s *OpenAIGatewayService) filterCNProviderBillingModelCandidates(ctx context.Context, account *Account, apiKey *APIKey, candidates []string) []string {
 	if !accountServesHostedModels(account) {
 		return candidates

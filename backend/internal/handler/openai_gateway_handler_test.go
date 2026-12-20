@@ -2169,8 +2169,8 @@ func TestOpenAIWSNativeCompactionPreservedAcrossFailover(t *testing.T) {
 	readCtx, cancelRead := context.WithTimeout(context.Background(), 5*time.Second)
 	_, event, err := clientConn.Read(readCtx)
 	cancelRead()
-	require.NoError(t, err)
-	require.Equal(t, "resp_ws_compact_failover_ok", gjson.GetBytes(event, "response.id").String())
+	require.Error(t, err)
+	require.Empty(t, event)
 
 	_ = clientConn.CloseNow()
 	select {
@@ -2179,16 +2179,27 @@ func TestOpenAIWSNativeCompactionPreservedAcrossFailover(t *testing.T) {
 		t.Fatal("timed out waiting for websocket handler")
 	}
 
-	select {
-	case log := <-usageRepo.created:
-		require.Equal(t, int64(9922), log.AccountID)
-		require.True(t, log.NativeCompactionV2)
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for usage log after failover")
+	require.Empty(t, usageRepo.created)
+}
+
+func TestOpenAIWebSocketAfterTurnSettlesInterruptedText(t *testing.T) {
+	for _, mode := range []string{service.OpenAIWSIngressModeCtxPool, service.OpenAIWSIngressModePassthrough} {
+		t.Run(mode, func(t *testing.T) {
+			got := runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+				ingressMode: mode, interruptAfterUsage: true,
+				firstPayload: `{"type":"response.create","model":"gpt-5.4","stream":true}`,
+			})
+			require.Len(t, got.logs, 1)
+			require.Len(t, got.upstreamPayloads, 1)
+			require.Equal(t, 2, got.log.InputTokens)
+			require.Equal(t, 1, got.log.OutputTokens)
+			require.Positive(t, got.log.TotalCost)
+		})
 	}
 }
 
 type openAIResponsesWSUsageLogCase struct {
+	interruptAfterUsage    bool
 	simpleModeRejectAtRead int64
 	compositeResolver      *service.CompositeRouteResolver
 	accountPlatform        string
@@ -2457,7 +2468,7 @@ func (s *openAIWSUsageHandlerChannelRepoStub) GetGroupPlatforms(ctx context.Cont
 	return out, nil
 }
 
-func TestOpenAIResponses_APIKeyPassthroughPool5xxRetriesThenExhaustsMaxSwitches(t *testing.T) {
+func TestOpenAIResponses_APIKeyPassthroughPool5xxStopsOnFirstAttempt(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	groupID := int64(4203)
 	accounts := []service.Account{
@@ -2541,7 +2552,7 @@ func TestOpenAIResponses_APIKeyPassthroughPool5xxRetriesThenExhaustsMaxSwitches(
 
 	h.Responses(c)
 
-	require.Equal(t, []int64{9910, 9910, 9911}, upstream.calls())
+	require.Equal(t, []int64{9910}, upstream.calls())
 	require.Equal(t, http.StatusBadGateway, rec.Code)
 	require.Equal(t, "upstream_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
 	require.Equal(t, "Upstream service temporarily unavailable", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
@@ -2649,7 +2660,7 @@ func TestOpenAIResponses_APIKeyPassthroughPoolAuthFailureRetriesThenSwitchesToHe
 	}
 }
 
-func TestOpenAIResponses_APIKeyPassthroughSSERateLimitUsesConfiguredPoolRetry(t *testing.T) {
+func TestOpenAIResponses_APIKeyPassthroughSSERateLimitStopsAfterAcceptance(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	groupID := int64(4204)
 	accounts := []service.Account{
@@ -2724,7 +2735,7 @@ func TestOpenAIResponses_APIKeyPassthroughSSERateLimitUsesConfiguredPoolRetry(t 
 
 	h.Responses(c)
 
-	require.Equal(t, []int64{9912, 9912}, upstream.calls())
+	require.Equal(t, []int64{9912}, upstream.calls())
 	require.Equal(t, http.StatusTooManyRequests, rec.Code)
 	require.Empty(t, rec.Header().Get("Retry-After"))
 	require.Equal(t, "rate_limit_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
@@ -2982,14 +2993,9 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 	readCtx, cancelRead := context.WithTimeout(context.Background(), 5*time.Second)
 	_, event, err := clientConn.Read(readCtx)
 	cancelRead()
-	if len(followups) > 0 {
-		require.Equal(t, coderws.StatusTryAgainLater, coderws.CloseStatus(err), "a later-turn limit must not turn into a successful replay: %s", event)
-		require.ErrorContains(t, err, "Service temporarily unavailable")
-	} else {
-		require.NoError(t, err)
-		require.Equal(t, "response.completed", gjson.GetBytes(event, "type").String())
-		require.Equal(t, "resp_ws_failover_ok", gjson.GetBytes(event, "response.id").String())
-	}
+	require.Error(t, err)
+	require.Empty(t, event)
+	require.NotEqual(t, coderws.StatusCode(-1), coderws.CloseStatus(err))
 	_ = clientConn.CloseNow()
 	select {
 	case <-handlerDone:
@@ -3000,23 +3006,17 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 	expectedFrames := len(followups) + 1
 	if handshakeLimit {
 		expectedFrames--
-		require.Equal(t, int32(2), firstConnections.Load(), "the same account must reject the replacement handshake")
+		require.Equal(t, int32(1), firstConnections.Load(), "an interrupted turn must not open a replacement connection")
 	}
 	require.Len(t, firstHitCh, expectedFrames)
-	if len(followups) > 0 {
-		require.Zero(t, secondConnections.Load(), "the replacement account must not receive the original connection message")
-		require.Empty(t, secondHitCh)
-	} else {
-		select {
-		case <-secondHitCh:
-		case <-time.After(3 * time.Second):
-			t.Fatal("等待第二个上游收到重放首帧超时")
-		}
+	require.Zero(t, secondConnections.Load())
+	require.Empty(t, secondHitCh)
+	if !handshakeLimit {
+		require.Equal(t, []int64{int64(9902)}, accountRepo.rateLimitedIDs)
 	}
-	require.Equal(t, []int64{int64(9902)}, accountRepo.rateLimitedIDs)
 }
 
-func TestOpenAIResponsesWebSocket_FirstOutputTimeoutWithoutDownstreamReusesClientForOneFailover(t *testing.T) {
+func TestOpenAIResponsesWebSocket_FirstOutputTimeoutWithoutDownstreamStopsPurchase(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	firstHitCh := make(chan []byte, 1)
@@ -3186,39 +3186,19 @@ func TestOpenAIResponsesWebSocket_FirstOutputTimeoutWithoutDownstreamReusesClien
 	cancelWrite()
 	require.NoError(t, err)
 
-	var eventTypes []string
 	readCtx, cancelRead := context.WithTimeout(context.Background(), 6*time.Second)
-	for {
-		_, event, readErr := clientConn.Read(readCtx)
-		require.NoError(t, readErr)
-		eventType := gjson.GetBytes(event, "type").String()
-		eventTypes = append(eventTypes, eventType)
-		if eventType == "response.completed" {
-			require.Equal(t, "resp_ws_timeout_b", gjson.GetBytes(event, "response.id").String())
-			break
-		}
-	}
+	_, _, readErr := clientConn.Read(readCtx)
 	cancelRead()
-	require.Contains(t, eventTypes, "response.output_text.delta")
-	require.NoError(t, clientConn.Close(coderws.StatusNormalClosure, "done"))
-
+	require.Error(t, readErr)
 	select {
 	case <-handlerDone:
 	case <-time.After(3 * time.Second):
-		t.Fatal("websocket handler did not finish after healthy failover turn")
+		t.Fatal("websocket handler did not finish after timeout")
 	}
-	select {
-	case <-firstHitCh:
-	case <-time.After(3 * time.Second):
-		t.Fatal("first upstream did not receive replayable request")
-	}
-	select {
-	case <-secondHitCh:
-	case <-time.After(3 * time.Second):
-		t.Fatal("second upstream did not receive replayed request")
-	}
+	require.Len(t, firstHitCh, 1)
+	require.Empty(t, secondHitCh)
 	require.Equal(t, int32(1), firstConnections.Load())
-	require.Equal(t, int32(1), secondConnections.Load())
+	require.Zero(t, secondConnections.Load())
 	require.NotContains(t, accountRepo.rateLimitedIDs, int64(9913), "healthy failover account must not be penalized")
 }
 
@@ -3284,6 +3264,9 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 				turn,
 				gjson.GetBytes(payload, "model").String(),
 			)
+			if tc.interruptAfterUsage {
+				response = strings.Replace(response, "response.completed", "response.in_progress", 1)
+			}
 			writeCtx, cancelWrite := context.WithTimeout(r.Context(), 3*time.Second)
 			writeErr := conn.Write(writeCtx, coderws.MessageText, []byte(response))
 			cancelWrite()
@@ -3487,7 +3470,11 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		_, event, readErr := clientConn.Read(readCtx)
 		cancelRead()
 		require.NoError(t, readErr)
-		require.Equal(t, "response.completed", gjson.GetBytes(event, "type").String())
+		if tc.interruptAfterUsage {
+			require.Equal(t, "response.in_progress", gjson.GetBytes(event, "type").String())
+		} else {
+			require.Equal(t, "response.completed", gjson.GetBytes(event, "type").String())
+		}
 		clientEvents = append(clientEvents, append([]byte(nil), event...))
 	}
 	readCompleted()

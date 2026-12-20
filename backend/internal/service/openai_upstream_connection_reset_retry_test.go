@@ -20,13 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Issue #8933: a CDN reset of one upstream HTTP/2 connection fails every stream
-// multiplexed on it. When the reset lands after the connection was established
-// but before any byte reaches the client, Forward must replay the request once on
-// the same account instead of failing the account over. These tests pin the
-// retry window: pre-output reset retried once, post-output reset not retried,
-// timeout/cancel not retried, and a non-replayable body not retried.
-
+// An established connection may reset after the provider accepted a billable request.
 const openAIResetRetryCompletedStream = "event: response.created\n" +
 	`data: {"type":"response.created","response":{"id":"resp_reset_retry","status":"in_progress"}}` + "\n\n" +
 	"event: response.output_text.delta\n" +
@@ -109,78 +103,30 @@ func openAIResetRetryStreamResponse(requestID string, body io.ReadCloser) *http.
 	}
 }
 
-// 首字节前连接被重置：同账号重放一次后成功，客户端拿到完整响应。
-func TestOpenAIForwardRetriesConnectionResetBeforeOutputOnSameAccount(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	upstream := &openAIResetRetryUpstream{
-		responses: []*http.Response{
-			openAIResetRetryStreamResponse("rid-reset-before-output", &openAIStreamReadThenErrorCloser{
-				reader: strings.NewReader(""),
-				err:    syscall.ECONNRESET,
-			}),
-			openAIResetRetryStreamResponse("rid-retry-ok", io.NopCloser(strings.NewReader(openAIResetRetryCompletedStream))),
-		},
-	}
-	c, rec, body, svc := newOpenAIResetRetryForward(t, upstream, nil)
-
-	result, err := svc.Forward(c.Request.Context(), c, newOpenAIResetRetryAccount(), body)
-
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.Len(t, upstream.requests, 2, "reset before any client byte must be replayed exactly once")
-	require.Equal(t, upstream.requests[0].URL.String(), upstream.requests[1].URL.String(),
-		"the replay must stay on the same upstream endpoint/account")
-	require.Len(t, upstream.bodies, 2)
-	require.Equal(t, upstream.bodies[0], upstream.bodies[1], "the replay must resend the original request body")
-	require.Equal(t, 5, result.Usage.InputTokens)
-	require.Contains(t, rec.Body.String(), "response.completed")
-	require.NotContains(t, rec.Body.String(), "upstream_stream_read_error")
-}
-
-// 响应头到达前 TCP 连接被重置（issue 中 146/147 的形态）：同账号重放一次后成功。
-func TestOpenAIForwardRetriesTransportConnectionResetBeforeResponseHeaders(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	upstream := &openAIResetRetryUpstream{
-		errors: []error{syscall.ECONNRESET, nil},
-		responses: []*http.Response{
-			nil,
-			openAIResetRetryStreamResponse("rid-retry-after-header-reset", io.NopCloser(strings.NewReader(openAIResetRetryCompletedStream))),
-		},
-	}
-	c, rec, body, svc := newOpenAIResetRetryForward(t, upstream, nil)
-
-	result, err := svc.Forward(c.Request.Context(), c, newOpenAIResetRetryAccount(), body)
-
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.Len(t, upstream.requests, 2, "a reset before response headers must be replayed exactly once")
-	require.Len(t, upstream.bodies, 2)
-	require.Equal(t, upstream.bodies[0], upstream.bodies[1], "the replay must resend the original request body")
-	require.Equal(t, 5, result.Usage.InputTokens)
-	require.Contains(t, rec.Body.String(), "response.completed")
-}
-
-// 重放本身再次被重置：整个请求只多试一次，随后按原错误返回 failover。
-func TestOpenAIForwardRetriesConnectionResetOnlyOnce(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	newResetResponse := func(requestID string) *http.Response {
-		return openAIResetRetryStreamResponse(requestID, &openAIStreamReadThenErrorCloser{
-			reader: strings.NewReader(""),
-			err:    syscall.ECONNRESET,
+func TestOpenAIForwardNeverReplaysReset(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		resp *http.Response
+	}{
+		{"before_headers", syscall.ECONNRESET, nil},
+		{"http2_ping", errors.New("http2: client connection lost"), nil},
+		{"eof", io.EOF, nil},
+		{"after_headers", nil, openAIResetRetryStreamResponse("rid", &openAIStreamReadThenErrorCloser{reader: strings.NewReader(""), err: syscall.ECONNRESET})},
+		{"cloudflare_524", nil, &http.Response{StatusCode: 524, Body: io.NopCloser(strings.NewReader("timeout"))}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := &openAIResetRetryUpstream{errors: []error{tc.err}, responses: []*http.Response{tc.resp}}
+			c, rec, body, svc := newOpenAIResetRetryForward(t, upstream, nil)
+			result, err := svc.Forward(c.Request.Context(), c, newOpenAIResetRetryAccount(), body)
+			require.Error(t, err)
+			require.Nil(t, result)
+			var failover *UpstreamFailoverError
+			require.False(t, errors.As(err, &failover))
+			require.Len(t, upstream.requests, 1)
+			require.NotContains(t, rec.Body.String(), "response.completed")
 		})
 	}
-	upstream := &openAIResetRetryUpstream{responses: []*http.Response{
-		newResetResponse("rid-reset-first"),
-		newResetResponse("rid-reset-second"),
-	}}
-	c, _, body, svc := newOpenAIResetRetryForward(t, upstream, nil)
-
-	_, err := svc.Forward(c.Request.Context(), c, newOpenAIResetRetryAccount(), body)
-
-	var failoverErr *UpstreamFailoverError
-	require.ErrorAs(t, err, &failoverErr)
-	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
-	require.Len(t, upstream.requests, 2, "a second reset must not start a third attempt")
 }
 
 // 已经向客户端写出字节后再重置：SSE 无法续传，不得重放（回归）。
@@ -255,8 +201,7 @@ func TestOpenAIForwardDoesNotRetryConnectionResetWhenBodyIsNotReplayable(t *test
 
 	require.Error(t, err)
 	var failoverErr *UpstreamFailoverError
-	require.ErrorAs(t, err, &failoverErr)
-	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
+	require.False(t, errors.As(err, &failoverErr))
 	require.Len(t, upstream.requests, 1, "a body that cannot be recreated must not be replayed")
 }
 

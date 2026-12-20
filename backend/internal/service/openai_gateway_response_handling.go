@@ -261,7 +261,6 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 			logger.LegacyPrintf("service.openai_gateway", "%s: account=%d model=%s error=%v", message, account.ID, originalModel, err)
 			failoverErr := s.newOpenAIStreamFailoverError(c, account, false, upstreamRequestID, nil, message)
-			failoverErr.SafeToFailoverAfterWrite = true
 			streamEarlyErr = failoverErr
 			_ = resp.Body.Close()
 			return
@@ -420,7 +419,6 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				c, account, false, upstreamRequestID, nil,
 				"OpenAI SSE line exceeds guarded first-output limit",
 			)
-			failoverErr.SafeToFailoverAfterWrite = true
 			return resultWithUsage(), failoverErr, true
 		}
 		if errors.Is(scanErr, errSSETransportLimit) && stageFirstOutput && !firstOutputProgressObserved {
@@ -429,7 +427,6 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				c, account, false, upstreamRequestID, nil,
 				"OpenAI SSE event exceeds first-output transport limit: "+scanErr.Error(),
 			)
-			failoverErr.SafeToFailoverAfterWrite = true
 			return resultWithUsage(), failoverErr, true
 		}
 		if errors.Is(scanErr, bufio.ErrTooLong) && stageFirstOutput && !firstOutputProgressObserved {
@@ -438,7 +435,6 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				c, account, false, upstreamRequestID, nil,
 				"OpenAI SSE line exceeds guarded first-output limit",
 			)
-			failoverErr.SafeToFailoverAfterWrite = true
 			return resultWithUsage(), failoverErr, true
 		}
 		if sawTerminalEvent {
@@ -1013,16 +1009,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if account != nil && account.Platform == PlatformOpenAI &&
 				!openAIStreamClientOutputStarted(c, clientOutputStarted) && !eventShouldFlush {
 				_ = resp.Body.Close()
-				failoverErr := s.newOpenAIStreamFailoverErrorWithModel(
-					c, account, false, upstreamRequestID, nil,
-					"OpenAI upstream stream idle timeout before model output", mappedModel, resp.Header,
-				)
-				// Only keepalive comments can have reached the client. Joining the
-				// first-output failover budget also bounds the replay to one account
-				// switch, so one stalled request cannot walk the whole pool and apply
-				// HandleStreamTimeout to every account it touches.
-				failoverErr.SafeToFailoverAfterWrite = true
-				return resultWithUsage(), failoverErr
+				s.recordOpenAIStreamUpstreamError(c, account, false, upstreamRequestID, "stream_timeout", nil,
+					"OpenAI upstream stream idle timeout before model output")
+				return resultWithUsage(), errOpenAIPurchaseInterrupted
 			}
 			// Grok: short cool + account failover when no client-visible bytes
 			// were committed yet (pre-commit). After output started we keep the
@@ -1847,7 +1836,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		if bodyLooksLikeSSE {
 			return s.handleSSEToJSON(resp, c, account, body, originalModel, mappedModel)
 		}
-		if _, usageOK := extractOpenAIUsageFromJSONBytes(body); !usageOK {
+		if _, usageOK := extractOpenAIUsageFromJSONBytes(body); !usageOK && !validOpenAIUnmeteredResponse(body) {
 			return s.handleSSEToJSON(resp, c, account, body, originalModel, mappedModel)
 		}
 	}
@@ -1868,7 +1857,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	}
 
 	usageValue, usageOK := extractOpenAIUsageFromJSONBytes(body)
-	if !usageOK {
+	if !usageOK && !validOpenAIUnmeteredResponse(body) {
 		if bodyLooksLikeSSE {
 			return s.handleSSEToJSON(resp, c, account, body, originalModel, mappedModel)
 		}

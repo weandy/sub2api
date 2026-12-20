@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	coderws "github.com/coder/websocket"
@@ -400,37 +401,52 @@ func TestRelay_ClientDisconnect(t *testing.T) {
 }
 
 func TestRelay_ClientDisconnect_DrainCapturesLateUsage(t *testing.T) {
-	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
 
-	clientConn := newPassthroughTestFrameConn(nil, true)
-	upstreamBase := newPassthroughTestFrameConn([]passthroughTestFrame{
-		{
-			msgType: coderws.MessageText,
-			payload: []byte(`{"type":"response.completed","response":{"id":"resp_drain","usage":{"input_tokens":6,"output_tokens":4,"input_tokens_details":{"cached_tokens":1}}}}`),
-		},
-	}, true)
-	upstreamConn := &delayedReadFrameConn{
-		base:       upstreamBase,
-		firstDelay: 80 * time.Millisecond,
-	}
+		clientConn := newPassthroughTestFrameConn(nil, true)
+		upstreamBase := newPassthroughTestFrameConn([]passthroughTestFrame{
+			{
+				msgType: coderws.MessageText,
+				payload: []byte(`{"type":"response.completed","response":{"id":"resp_drain","usage":{"input_tokens":6,"output_tokens":4,"input_tokens_details":{"cached_tokens":1}}}}`),
+			},
+		}, true)
+		upstreamConn := &delayedReadFrameConn{
+			base:       upstreamBase,
+			firstDelay: 59 * time.Second,
+		}
 
-	firstPayload := []byte(`{"type":"response.create","model":"gpt-4o","input":[]}`)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
+		firstPayload := []byte(`{"type":"response.create","model":"gpt-4o","input":[]}`)
+		ctx, cancel := context.WithTimeout(context.Background(), 61*time.Second)
+		defer cancel()
 
-	result, relayExit := Relay(ctx, clientConn, upstreamConn, firstPayload, RelayOptions{
-		UpstreamDrainTimeout: 400 * time.Millisecond,
+		turns := 0
+		result, relayExit := Relay(ctx, clientConn, upstreamConn, firstPayload, RelayOptions{
+			OnTurnComplete: func(turn RelayTurnResult) { turns++ },
+		})
+		require.NotNil(t, relayExit)
+		require.Equal(t, 1, turns)
+		require.Equal(t, "client_disconnected", relayExit.Stage)
+		require.Equal(t, "resp_drain", result.RequestID)
+		require.Equal(t, "response.completed", result.TerminalEventType)
+		require.Equal(t, 6, result.Usage.InputTokens)
+		require.Equal(t, 4, result.Usage.OutputTokens)
+		require.Equal(t, 1, result.Usage.CacheReadInputTokens)
+		require.Equal(t, int64(1), result.ClientToUpstreamFrames)
+		require.Equal(t, int64(0), result.UpstreamToClientFrames)
+		require.Equal(t, int64(1), result.DroppedDownstreamFrames)
 	})
-	require.NotNil(t, relayExit)
-	require.Equal(t, "client_disconnected", relayExit.Stage)
-	require.Equal(t, "resp_drain", result.RequestID)
-	require.Equal(t, "response.completed", result.TerminalEventType)
-	require.Equal(t, 6, result.Usage.InputTokens)
-	require.Equal(t, 4, result.Usage.OutputTokens)
-	require.Equal(t, 1, result.Usage.CacheReadInputTokens)
-	require.Equal(t, int64(1), result.ClientToUpstreamFrames)
-	require.Equal(t, int64(0), result.UpstreamToClientFrames)
-	require.Equal(t, int64(1), result.DroppedDownstreamFrames)
+}
+
+func TestRelay_ClientDisconnect_ConfiguredDrainTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := newPassthroughTestFrameConn(nil, true)
+		upstream := newPassthroughTestFrameConn(nil, false)
+		start := time.Now()
+		_, exit := Relay(context.Background(), client, upstream, []byte(`{"type":"response.create","model":"gpt-4o"}`), RelayOptions{UpstreamDrainTimeout: 25 * time.Millisecond})
+		require.NotNil(t, exit)
+		require.Equal(t, "client_disconnected", exit.Stage)
+		require.Equal(t, 25*time.Millisecond, time.Since(start))
+	})
 }
 
 func TestRelay_IdleTimeout(t *testing.T) {

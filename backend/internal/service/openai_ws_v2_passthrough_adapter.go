@@ -967,6 +967,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		},
 	}
 
+	var activePurchase atomic.Pointer[openAIPurchase]
+	var drainTimeout time.Duration
+	if s.cfg != nil {
+		drainTimeout = time.Duration(s.cfg.Gateway.OpenAIWS.UpstreamDrainTimeoutSeconds) * time.Second
+	}
 	completedTurns := atomic.Int32{}
 	turnLifecycle := newOpenAIWSPassthroughTurnLifecycle(true)
 	var acceptedTurnStartedAt atomic.Pointer[time.Time]
@@ -1142,6 +1147,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			//     覆盖（Store(nil)），因为 OpenAI 上游对该帧实际不传
 			//     service_tier 时按 default 处理，billing 应如实反映。
 			if policyErr == nil && blocked == nil && isResponseCreate {
+				if err := s.preflightOpenAIPrice(ctx, account, model, requestModelForThisFrame, account.GetMappedModel(model)); err != nil {
+					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, err.Error(), err)
+				}
+				activePurchase.Store(newOpenAIWSPurchase(c, account, requestModelForThisFrame, model, len(out)))
 				usageMeta.updateFromResponseCreate(out, model, requestModelForThisFrame)
 				_, actualModel := usageMeta.turnModels(requestModelForThisFrame)
 				SetOpsUpstreamModel(c, actualModel)
@@ -1165,11 +1174,16 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			cancel()
 		},
 	}
+	if err := s.preflightOpenAIPrice(ctx, account, initialUpstreamModel, initialRequestModel, account.GetMappedModel(initialUpstreamModel)); err != nil {
+		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, err.Error(), err)
+	}
+	activePurchase.Store(newOpenAIWSPurchase(c, account, initialRequestModel, initialUpstreamModel, len(firstClientMessage)))
 	upstreamFirstMessageSent := false
 	firstWriteCtx, cancelFirstWrite := context.WithTimeout(ctx, s.openAIWSWriteTimeout())
 	firstWriteErr := relayUpstreamFrameConn.WriteFrame(firstWriteCtx, coderws.MessageText, firstClientMessage)
 	cancelFirstWrite()
 	if firstWriteErr != nil {
+		s.finishOpenAIPurchase(ctx, activePurchase.Swap(nil), nil, firstWriteErr)
 		return wrapOpenAIWSIngressTurnError(
 			"write_upstream",
 			fmt.Errorf("write first upstream websocket request: %w", firstWriteErr),
@@ -1204,9 +1218,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		UpstreamConn:       relayUpstreamFrameConn,
 		FirstClientMessage: firstClientMessage,
 		Options: openaiwsv2.RelayOptions{
-			WriteTimeout:       s.openAIWSWriteTimeout(),
-			FirstTurnStartedAt: firstTurnStartedAt,
-			IsFirstTokenEvent:  openAIWSFirstTokenEventFunc(s.openAITTFTMode(ctx)),
+			WriteTimeout:         s.openAIWSWriteTimeout(),
+			UpstreamDrainTimeout: drainTimeout,
+			FirstTurnStartedAt:   firstTurnStartedAt,
+			IsFirstTokenEvent:    openAIWSFirstTokenEventFunc(s.openAITTFTMode(ctx)),
 			TakeNextTurnStartedAt: func() time.Time {
 				startedAt := acceptedTurnStartedAt.Swap(nil)
 				if startedAt == nil {
@@ -1230,6 +1245,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				)
 			},
 			OnTurnComplete: func(turn openaiwsv2.RelayTurnResult) {
+				purchase := activePurchase.Swap(nil)
 				turnNo := int(completedTurns.Add(1))
 				if hooks != nil && hooks.TurnStarted != nil && !turn.StartedAt.IsZero() {
 					hooks.TurnStarted(turnNo, turn.StartedAt)
@@ -1274,6 +1290,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					turnResult.Usage.OutputTokens,
 					turnResult.Usage.CacheReadInputTokens,
 				)
+				turnResult, _ = s.finishOpenAIPurchase(ctx, purchase, turnResult, nil)
 				if hooks != nil && hooks.AfterTurn != nil {
 					hooks.AfterTurn(turnNo, turnResult, nil)
 				}
@@ -1311,7 +1328,14 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				if msgType != coderws.MessageText {
 					return nil
 				}
-				eventType, _, _ := parseOpenAIWSEventEnvelope(payload)
+				eventType, responseID, _ := parseOpenAIWSEventEnvelope(payload)
+				if purchase := activePurchase.Load(); purchase != nil {
+					purchase.state = openAIAccepted
+					if responseID != "" {
+						purchase.requestID = responseID
+					}
+					purchase.meter.observe(payload, eventType)
+				}
 				if eventType == "response.created" {
 					failureAccountSideEffectsApplied = false
 				}
@@ -1331,20 +1355,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 				s.persistOpenAIWSRateLimitSignal(ctx, account, handshakeHeaders, payload, errCodeRaw, errTypeRaw, errMsgRaw, capturedSessionModel)
 				logOpenAIWSV2Passthrough(
-					"relay_rate_limit_failover account_id=%d err_code=%s err_type=%s err_message=%s",
+					"relay_rate_limit_stopped account_id=%d err_code=%s err_type=%s err_message=%s",
 					account.ID,
 					truncateOpenAIWSLogValue(errCodeRaw, openAIWSLogValueMaxLen),
 					truncateOpenAIWSLogValue(errTypeRaw, openAIWSLogValueMaxLen),
 					truncateOpenAIWSLogValue(errMsgRaw, openAIWSLogValueMaxLen),
 				)
-				if completedTurns.Load() > 0 {
-					return NewOpenAIWSClientCloseError(
-						coderws.StatusTryAgainLater,
-						"upstream rate limit exceeded; please reconnect",
-						errors.New("later passthrough turn was rate limited before output"),
-					)
-				}
-				return s.newOpenAIWSRateLimitFailoverError(account, handshakeHeaders, payload, errMsgRaw)
+				return NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "Request could not be completed", errOpenAIPurchaseInterrupted)
 			},
 			OnTrace: func(event openaiwsv2.RelayTraceEvent) {
 				logOpenAIWSV2Passthrough(
@@ -1361,6 +1378,17 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			},
 		},
 	})
+	// The relay result aggregates all completed turns. Only the current
+	// unfinished turn can be settled here, including a disconnect during drain.
+	unfinished := activePurchase.Swap(nil)
+	if purchase := unfinished; purchase != nil {
+		partial := &OpenAIForwardResult{RequestID: purchase.requestID, Model: purchase.requested, UpstreamModel: purchase.sent,
+			ServiceTier: usageMeta.serviceTier.Load(), ReasoningEffort: usageMeta.reasoningEffort.Load(), Stream: true, OpenAIWSMode: true}
+		partial, _ = s.finishOpenAIPurchase(ctx, purchase, partial, errOpenAIPurchaseInterrupted)
+		if hooks != nil && hooks.AfterTurn != nil {
+			hooks.AfterTurn(int(completedTurns.Load())+1, partial, errOpenAIPurchaseInterrupted)
+		}
+	}
 	if cause := context.Cause(ctx); cause != nil {
 		if isOpenAIWSSessionPreempted(ctx) {
 			return errOpenAIWSSessionPreempted
@@ -1376,53 +1404,19 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		return NewOpenAIWSClientCloseError(status, reason, cause)
 	}
 
-	resultRequestModel, resultUpstreamModel := usageMeta.turnModels(relayResult.RequestModel)
-	result := &OpenAIForwardResult{
-		RequestID: relayResult.RequestID,
-		Usage: OpenAIUsage{
-			InputTokens:              relayResult.Usage.InputTokens,
-			ImageInputTokens:         relayResult.Usage.ImageInputTokens,
-			OutputTokens:             relayResult.Usage.OutputTokens,
-			CacheCreationInputTokens: relayResult.Usage.CacheCreationInputTokens,
-			CacheReadInputTokens:     relayResult.Usage.CacheReadInputTokens,
-			ImageOutputTokens:        relayResult.Usage.ImageOutputTokens,
-		},
-		Model:                         resultRequestModel,
-		UpstreamModel:                 openAIWSDifferentModel(resultRequestModel, resultUpstreamModel),
-		UpstreamResponseModel:         relayResult.ResponseModel,
-		UpstreamResponseModelConflict: relayResult.ResponseModelConflict,
-		UpstreamResponseServiceTier:   normalizeObservedOpenAIServiceTier(relayResult.ResponseServiceTier),
-		ServiceTier:                   usageMeta.serviceTier.Load(),
-		ReasoningEffort:               usageMeta.reasoningEffort.Load(),
-		RequestedReasoningEffort:      usageMeta.requestedReasoningEffort.Load(),
-		Stream:                        true,
-		OpenAIWSMode:                  true,
-		UpstreamTerminalEvent:         normalizeOpenAIWSTerminalEvent(relayResult.TerminalEventType),
-		ResponseHeaders:               cloneHeader(handshakeHeaders),
-		Duration:                      relayResult.Duration,
-		FirstTokenMs:                  relayResult.FirstTokenMs,
-	}
-
 	turnCount := int(completedTurns.Load())
 	if relayExit == nil {
 		logOpenAIWSV2Passthrough(
 			"relay_completed account_id=%d request_id=%s terminal_event=%s duration_ms=%d c2u_frames=%d u2c_frames=%d dropped_frames=%d turns=%d",
 			account.ID,
-			truncateOpenAIWSLogValue(result.RequestID, openAIWSIDValueMaxLen),
+			truncateOpenAIWSLogValue(relayResult.RequestID, openAIWSIDValueMaxLen),
 			truncateOpenAIWSLogValue(relayResult.TerminalEventType, openAIWSLogValueMaxLen),
-			result.Duration.Milliseconds(),
+			relayResult.Duration.Milliseconds(),
 			relayResult.ClientToUpstreamFrames,
 			relayResult.UpstreamToClientFrames,
 			relayResult.DroppedDownstreamFrames,
 			turnCount,
 		)
-		// 正常路径按 terminal 事件逐 turn 已回调；仅在零 turn 场景兜底回调一次。
-		if turnCount == 0 && hooks != nil && hooks.AfterTurn != nil {
-			if hooks.TurnStarted != nil {
-				hooks.TurnStarted(1, time.Now().Add(-result.Duration))
-			}
-			hooks.AfterTurn(1, result, nil)
-		}
 		return nil
 	}
 	logOpenAIWSV2Passthrough(
@@ -1431,7 +1425,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		truncateOpenAIWSLogValue(relayExit.Stage, openAIWSLogValueMaxLen),
 		relayExit.WroteDownstream,
 		truncateOpenAIWSLogValue(relayErrorText(relayExit.Err), openAIWSLogValueMaxLen),
-		result.Duration.Milliseconds(),
+		relayResult.Duration.Milliseconds(),
 		relayResult.ClientToUpstreamFrames,
 		relayResult.UpstreamToClientFrames,
 		relayResult.DroppedDownstreamFrames,
@@ -1445,7 +1439,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		// The relay ran over the WebSocket transport, so a missing managed
 		// proxy is an unknown route (http.DefaultClient), not a direct one.
 		wsProxyID, wsProxyName := opsUpstreamWSProxyAttribution(account)
-		failoverErr := s.newOpenAIFirstOutputTimeoutError(
+		s.newOpenAIFirstOutputTimeoutError(
 			ctx,
 			c,
 			account,
@@ -1458,24 +1452,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			"websocket_first_semantic_output",
 			handshakeHeaders,
 		)
-		if turnCount == 0 && !relayExit.WroteDownstream {
-			relayErr = failoverErr
-		} else {
-			// The handler only retains the initial response.create across
-			// account attempts. Replaying it after a later-turn timeout would
-			// duplicate the first turn, so later turns end the client session.
-			relayErr = NewOpenAIWSClientCloseError(
-				coderws.StatusGoingAway,
-				"upstream produced no semantic output; please reconnect",
-				firstOutputTimeoutErr,
-			)
-		}
+		relayErr = NewOpenAIWSClientCloseError(coderws.StatusGoingAway, "Request timed out", firstOutputTimeoutErr)
 	}
 	var activeTurnTimeoutErr *openAIWSPassthroughActiveTurnTimeoutError
 	if errors.As(relayErr, &activeTurnTimeoutErr) {
 		relayErr = NewOpenAIWSClientCloseError(
 			coderws.StatusGoingAway,
-			"upstream websocket read timeout; please reconnect",
+			"Request timed out",
 			activeTurnTimeoutErr,
 		)
 	}
@@ -1491,10 +1474,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		relayErr,
 		relayExit.WroteDownstream,
 	)
-	if hooks != nil && hooks.AfterTurn != nil {
-		if hooks.TurnStarted != nil {
-			hooks.TurnStarted(turnCount+1, time.Now().Add(-result.Duration))
-		}
+	if unfinished == nil && relayExit.Stage == "read_client" && hooks != nil && hooks.AfterTurn != nil {
 		hooks.AfterTurn(turnCount+1, nil, turnErr)
 	}
 	return turnErr
@@ -1507,17 +1487,17 @@ func openAIWSPassthroughRelayClientClose(exit openaiwsv2.RelayExit, completedTur
 	}
 	var activeTurnTimeoutErr *openAIWSPassthroughActiveTurnTimeoutError
 	if errors.As(exit.Err, &activeTurnTimeoutErr) {
-		return coderws.StatusGoingAway, "upstream websocket read timeout; please reconnect", true
+		return coderws.StatusGoingAway, "Request timed out", true
 	}
 	var firstOutputTimeoutErr *openAIWSPassthroughFirstOutputTimeoutError
 	if errors.As(exit.Err, &firstOutputTimeoutErr) {
 		if completedTurns > 0 || exit.WroteDownstream {
-			return coderws.StatusGoingAway, "upstream produced no semantic output; please reconnect", true
+			return coderws.StatusGoingAway, "Request timed out", true
 		}
 		return 0, "", false
 	}
 	if !exit.Graceful && exit.Stage == "read_upstream" {
-		return coderws.StatusInternalError, "upstream websocket proxy failed", true
+		return coderws.StatusInternalError, "Request could not be completed", true
 	}
 	return 0, "", false
 }

@@ -360,6 +360,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 	agentTaskRecoveryTried := false
 	compactModelFallbackRetried := false
+	var responseErr error
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	var resp *http.Response
 	var usage *OpenAIUsage
@@ -447,26 +448,11 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		s.relayOpenAICodexTurnState(c, account, resp.Header)
 		if reqStream {
 			result, handleErr := s.handleStreamingResponsePassthrough(ctx, resp, c, account, startTime, reqModel, actualModel)
-			if handleErr != nil {
-				if retryBody, fallbackModel, retry := s.applyOpenAIPassthroughCompactFallbackFromSignal(
-					c, account, requestedModel, body, handleErr, compactModelFallbackRetried, resp,
-				); retry {
-					body = retryBody
-					upstreamPassthroughModel = fallbackModel
-					compactModelFallbackRetried = true
-					continue
-				}
-				if signal, ok := asOpenAICompactFallbackSignal(handleErr); ok {
-					_ = resp.Body.Close()
-					compactResp, compactBody := openAICompactFallbackErrorResponse(resp, signal)
-					if shouldFailoverOpenAIPassthroughResponse(account, compactResp.StatusCode, compactBody) {
-						return nil, s.handleFailoverErrorResponsePassthrough(ctx, compactResp, c, account, body, compactBody)
-					}
-					return nil, s.handleErrorResponsePassthrough(ctx, compactResp, c, account, body, compactBody)
-				}
+			if result == nil {
 				_ = resp.Body.Close()
 				return nil, handleErr
 			}
+			responseErr = handleErr
 			usage = result.usage
 			firstTokenMs = result.firstTokenMs
 			responseID = strings.TrimSpace(result.responseID)
@@ -475,22 +461,6 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		} else {
 			result, handleErr := s.handleNonStreamingResponsePassthrough(ctx, resp, c, account, reqModel, actualModel)
 			if handleErr != nil {
-				if retryBody, fallbackModel, retry := s.applyOpenAIPassthroughCompactFallbackFromSignal(
-					c, account, requestedModel, body, handleErr, compactModelFallbackRetried, resp,
-				); retry {
-					body = retryBody
-					upstreamPassthroughModel = fallbackModel
-					compactModelFallbackRetried = true
-					continue
-				}
-				if signal, ok := asOpenAICompactFallbackSignal(handleErr); ok {
-					_ = resp.Body.Close()
-					compactResp, compactBody := openAICompactFallbackErrorResponse(resp, signal)
-					if shouldFailoverOpenAIPassthroughResponse(account, compactResp.StatusCode, compactBody) {
-						return nil, s.handleFailoverErrorResponsePassthrough(ctx, compactResp, c, account, body, compactBody)
-					}
-					return nil, s.handleErrorResponsePassthrough(ctx, compactResp, c, account, body, compactBody)
-				}
 				_ = resp.Body.Close()
 				return nil, handleErr
 			}
@@ -542,7 +512,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		forwardResult.ImageOutputSizes = imageOutputSizes
 		forwardResult.BillingModel = imageBillingModel
 	}
-	return forwardResult, nil
+	return forwardResult, responseErr
 }
 
 func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
@@ -2091,14 +2061,8 @@ func (s *OpenAIGatewayService) newOpenAIStreamFailoverErrorWithModel(
 // classifier that fails over only on positively transient markers, while
 // `response.failed` uses the fuller one.
 //
-// Replay is safe here because the body was fully buffered by
-// ReadUpstreamResponseBody and this runs before any semantic byte is written.
-// Whether a failover actually happens stays the handler's call:
-// openAIForwardMayFailover compares OpenAICompactKeepaliveAdjustedWrittenSize
-// against its pre-Forward snapshot, so a request that already emitted output is
-// refused there (#3887). This function only declines to propose failover once the
-// service has explicitly committed a response, and never re-implements the
-// keepalive accounting — a second copy of that rule would drift from the handler's.
+// A buffered terminal still proves acceptance. The purchase boundary uses
+// this diagnostic for account health and stops replay on the OpenAI path.
 //
 // A nil account means there is nothing to fail over from: newOpenAIStreamFailoverError
 // records ops attribution and account health against it, so those callers keep the
@@ -2628,7 +2592,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 		if bodyLooksLikeSSE {
 			return s.handlePassthroughSSEToJSON(resp, c, account, body, originalModel, mappedModel)
 		}
-		if _, usageOK := extractOpenAIUsageFromJSONBytes(body); !usageOK {
+		if _, usageOK := extractOpenAIUsageFromJSONBytes(body); !usageOK && !validOpenAIUnmeteredResponse(body) {
 			return s.handlePassthroughSSEToJSON(resp, c, account, body, originalModel, mappedModel)
 		}
 	} else if account != nil && account.Type == AccountTypeOAuth && bodyLooksLikeSSE {

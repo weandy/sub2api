@@ -77,11 +77,7 @@ func TestOpenAIForwardFirstOutputTimeoutIncludesResponseHeaderWait(t *testing.T)
 	_, err := svc.Forward(context.Background(), c, account, body)
 
 	require.Error(t, err)
-	var failoverErr *UpstreamFailoverError
-	require.ErrorAs(t, err, &failoverErr)
-	require.Equal(t, http.StatusGatewayTimeout, failoverErr.StatusCode)
-	require.Contains(t, string(failoverErr.ResponseBody), "first_output_timeout")
-	require.True(t, failoverErr.SafeToFailoverAfterWrite)
+	require.ErrorIs(t, err, errOpenAIPurchaseInterrupted)
 	require.Less(t, time.Since(started), 1300*time.Millisecond)
 	require.Empty(t, rec.Body.String())
 	select {
@@ -140,7 +136,7 @@ func TestOpenAINativeFirstOutputTimeoutIgnoresPreambleAndCleansReader(t *testing
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusGatewayTimeout, failoverErr.StatusCode)
 	require.Contains(t, string(failoverErr.ResponseBody), "first_output_timeout")
-	require.True(t, failoverErr.SafeToFailoverAfterWrite)
+	require.False(t, failoverErr.SafeToFailoverAfterWrite)
 	require.Empty(t, rec.Body.String())
 	select {
 	case <-body.closed:
@@ -492,7 +488,7 @@ func assertOpenAINativeLargeOpenEventTimesOutWithoutLeak(t *testing.T, line stri
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusGatewayTimeout, failoverErr.StatusCode)
 	require.Contains(t, string(failoverErr.ResponseBody), "first_output_timeout")
-	require.True(t, failoverErr.SafeToFailoverAfterWrite)
+	require.False(t, failoverErr.SafeToFailoverAfterWrite)
 	require.NotContains(t, rec.Body.String(), "data:", "attempt JSON must remain private before the SSE boundary")
 	require.NotContains(t, rec.Body.String(), `"type"`, "attempt JSON must remain private before the SSE boundary")
 	for _, outputLine := range strings.Split(strings.TrimSpace(rec.Body.String()), "\n") {
@@ -554,7 +550,7 @@ func TestOpenAINativeFirstOutputEOFDispatchesTerminalEventWithoutBlankLine(t *te
 	require.Empty(t, rec.Result().Header.Get("X-Ratelimit-Remaining-Requests"))
 }
 
-func TestOpenAINativeFirstOutputStageOverflowFailsOverWithoutAttemptBytes(t *testing.T) {
+func TestOpenAINativeFirstOutputStageOverflowStopsWithoutAttemptBytes(t *testing.T) {
 	cfg := &config.Config{Gateway: config.GatewayConfig{
 		OpenAIFirstOutputTimeoutSeconds: 30,
 		MaxLineSize:                     2 * 1024 * 1024,
@@ -584,14 +580,14 @@ func TestOpenAINativeFirstOutputStageOverflowFailsOverWithoutAttemptBytes(t *tes
 	var failoverErr *UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
-	require.True(t, failoverErr.SafeToFailoverAfterWrite)
+	require.False(t, failoverErr.SafeToFailoverAfterWrite)
 	require.Contains(t, string(failoverErr.ResponseBody), "staging limit exceeded")
 	require.Empty(t, rec.Body.String())
 	require.Empty(t, rec.Header().Values("X-Request-Id"))
 	require.Empty(t, rec.Header().Values("X-Ratelimit-Remaining-Requests"))
 }
 
-func TestOpenAINativeFirstOutputEventLimitFailsOverWithoutAttemptBytes(t *testing.T) {
+func TestOpenAINativeFirstOutputEventLimitStopsWithoutAttemptBytes(t *testing.T) {
 	for _, explicitLimit := range []int64{0, 1024} {
 		t.Run(fmt.Sprintf("event_limit_%d", explicitLimit), func(t *testing.T) {
 			cfg := &config.Config{Gateway: config.GatewayConfig{
@@ -621,7 +617,7 @@ func TestOpenAINativeFirstOutputEventLimitFailsOverWithoutAttemptBytes(t *testin
 			var failoverErr *UpstreamFailoverError
 			require.ErrorAs(t, err, &failoverErr)
 			require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
-			require.True(t, failoverErr.SafeToFailoverAfterWrite)
+			require.False(t, failoverErr.SafeToFailoverAfterWrite)
 			require.Contains(t, string(failoverErr.ResponseBody), "event exceeds first-output transport limit")
 			require.Empty(t, rec.Body.String())
 			require.Empty(t, rec.Header().Values("X-Request-Id"))
@@ -655,7 +651,7 @@ func TestOpenAINativeFirstOutputScannerRejectsOversizedLineWithoutLeak(t *testin
 	var failoverErr *UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
-	require.True(t, failoverErr.SafeToFailoverAfterWrite)
+	require.False(t, failoverErr.SafeToFailoverAfterWrite)
 	require.Contains(t, string(failoverErr.ResponseBody), "line exceeds guarded first-output limit")
 	require.Empty(t, rec.Body.String())
 	require.Empty(t, rec.Header().Values("X-Request-Id"))

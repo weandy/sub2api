@@ -1718,7 +1718,7 @@ func TestOpenAIGatewayService_OpenAIPassthrough_RetryableStatusesTriggerFailover
 	}
 }
 
-func TestOpenAIGatewayService_APIKeyPassthrough_Transient5xxTriggersFailover(t *testing.T) {
+func TestOpenAIGatewayService_APIKeyPassthrough_Transient5xxStopsReplay(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	requestBody := []byte(`{"model":"gpt-5.2","stream":false,"input":"hello"}`)
 
@@ -1768,10 +1768,15 @@ func TestOpenAIGatewayService_APIKeyPassthrough_Transient5xxTriggersFailover(t *
 
 			require.Nil(t, result, "failed attempts must not report usage or success metadata")
 			var failoverErr *UpstreamFailoverError
-			require.ErrorAs(t, err, &failoverErr)
-			require.Equal(t, statusCode, failoverErr.StatusCode)
-			require.JSONEq(t, upstreamBody, string(failoverErr.ResponseBody))
-			require.Equal(t, "rid-api-key-5xx", failoverErr.ResponseHeaders.Get("x-request-id"))
+			if statusCode == 504 || statusCode == 524 {
+				require.ErrorIs(t, err, errOpenAIPurchaseInterrupted)
+			} else {
+				require.ErrorAs(t, err, &failoverErr)
+				require.False(t, failoverErr.ShouldRetryNextAccount())
+				require.Equal(t, statusCode, failoverErr.StatusCode)
+				require.JSONEq(t, upstreamBody, string(failoverErr.ResponseBody))
+				require.Equal(t, "rid-api-key-5xx", failoverErr.ResponseHeaders.Get("x-request-id"))
+			}
 			require.False(t, c.Writer.Written(), "failover must happen before downstream output is committed")
 			require.True(t, body.closed, "the failed upstream response body must be closed")
 			require.Equal(t, requestBody, upstream.lastBody, "the request body remains available for the outer account retry")
@@ -1821,7 +1826,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_ContextWindow502DoesNotFailover(
 	require.True(t, body.closed)
 }
 
-func TestOpenAIGatewayService_APIKeyPassthrough_PoolModeConfigured5xxRetriesSameAccount(t *testing.T) {
+func TestOpenAIGatewayService_APIKeyPassthrough_PoolModeConfigured5xxStopsReplay(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
@@ -1850,7 +1855,8 @@ func TestOpenAIGatewayService_APIKeyPassthrough_PoolModeConfigured5xxRetriesSame
 
 	var failoverErr *UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
-	require.True(t, failoverErr.RetryableOnSameAccount)
+	require.False(t, failoverErr.RetryableOnSameAccount)
+	require.False(t, failoverErr.ShouldRetryNextAccount())
 	require.False(t, c.Writer.Written())
 }
 
@@ -1917,7 +1923,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_PoolModeAuthErrorsTriggerFailove
 	}
 }
 
-func TestOpenAIGatewayService_OpenAIPassthrough_CompactNetworkErrorsTriggerFailover(t *testing.T) {
+func TestOpenAIGatewayService_OpenAIPassthrough_CompactNetworkErrorsStopAmbiguousAttempts(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	tests := []struct {
@@ -1972,8 +1978,7 @@ func TestOpenAIGatewayService_OpenAIPassthrough_CompactNetworkErrorsTriggerFailo
 			require.Error(t, err)
 			var failoverErr *UpstreamFailoverError
 			if tt.expectFailover {
-				require.ErrorAs(t, err, &failoverErr)
-				require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
+				require.ErrorIs(t, err, errOpenAIPurchaseInterrupted)
 				require.False(t, c.Writer.Written(), "compact 网络错误应交给外层 failover，而不是直接写回客户端")
 			} else {
 				require.False(t, errors.As(err, &failoverErr))

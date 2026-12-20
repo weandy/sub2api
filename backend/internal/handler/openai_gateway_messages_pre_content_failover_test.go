@@ -170,13 +170,13 @@ func requireEndsWithSSEError(t *testing.T, body string) {
 	}
 }
 
-func TestOpenAIMessagesFailsOverAfterKeepaliveOnlyWrite(t *testing.T) {
+func TestOpenAIMessagesStopsAfterKeepaliveOnlyWrite(t *testing.T) {
 	rec, upstream := servePreContentFailoverMessages(t, 2)
 
 	body := rec.Body.String()
-	require.Equal(t, 2, upstream.calls(), "body: %q", body)
-	require.Equal(t, 1, strings.Count(body, "event: message_start"), "body: %q", body)
-	require.Contains(t, body, "answer from second account")
+	require.Equal(t, 1, upstream.calls())
+	require.NotContains(t, body, "answer from second account")
+	requireEndsWithSSEError(t, body)
 }
 
 func TestOpenAIMessagesKeepaliveThenFailoverExhaustedEndsWithSSEError(t *testing.T) {
@@ -188,7 +188,7 @@ func TestOpenAIMessagesKeepaliveThenFailoverExhaustedEndsWithSSEError(t *testing
 	requireEndsWithSSEError(t, body)
 }
 
-func TestOpenAIMessagesFailoverThenSecondAccountReadErrorEndsWithSSEError(t *testing.T) {
+func TestOpenAIMessagesFirstReadErrorStopsWithSSEError(t *testing.T) {
 	rec, upstream := serveMessagesScenario(t, preContentFailoverScenario{
 		accounts: preContentAccounts(2),
 		respond: func(call int) (*http.Response, error) {
@@ -200,7 +200,7 @@ func TestOpenAIMessagesFailoverThenSecondAccountReadErrorEndsWithSSEError(t *tes
 	})
 
 	body := rec.Body.String()
-	require.Equal(t, 2, upstream.calls(), "body: %q", body)
+	require.Equal(t, 1, upstream.calls())
 	require.NotContains(t, body, "message_start")
 	requireEndsWithSSEError(t, body)
 }

@@ -2091,9 +2091,8 @@ func TestForwardAsAnthropic_MissingTerminalBeforeOutputReturnsFailoverAndOps(t *
 	require.True(t, errors.As(err, &failoverErr), "missing terminal before output must use failover path")
 	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
 	require.Contains(t, string(failoverErr.ResponseBody), "OpenAI messages stream ended before a terminal event")
-	require.NotNil(t, result)
-	require.Zero(t, result.Usage.InputTokens)
-	require.Zero(t, result.Usage.OutputTokens)
+	require.Nil(t, result)
+	require.False(t, failoverErr.ShouldRetryNextAccount())
 	require.False(t, c.Writer.Written(), "no client body/header should be committed before safe failover")
 	require.Empty(t, rec.Body.String())
 
@@ -2152,7 +2151,9 @@ func TestForwardAsAnthropic_MissingTerminalAfterOutputRecordsOpsWithoutFailover(
 	require.Contains(t, rec.Body.String(), "partial")
 
 	events := openAICompatOpsEvents(t, c)
-	require.Len(t, events, 1)
+	require.Len(t, events, 2)
+	require.True(t, events[1].UsageEstimated)
+	require.True(t, result.UsageEstimated)
 	require.Equal(t, "stream_missing_terminal", events[0].Kind)
 	require.Equal(t, http.StatusBadGateway, events[0].UpstreamStatusCode)
 	require.Equal(t, int64(1), events[0].AccountID)

@@ -95,7 +95,12 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	body []byte,
 	promptCacheKey string,
 	defaultMappedModel string,
-) (*OpenAIForwardResult, error) {
+) (outcome *OpenAIForwardResult, outcomeErr error) {
+	ctx, purchase := beginOpenAIPurchase(ctx, c, account, body, true)
+	defer func() {
+		outcome, outcomeErr = s.finishOpenAIPurchase(ctx, purchase, outcome, outcomeErr)
+	}()
+
 	return s.forwardAsChatCompletions(ctx, c, account, body, promptCacheKey, defaultMappedModel, false)
 }
 

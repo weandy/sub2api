@@ -5,20 +5,9 @@ import (
 	"errors"
 	"io"
 	"net"
-	"net/http"
 	"strings"
 	"syscall"
-
-	"github.com/gin-gonic/gin"
 )
-
-// Issue #8933: a CDN in front of the upstream can reset one HTTP/2 TCP
-// connection, failing every request multiplexed on it. The upstream keeps
-// reading the body and bills the request in full, while the gateway never
-// receives the stream (or its usage). When the connection dies after it was
-// established but before any byte reached the client, replaying the request
-// once on the same account recovers the request without blaming the account:
-// the shared connection failed, not the credential.
 
 // openAIUpstreamConnectionResetMarkers are transport error texts that mean the
 // established connection or one of its streams was torn down, as opposed to a
@@ -33,7 +22,7 @@ var openAIUpstreamConnectionResetMarkers = []string{
 	"stream error: stream id",
 }
 
-// openAIUpstreamNonResetMarkers veto a replay even when the wrapped error text
+// openAIUpstreamNonResetMarkers exclude dial errors even when the wrapped error text
 // also carries a reset signature. Dial, DNS and deadline failures need
 // different handling and must keep their existing classification.
 var openAIUpstreamNonResetMarkers = []string{
@@ -50,8 +39,8 @@ var openAIUpstreamNonResetMarkers = []string{
 
 // isOpenAIUpstreamConnectionResetError reports whether err is a reset/EOF that
 // happened on an already-established upstream connection. Timeouts, context
-// cancellation and dialing failures are explicitly excluded: they are not the
-// shared-connection incident this retry is meant to absorb.
+// cancellation and dialing failures are explicitly excluded: the purchase
+// boundary classifies those failures separately.
 func isOpenAIUpstreamConnectionResetError(err error) bool {
 	if err == nil {
 		return false
@@ -98,37 +87,4 @@ func isOpenAIUpstreamConnectionResetError(err error) bool {
 func openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err error) bool {
 	var pluginErr *PluginTransportError
 	return errors.As(err, &pluginErr) && pluginErr != nil && pluginErr.RequestSent
-}
-
-// openAIUpstreamResetRetryAllowed reports whether the attempt that just failed
-// may be replayed once on the same account. The window is deliberately narrow:
-//   - the failure is a connection reset/EOF (see the classifier above);
-//   - the client is still connected, so the replay has a reader;
-//   - the request body can be re-created;
-//   - no byte reached the client for this attempt. Non-semantic keepalive
-//     comments are excluded, matching the existing first-output failover
-//     accounting: they carry no model output, so replaying cannot duplicate
-//     content the client already consumed.
-func openAIUpstreamResetRetryAllowed(
-	c *gin.Context,
-	req *http.Request,
-	clientCtx context.Context,
-	outputSizeBefore int,
-	connectionReset bool,
-) bool {
-	if !connectionReset {
-		return false
-	}
-	if c == nil || c.Writer == nil || req == nil || req.GetBody == nil {
-		// Without GetBody the consumed request body cannot be replayed; replaying
-		// would send an empty/partial payload and bill a second broken attempt.
-		return false
-	}
-	if clientCtx != nil && clientCtx.Err() != nil {
-		return false
-	}
-	if IsResponseCommitted(c) {
-		return false
-	}
-	return OpenAICompactKeepaliveAdjustedWrittenSize(c) == outputSizeBefore
 }

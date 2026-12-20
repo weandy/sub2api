@@ -810,9 +810,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnTransportErrorFailoverSafety(t *testing.T) {
 			require.Nil(t, result)
 			var failoverErr *UpstreamFailoverError
 			if tt.wantFailover {
-				require.ErrorAs(t, err, &failoverErr)
-				require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
-				require.JSONEq(t, string(openAITransportFailoverBody), string(failoverErr.ResponseBody))
+				require.ErrorIs(t, err, errOpenAIPurchaseInterrupted)
 			} else {
 				require.Error(t, err)
 				require.False(t, errors.As(err, &failoverErr))
@@ -1263,7 +1261,8 @@ func TestProxyOpenAIWSHTTPBridgeTurnStagesMetadataAndRelaysKeepaliveBeforeCapaci
 	require.Nil(t, result)
 	var failoverErr *UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
-	require.True(t, failoverErr.RetryableOnSameAccount)
+	require.False(t, failoverErr.RetryableOnSameAccount)
+	require.False(t, failoverErr.ShouldRetryNextAccount())
 	require.True(t, failoverErr.RequestScopedTransient)
 	require.Len(t, writes, 1)
 	require.JSONEq(t, `{"type":"keepalive"}`, string(writes[0]))

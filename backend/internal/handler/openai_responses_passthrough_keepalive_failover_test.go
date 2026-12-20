@@ -126,7 +126,7 @@ func newOpenAIPassthroughKeepaliveContext(t *testing.T) (*gin.Context, *httptest
 	return c, rec, writer
 }
 
-func TestOpenAIGatewayHandlerResponsesPassthroughKeepaliveFailoverAcrossAttempts(t *testing.T) {
+func TestOpenAIGatewayHandlerResponsesPassthroughKeepaliveStopsOnFirstAcceptedAttempt(t *testing.T) {
 	firstBody, firstWriter := io.Pipe()
 	sseHeader := func() http.Header { return http.Header{"Content-Type": []string{"text/event-stream"}} }
 	upstream := &openAIPassthroughKeepaliveUpstream{responses: []*http.Response{
@@ -156,10 +156,9 @@ func TestOpenAIGatewayHandlerResponsesPassthroughKeepaliveFailoverAcrossAttempts
 	}
 
 	body := rec.Body.String()
-	require.Equal(t, []int64{1, 2, 3}, upstream.callIDs(), "前一次尝试的心跳字节不得阻止第二次尝试换号: body=%q", body)
+	require.Equal(t, []int64{1}, upstream.callIDs())
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, body, ": keepalive\n\n", "第一次尝试必须真实写出心跳")
-	require.Equal(t, 1, strings.Count(body, "event: response.completed"), "成功流只允许一个 completed")
-	require.NotContains(t, body, "response.failed", "可换号的首输出前错误不得写给客户端")
-	require.NotContains(t, body, "Overloaded", "可换号的首输出前错误不得写给客户端")
+	require.NotContains(t, body, "response.completed")
+	require.NotContains(t, body, "Overloaded")
 }

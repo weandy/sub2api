@@ -38,12 +38,11 @@ func TestRelayStallsIdleDeadlineTracksLastRead(t *testing.T) {
 	require.Error(t, err)
 	require.GreaterOrEqual(t, elapsed, 1200*time.Millisecond, "do not shorten the configured idle interval")
 	require.Less(t, elapsed, 1800*time.Millisecond, "do not wait for the next full polling interval")
-	var failover *UpstreamFailoverError
-	require.True(t, errors.As(err, &failover), "an idle attempt with no model output should remain failover-safe")
+	require.ErrorIs(t, err, errOpenAIPurchaseInterrupted)
 	require.Empty(t, rec.Body.String())
 }
 
-func TestRelayStallsIdleFailoverBoundary(t *testing.T) {
+func TestRelayStallsIdleStopsBeforeAndAfterOutput(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, output := range []bool{false, true} {
 		name := "before_output"
@@ -77,15 +76,14 @@ func TestRelayStallsIdleFailoverBoundary(t *testing.T) {
 				require.Contains(t, rec.Body.String(), "hello")
 				require.Contains(t, rec.Body.String(), "stream_timeout")
 			} else {
-				require.ErrorAs(t, err, &failover)
-				require.True(t, failover.SafeToFailoverAfterWrite, "idle failover must share the one-switch first-output budget")
+				require.ErrorIs(t, err, errOpenAIPurchaseInterrupted)
 				require.Empty(t, rec.Body.String())
 			}
 		})
 	}
 }
 
-func TestRelayStallsIdleFailoverAfterKeepaliveOnly(t *testing.T) {
+func TestRelayStallsIdleStopsAfterKeepaliveOnly(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{
 		MaxLineSize: defaultMaxLineSize, StreamDataIntervalTimeout: 2, StreamKeepaliveInterval: 1,
@@ -102,11 +100,9 @@ func TestRelayStallsIdleFailoverAfterKeepaliveOnly(t *testing.T) {
 	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: pr}
 	account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
 	_, err := svc.handleStreamingResponse(c.Request.Context(), resp, c, account, time.Now(), "model", "model")
-	var failover *UpstreamFailoverError
-	require.ErrorAs(t, err, &failover)
-	require.True(t, failover.SafeToFailoverAfterWrite)
+	require.ErrorIs(t, err, errOpenAIPurchaseInterrupted)
 	body := rec.Body.String()
 	require.NotEmpty(t, body, "keepalive comments should have committed the stream")
-	require.Empty(t, strings.ReplaceAll(body, ":\n\n", ""), "only keepalive comments may precede the failover")
+	require.Empty(t, strings.ReplaceAll(body, ":\n\n", ""), "only keepalive comments may precede the timeout")
 	require.Equal(t, -1, OpenAICompactKeepaliveAdjustedWrittenSize(c), "keepalive bytes must not count as client output")
 }

@@ -127,7 +127,11 @@ func TestNativeAnthropicResponseObservationReachesUsage(t *testing.T) {
 			require.Equal(t, wantOutput, result.Usage.OutputTokens)
 			require.Equal(t, tt.disconnect, result.ClientDisconnect)
 			if !tt.disconnect {
-				require.Equal(t, wire, rec.Body.String(), "observation must preserve the upstream response bytes")
+				if tt.model != "" {
+					wire = strings.ReplaceAll(wire, `"model":"`+tt.model+`"`, `"model":"client-model"`)
+					wire = strings.ReplaceAll(wire, `"model":"conflicting-model"`, `"model":"client-model"`)
+				}
+				require.Equal(t, wire, rec.Body.String())
 			}
 			require.Equal(t, tt.wantModel, observedUpstreamResponseModel(c), "the observer already saw the declaration")
 

@@ -8,9 +8,17 @@ func (s *OpenAIGatewayService) SetPluginManager(manager *PluginManager) {
 
 // doOpenAIUpstream 只在 OpenAI OAuth 能力绑定已启用时把真实请求交给插件。
 // 插件返回标准 http.Response，响应解析、错误映射、SSE 和计费仍由现有核心链处理。
-func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL string, account *Account) (*http.Response, error) {
+func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL string, account *Account) (resp *http.Response, sendErr error) {
 	if request == nil || account == nil {
 		return nil, http.ErrNotSupported
+	}
+	purchase := openAIPurchaseFromContext(request.Context())
+	if purchase != nil {
+		if err := s.startOpenAIHTTPPurchase(request, purchase); err != nil {
+			return nil, err
+		}
+		request = request.WithContext(WithHTTPUpstreamRedirectsDisabled(request.Context()))
+		defer func() { s.observeOpenAIHTTPPurchase(purchase, resp, sendErr) }()
 	}
 	if isOpenCodeGoSubscription(account) {
 		var err error
@@ -29,6 +37,10 @@ func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL 
 	// rewrites the body (including plugins) has run.
 	if err := applyCodexRequestCompression(request, account); err != nil {
 		return nil, err
+	}
+	if purchase != nil {
+		// Prevent transport retries of a POST carrying an idempotency header.
+		request.GetBody = nil
 	}
 	return s.httpUpstream.Do(request, proxyURL, account.ID, account.Concurrency)
 }

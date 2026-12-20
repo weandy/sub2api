@@ -201,10 +201,15 @@ func (s *OpenAIGatewayService) CreateLiveCall(
 			return nil, ErrLiveConcurrencyFull
 		}
 
-		created, createErr := s.createUpstreamLiveCall(ctx, account, request, attestation)
+		attemptCtx, purchase := beginOpenAIPurchase(ctx, nil, account, nil, false)
+		created, createErr := s.createUpstreamLiveCall(attemptCtx, account, request, attestation)
 		selection.ReleaseFunc()
 		if createErr != nil {
 			s.releaseLiveLease(account.ID, identity.UserID, identity.APIKeyID, leaseID)
+			if !purchase.canReplay() {
+				s.finishOpenAIPurchase(attemptCtx, purchase, nil, createErr)
+				return nil, createErr
+			}
 			if !s.shouldFailoverLiveCreateError(account, createErr) {
 				return nil, createErr
 			}

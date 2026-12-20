@@ -1,14 +1,10 @@
 package service
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -173,49 +169,6 @@ func isExplicitOpenAIModelAvailabilityMessage(value string) bool {
 	return false
 }
 
-func openAICompactFallbackErrorResponse(resp *http.Response, signal *openAICompactFallbackSignal) (*http.Response, []byte) {
-	headers := make(http.Header)
-	if resp != nil {
-		headers = resp.Header.Clone()
-	}
-	if headers.Get("Content-Type") == "" {
-		headers.Set("Content-Type", "application/json")
-	}
-	payload := normalizeOpenAICompactFallbackHTTPErrorPayload(signal)
-	return &http.Response{
-		StatusCode: http.StatusBadRequest,
-		Header:     headers,
-		Body:       io.NopCloser(bytes.NewReader(payload)),
-	}, payload
-}
-
-func normalizeOpenAICompactFallbackHTTPErrorPayload(signal *openAICompactFallbackSignal) []byte {
-	if signal == nil {
-		return nil
-	}
-	payload := append([]byte(nil), signal.payload...)
-	var terminal struct {
-		Error    json.RawMessage `json:"error"`
-		Response struct {
-			Error json.RawMessage `json:"error"`
-		} `json:"response"`
-	}
-	if json.Unmarshal(payload, &terminal) != nil || len(bytes.TrimSpace(terminal.Response.Error)) == 0 ||
-		bytes.Equal(bytes.TrimSpace(terminal.Response.Error), []byte("null")) {
-		return payload
-	}
-	// Standard HTTP error handlers consume error.message/type/code. A streamed
-	// response.failed terminal nests the same object under response.error, so
-	// normalize only that envelope at the stream-to-HTTP boundary.
-	normalized, err := json.Marshal(struct {
-		Error json.RawMessage `json:"error"`
-	}{Error: terminal.Response.Error})
-	if err != nil {
-		return payload
-	}
-	return normalized
-}
-
 func (s *OpenAIGatewayService) appendOpenAICompactFallbackRetryOps(
 	c *gin.Context,
 	account *Account,
@@ -289,42 +242,5 @@ func (s *OpenAIGatewayService) prepareOpenAICompactFallbackRetry(
 	if strings.EqualFold(strings.TrimSpace(gjson.GetBytes(retryBody, "model").String()), currentModel) {
 		return currentBody, "", false
 	}
-	return retryBody, fallbackModel, true
-}
-
-func (s *OpenAIGatewayService) applyOpenAIPassthroughCompactFallbackFromSignal(
-	c *gin.Context,
-	account *Account,
-	requestedModel string,
-	body []byte,
-	err error,
-	alreadyRetried bool,
-	resp *http.Response,
-) ([]byte, string, bool) {
-	signal, ok := asOpenAICompactFallbackSignal(err)
-	if !ok {
-		return body, "", false
-	}
-	retryBody, fallbackModel, retry := s.prepareOpenAICompactFallbackRetry(
-		c, account, requestedModel, body, http.StatusBadRequest, signal.message, signal.payload, alreadyRetried,
-	)
-	if !retry {
-		return body, "", false
-	}
-	s.appendOpenAICompactFallbackRetryOps(c, account, resp, signal.payload, signal.message, true)
-	if resp != nil && resp.Body != nil {
-		_ = resp.Body.Close()
-	}
-	fromModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
-	accountName := ""
-	if account != nil {
-		accountName = account.Name
-	}
-	SetOpsUpstreamModel(c, fallbackModel)
-	logger.LegacyPrintf(
-		"service.openai_gateway",
-		"[OpenAI passthrough] Retrying explicit compact request once with fallback model (account: %s, from: %s, to: %s, upstream_code: %s)",
-		accountName, fromModel, fallbackModel, extractUpstreamErrorCode(signal.payload),
-	)
 	return retryBody, fallbackModel, true
 }

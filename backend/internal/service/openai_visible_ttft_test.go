@@ -97,7 +97,7 @@ func TestOpenAINativeMetadataAndKeepaliveDoNotDisarmFirstOutputTimeout(t *testin
 	_, err := svc.handleStreamingResponse(context.Background(), resp, c, account, time.Now(), "test-model", "test-model")
 	var failoverErr *UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
-	require.True(t, failoverErr.SafeToFailoverAfterWrite)
+	require.False(t, failoverErr.SafeToFailoverAfterWrite)
 	// Only the upstream keepalive event reaches the client; it is not output.
 	require.Equal(t, "data: {\"type\":\"keepalive\"}\n\n", recorder.Body.String())
 	require.Equal(t, -1, OpenAICompactKeepaliveAdjustedWrittenSize(c))

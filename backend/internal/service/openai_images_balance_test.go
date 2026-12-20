@@ -77,7 +77,7 @@ func TestForwardOpenAIImagesAPIKey_ClassifiesWrappedBalanceBeforeTransientFailov
 			require.Equal(t, "req-images-balance", failoverErr.ResponseHeaders.Get("X-Request-Id"))
 			require.Equal(t, "23", failoverErr.ResponseHeaders.Get("Retry-After"))
 			require.Equal(t, OpenAIImagesInsufficientBalanceReason, failoverErr.Reason)
-			require.True(t, failoverErr.ShouldRetryNextAccount())
+			require.False(t, failoverErr.ShouldRetryNextAccount())
 			require.Equal(t, OpenAIImagesInsufficientBalanceCode, string(failoverErr.Reason)[len("openai_images_"):])
 			require.Equal(t, openAIImageGenerationRateLimitKey, repo.scope)
 			require.Equal(t, openAIImagesBalanceRateLimitReason, repo.reason)

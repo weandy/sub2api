@@ -191,17 +191,17 @@ func TestProxyResponsesWebSocketFromClient_MarksCyberPolicyBeforeEarlyReturn(t *
 	tests := []struct {
 		name          string
 		upstreamEvent []byte
-		wantFailover  bool
+
 		wantClientMsg bool
 		wantInput     int
 		wantOutput    int
 	}{
 		{
-			name:          "error_before_rate_limit_failover",
+			name:          "rate_limit_event_with_usage_stops_replay",
 			upstreamEvent: []byte(`{"type":"error","error":{"type":"rate_limit_error","code":"cyber_policy","message":"rate limit exceeded by cyber policy"},"usage":{"input_tokens":5,"output_tokens":1}}`),
-			wantFailover:  true,
-			wantInput:     5,
-			wantOutput:    1,
+
+			wantInput:  5,
+			wantOutput: 1,
 		},
 		{
 			name:          "response_failed_terminal",
@@ -302,7 +302,7 @@ func TestProxyResponsesWebSocketFromClient_MarksCyberPolicyBeforeEarlyReturn(t *
 			select {
 			case serverErr := <-serverErrCh:
 				var failoverErr *UpstreamFailoverError
-				require.Equal(t, tt.wantFailover, errors.As(serverErr, &failoverErr))
+				require.False(t, errors.As(serverErr, &failoverErr))
 			case <-time.After(5 * time.Second):
 				t.Fatal("waiting for ingress websocket shutdown timed out")
 			}

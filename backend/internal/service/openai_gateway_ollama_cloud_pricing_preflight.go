@@ -17,9 +17,7 @@ package service
 // 图片 / 视频模式走 calculatePerRequestCost，从不因缺价报错，因此不视为未定价——
 // 预检绝不会比计费更严格，「只有渠道价 / 分组价」的合法流量不会被误拒。
 //
-// 预检是主门；未定价请求被放行（理论上仅剩 body 无模型名等无法判定的形态）时，
-// 计费侧回退到既有的零成本落账 + `openai_usage.pricing_missing_record_zero_cost`
-// 告警路径——那条告警是放量观察断言的观测依据，不能被本门禁遮蔽。
+// 未定价请求若在预检后才被发现，由计费侧记录待对账错误。
 
 import (
 	"context"
@@ -208,7 +206,7 @@ func ollamaCloudModelUnpricedForBilling(ctx context.Context, resolver *ModelPric
 // enforceOllamaCloudRequestPricingPreflight 在上游 I/O 之前对 ollama_cloud 出站做
 // 定价预检。未定价时写出 400 并返回类型化错误，调用方原样 `return nil, err` 即可
 // 终止本次出站（构造的请求不会发出，上游零调用）。非 ollama_cloud 账号、出站
-// body 缺模型名（无法判定，交由计费侧零成本告警观测）一律放行。
+// body 缺模型名（无法判定，交由计费侧核对）一律放行。
 func (s *OpenAIGatewayService) enforceOllamaCloudRequestPricingPreflight(ctx context.Context, c *gin.Context, account *Account, body []byte) error {
 	if account == nil || !account.IsOllamaCloud() {
 		return nil

@@ -104,6 +104,7 @@ type RelayTraceEvent struct {
 }
 
 type relayState struct {
+	turnInFlight            atomic.Bool
 	usage                   Usage
 	turnUsage               Usage
 	turnWroteDownstream     atomic.Bool
@@ -178,7 +179,7 @@ func Relay(
 	}
 	drainTimeout := options.UpstreamDrainTimeout
 	if drainTimeout <= 0 {
-		drainTimeout = 1200 * time.Millisecond
+		drainTimeout = 60 * time.Second
 	}
 	firstMessageType := options.FirstMessageType
 	if firstMessageType != coderws.MessageBinary {
@@ -284,7 +285,7 @@ func Relay(
 	clientToUpstreamFrames.Add(1)
 	markActivity()
 
-	exitCh := make(chan relayExitSignal, 3)
+	exitCh := make(chan relayExitSignal, 4)
 	dropDownstreamWrites := atomic.Bool{}
 	clientReaderStarted := atomic.Bool{}
 	startClientReader := func() {
@@ -354,9 +355,16 @@ func Relay(
 	hasSecondExit := false
 
 	// 客户端断开后尽力继续读取上游短窗口，捕获延迟 usage/terminal 事件用于计费。
-	if firstExit.stage == "read_client" && firstExit.graceful {
+	if ((firstExit.stage == "read_client" && firstExit.graceful) || firstExit.stage == "write_client") && state.turnInFlight.Load() {
 		dropDownstreamWrites.Store(true)
-		secondExit, hasSecondExit = waitRelayExit(exitCh, drainTimeout)
+		// A concurrent client read failure may also signal exit. Only the
+		// upstream reader can confirm settlement or exhaustion of the stream.
+		select {
+		case <-upstreamDone:
+			secondExit, hasSecondExit = waitRelayExit(exitCh, time.Millisecond)
+		case <-time.After(drainTimeout):
+		case <-ctx.Done():
+		}
 	} else {
 		relayCancel()
 		_ = upstreamConn.Close()
@@ -654,8 +662,14 @@ func runUpstreamToClient(
 				WroteDownstream: wroteDownstream,
 				Error:           writeErr.Error(),
 			})
+			if dropDownstreamWrites != nil {
+				dropDownstreamWrites.Store(true)
+			}
 			exitCh <- relayExitSignal{stage: "write_client", err: writeErr, wroteDownstream: wroteDownstream}
-			return
+			if observedEvent.terminal || state == nil || !state.turnInFlight.Load() || dropDownstreamWrites == nil {
+				return
+			}
+			continue
 		}
 		wroteDownstream = true
 		if state != nil {
@@ -853,6 +867,7 @@ func finalizeObservedRelayTerminal(state *relayState, observed observedUpstreamE
 	if state == nil || strings.TrimSpace(observed.eventType) == "" {
 		return observedUpstreamEvent{}
 	}
+	state.turnInFlight.Store(false)
 	observed.usage = finalizeRelayTurnUsage(state)
 	observed.terminal = true
 	responseID := strings.TrimSpace(observed.responseID)
@@ -1008,6 +1023,7 @@ func (s *relayState) setPendingTurnStartedAt(startedAt time.Time) {
 		return
 	}
 	startedAtCopy := startedAt
+	s.turnInFlight.Store(true)
 	s.pendingTurnStart.Store(&startedAtCopy)
 }
 

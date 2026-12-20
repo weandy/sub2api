@@ -33,7 +33,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	attempt int,
 	lastFailureReason string,
 	agentTaskRecoveryTried *bool,
-) (*OpenAIForwardResult, error) {
+) (outcome *OpenAIForwardResult, outcomeErr error) {
 	if s == nil || account == nil {
 		return nil, wrapOpenAIWSFallback("invalid_state", errors.New("service or account is nil"))
 	}
@@ -324,6 +324,10 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		}
 	}
 
+	if err := s.preflightOpenAIPrice(ctx, account, mappedModel, originalModel); err != nil {
+		writeServiceLocalInvalidRequestResponse(c, err.Error())
+		return nil, err
+	}
 	if err := s.performOpenAIWSGeneratePrewarm(
 		ctx,
 		lease,
@@ -338,6 +342,11 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		return nil, err
 	}
 
+	purchase := openAIPurchaseFromContext(ctx)
+	if purchase != nil {
+		*purchase = *newOpenAIWSPurchase(c, account, originalModel, mappedModel, resolvePayloadBytes())
+		defer func() { purchase.meter = responseModelObserver.meter }()
+	}
 	if err := lease.WriteJSONWithContextTimeout(ctx, payload, s.openAIWSWriteTimeout()); err != nil {
 		lease.MarkBroken()
 		logOpenAIWSModeInfo(
@@ -429,6 +438,13 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		}
 	}
 
+	defer func() {
+		if outcomeErr != nil && outcome == nil && (openAIUsageHasTokens(usage) || imageCounter.Count() > 0 || responseModelObserver.meter.visibleBytes() > 0) {
+			outcome = resultWithUsage()
+			outcome.ImageCount = imageCounter.Count()
+			outcome.ImageOutputSizes = imageCounter.Sizes()
+		}
+	}()
 	var flusher http.Flusher
 	if reqStream {
 		if s.responseHeaderFilter != nil {
@@ -547,6 +563,9 @@ readLoop:
 			}
 		}
 		markClientRequestCanceled()
+		if readErr == nil && purchase != nil {
+			purchase.state = openAIAccepted
+		}
 		if readErr == nil && !json.Valid(message) {
 			eventType, _, _ := parseOpenAIWSEventEnvelope(message)
 			if eventType == "" {

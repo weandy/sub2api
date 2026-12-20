@@ -503,7 +503,7 @@ func (h *GatewayHandler) submitDelegatedOpenAIUsage(c *gin.Context, in delegated
 		}
 	}
 	// 与 OpenAI handler 同口径：生图、搜索附加费、语音等不可在溢出时丢弃。
-	if res.ImageCount > 0 || res.VideoCount > 0 || res.SearchCount > 0 || res.WebSearchCalls > 0 || res.AudioUsage != nil {
+	if res.HasBillableUsage() {
 		h.submitMandatoryUsageRecordTask(c.Request.Context(), task)
 		return
 	}

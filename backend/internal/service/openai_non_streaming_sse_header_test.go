@@ -66,7 +66,7 @@ func TestHandleNonStreamingResponsePassthrough_JSONBodyWithSSEContentTypeKeepsUs
 	require.Equal(t, "hello", gjson.Get(rec.Body.String(), "output.0.content.0.text").String())
 }
 
-func TestHandleNonStreamingResponse_SSEContentTypeWithoutJSONUsageStillUsesSSEBridge(t *testing.T) {
+func TestHandleNonStreamingResponse_SSEContentTypeWithoutUsagePreservesValidJSON(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
@@ -79,14 +79,14 @@ func TestHandleNonStreamingResponse_SSEContentTypeWithoutJSONUsageStillUsesSSEBr
 	result, err := svc.handleNonStreamingResponse(context.Background(), resp, c, &Account{ID: 1, Type: AccountTypeAPIKey}, "gpt-5.4", "gpt-5.4")
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	// No JSON usage exists, so the request keeps the legacy SSE-bridge path.
+	// The outer purchase boundary estimates usage after parsing the JSON.
 	require.Zero(t, result.InputTokens)
 	require.Zero(t, result.OutputTokens)
-	require.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
+	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	require.Contains(t, rec.Body.String(), "resp_no_usage")
 }
 
-func TestHandleNonStreamingResponsePassthrough_SSEContentTypeWithoutJSONUsageStillUsesSSEBridge(t *testing.T) {
+func TestHandleNonStreamingResponsePassthrough_SSEContentTypeWithoutUsagePreservesValidJSON(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
@@ -101,7 +101,7 @@ func TestHandleNonStreamingResponsePassthrough_SSEContentTypeWithoutJSONUsageSti
 	require.NotNil(t, result)
 	require.Zero(t, result.InputTokens)
 	require.Zero(t, result.OutputTokens)
-	require.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
+	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	require.Contains(t, rec.Body.String(), "resp_no_usage_passthrough")
 }
 

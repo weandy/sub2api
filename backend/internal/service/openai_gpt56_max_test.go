@@ -54,6 +54,12 @@ func TestForwardPreservesMaxInPayloadAndUsage(t *testing.T) {
 				err = usageService.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
 					Result: result, Account: account, User: &User{ID: 21}, APIKey: &APIKey{ID: 22, Group: &Group{RateMultiplier: 1}},
 				})
+				if tc.upstream == "future-model" {
+					require.Error(t, err)
+					require.True(t, isUsagePricingUnavailableError(err))
+					require.Zero(t, usageRepo.calls)
+					return
+				}
 				require.NoError(t, err)
 				require.NotNil(t, usageRepo.lastLog)
 				require.Equal(t, "max", *usageRepo.lastLog.ReasoningEffort)

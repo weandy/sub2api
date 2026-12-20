@@ -320,14 +320,17 @@ func TestBufferedCompat_FailedTerminalKeepsErrorPayload(t *testing.T) {
 			cfg:          cfg,
 		}
 		account := bufferedHostedItemsOAuthAccount()
+		var result *OpenAIForwardResult
 		var err error
 		if path == "/v1/chat/completions" {
-			_, err = svc.ForwardAsChatCompletions(context.Background(), c, account, body, "", "")
+			result, err = svc.ForwardAsChatCompletions(context.Background(), c, account, body, "", "")
 		} else {
-			_, err = svc.ForwardAsAnthropic(context.Background(), c, account, body, "", "")
+			result, err = svc.ForwardAsAnthropic(context.Background(), c, account, body, "", "")
 		}
-		var failoverErr *UpstreamFailoverError
-		require.ErrorAs(t, err, &failoverErr)
+		require.ErrorIs(t, err, errOpenAIPurchaseInterrupted)
+		require.NotNil(t, result)
+		require.Equal(t, 10, result.Usage.InputTokens)
+		require.False(t, result.UsageEstimated)
 		events, _ := c.Get(OpsUpstreamErrorsKey)
 		recorded, _ := events.([]*OpsUpstreamErrorEvent)
 		require.NotEmpty(t, recorded)

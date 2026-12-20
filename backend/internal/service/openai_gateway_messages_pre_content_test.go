@@ -174,7 +174,8 @@ func TestForwardAsAnthropic_InterruptedAfterClientCancel(t *testing.T) {
 	require.NotContains(t, writer.body.String(), "event: error")
 	require.Zero(t, c.GetInt(OpsUpstreamStatusCodeKey))
 	events, _ := c.Get(OpsUpstreamErrorsKey)
-	require.Empty(t, events)
+	require.Len(t, events, 1)
+	require.True(t, events.([]*OpsUpstreamErrorEvent)[0].UsageEstimated)
 }
 
 func TestForwardAsAnthropic_TerminalBeforeContentReleasesPrelude(t *testing.T) {

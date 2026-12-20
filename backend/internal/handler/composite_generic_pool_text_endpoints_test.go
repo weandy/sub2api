@@ -273,9 +273,11 @@ func TestCompositePoolChatCompletionsDelegatedStreamTruncationRecordsPartialUsag
 // （入站同族优先，零转换；与其在纯 OpenAI 族池中的行为一致），不走 CC→Anthropic
 // 既有转换链。
 func TestCompositePoolChatCompletionsAdaptiveAccountDelegatesNativeCC(t *testing.T) {
-	h := newCompositePoolMessagesHarness(t, []*service.Account{poolAdaptiveKimiAccount(42451, 41011, 0)})
+	account := poolAdaptiveKimiAccount(42451, 41011, 0)
+	account.Credentials["model_mapping"] = map[string]any{"my-model": "kimi-k3"}
+	h := newCompositePoolMessagesHarness(t, []*service.Account{account})
 	h.openAIUpstream.respond = func(compositePoolUpstreamCall, int) *http.Response {
-		return chatCompletionsOKResponse("claude-sonnet-4-5", 9, 4)
+		return chatCompletionsOKResponse("kimi-k3", 9, 4)
 	}
 
 	c, rec := h.newRequest(t, "/v1/chat/completions", poolChatCompletionsBody(), service.PlatformAnthropic, service.PlatformKimi)

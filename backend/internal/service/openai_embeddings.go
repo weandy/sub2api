@@ -23,7 +23,13 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 	account *Account,
 	body []byte,
 	defaultMappedModel string,
-) (*OpenAIForwardResult, error) {
+) (outcome *OpenAIForwardResult, outcomeErr error) {
+	ctx, purchase := beginOpenAIPurchase(ctx, c, account, body, true)
+	defer func() {
+		outcome, outcomeErr = s.finishOpenAIPurchase(ctx, purchase, outcome, outcomeErr)
+	}()
+
+	beginUpstreamResponseModelObservation(c)
 	startTime := time.Now()
 
 	originalModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
@@ -96,6 +102,9 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 		proxyURL = account.Proxy.URL()
 	}
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+	if errors.Is(err, errOpenAIPricingMissing) {
+		return nil, err
+	}
 	if err != nil {
 		safeErr := sanitizeUpstreamErrorMessage(err.Error())
 		setOpsUpstreamError(c, 0, safeErr, "")
@@ -166,6 +175,7 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 	}
 
 	if openAIResponseIsError(respBody) {
+		upstreamResponseModelObserverFromContext(c).ObserveOpenAI(respBody, "")
 		return nil, s.rejectOpenAIErrorBody(c, resp, account, respBody)
 	}
 	responseModel := gjson.GetBytes(respBody, "model").Str

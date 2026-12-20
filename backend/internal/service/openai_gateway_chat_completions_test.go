@@ -178,7 +178,17 @@ func TestForwardAsChatCompletions_StructuredInputRetrySafetyBoundaries(t *testin
 			svc := &OpenAIGatewayService{cfg: structuredInputRetryTestConfig(), httpUpstream: upstream}
 			result, err := svc.ForwardAsChatCompletions(ctx, c, structuredInputRetryTestAccount(), body, "", "")
 			require.Error(t, err)
-			require.Nil(t, result)
+			switch test.name {
+			case "usage", "error usage", "nested response":
+				require.NotNil(t, result)
+				require.Equal(t, 12, result.Usage.InputTokens)
+				require.False(t, result.UsageEstimated)
+			case "output", "output text", "tool calls", "choices", "partial event":
+				require.NotNil(t, result)
+				require.True(t, result.UsageEstimated)
+			default:
+				require.Nil(t, result)
+			}
 			require.Len(t, upstream.requests, 1)
 			require.Equal(t, "/v1/responses", upstream.requests[0].URL.Path)
 		})
@@ -273,8 +283,8 @@ func TestForwardAsChatCompletions_StructuredInputRetryRequiresCompleteErrorBody(
 		{name: "exact read limit", payload: rejection + strings.Repeat(" ", limit-len(rejection)), want: true},
 		{name: "one byte beyond read limit", payload: rejection + strings.Repeat(" ", limit-len(rejection)+1)},
 		{name: "valid JSON prefix before discarded suffix", payload: rejection + strings.Repeat(" ", limit-len(rejection)) + "trailing"},
-		{name: "unknown capability still retries after read failure", payload: rejection, readErr: io.ErrUnexpectedEOF, unknown: true, want: true},
-		{name: "unknown capability still retries beyond read limit", payload: rejection + strings.Repeat(" ", limit-len(rejection)+1), unknown: true, want: true},
+		{name: "unknown capability stops after read failure", payload: rejection, readErr: io.ErrUnexpectedEOF, unknown: true},
+		{name: "unknown capability stops beyond read limit", payload: rejection + strings.Repeat(" ", limit-len(rejection)+1), unknown: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			body := []byte(`{"model":"gpt-5.4","messages":[{"role":"user","content":"hello"}]}`)

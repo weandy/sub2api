@@ -152,7 +152,9 @@ func TestForwardOpenAIWSV2_MarksCyberPolicyForFailureEventShapes(t *testing.T) {
 			result, err := svc.Forward(context.Background(), c, account, []byte(`{"model":"gpt-5.5","stream":false,"input":"hello"}`))
 			if tt.wantError {
 				require.Error(t, err)
-				require.Nil(t, result)
+				require.NotNil(t, result)
+				require.Equal(t, tt.wantInput, result.Usage.InputTokens)
+				require.Equal(t, tt.wantOutput, result.Usage.OutputTokens)
 				var failoverErr *UpstreamFailoverError
 				require.False(t, errors.As(err, &failoverErr))
 			} else {

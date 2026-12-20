@@ -137,7 +137,7 @@ func TestGPT61TerraChatFallbackRejectsTools(t *testing.T) {
 				case "messages":
 					_, err = service.forwardAnthropicViaRawChatCompletions(context.Background(), ginContext, account, []byte(body), "")
 				}
-				require.ErrorContains(t, err, "gpt-6.1-terra requires Responses")
+				require.ErrorContains(t, err, "public requires Responses")
 				require.Equal(t, http.StatusBadRequest, recorder.Code)
 			})
 		}

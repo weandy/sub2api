@@ -247,7 +247,7 @@ func TestPassthroughLifecycle_LaterTurnPreOutputRateLimitRequestsReconnect(t *te
 	var websocketCloseErr coderws.CloseError
 	require.ErrorAs(t, err, &websocketCloseErr)
 	require.Equal(t, coderws.StatusTryAgainLater, websocketCloseErr.Code)
-	require.Equal(t, "upstream rate limit exceeded; please reconnect", websocketCloseErr.Reason)
+	require.Equal(t, "Request could not be completed", websocketCloseErr.Reason)
 	require.Len(t, repo.rateLimitCalls, 1)
 	require.WithinDuration(t, time.Unix(resetAt, 0), repo.rateLimitCalls[0], 2*time.Second)
 
@@ -642,13 +642,13 @@ func TestPassthroughLifecycle_ActiveTurnInactivityUsesReadTimeout(t *testing.T) 
 	var websocketCloseErr coderws.CloseError
 	require.ErrorAs(t, err, &websocketCloseErr)
 	require.Equal(t, coderws.StatusGoingAway, websocketCloseErr.Code)
-	require.Equal(t, "upstream websocket read timeout; please reconnect", websocketCloseErr.Reason)
+	require.Equal(t, "Request timed out", websocketCloseErr.Reason)
 	select {
 	case err := <-serverErr:
 		var closeErr *OpenAIWSClientCloseError
 		require.ErrorAs(t, err, &closeErr)
 		require.Equal(t, coderws.StatusGoingAway, closeErr.StatusCode())
-		require.Equal(t, "upstream websocket read timeout; please reconnect", closeErr.Reason())
+		require.Equal(t, "Request timed out", closeErr.Reason())
 	case <-time.After(2500 * time.Millisecond):
 		t.Fatal("passthrough active turn remained unbounded after upstream activity stopped")
 	}
@@ -659,6 +659,9 @@ func TestPassthroughLifecycle_PreambleAllowsPromptClientCancel(t *testing.T) {
 	controlCtx, cancelControl := context.WithCancelCause(context.Background())
 	defer cancelControl(context.Canceled)
 	cfg := passthroughLifecycleConfig()
+	// This fixture never sends a terminal frame after cancellation. Bound the
+	// drain independently of the three-second first-output deadline.
+	cfg.Gateway.OpenAIWS.UpstreamDrainTimeoutSeconds = 1
 	cfg.Gateway.OpenAIFirstOutputTimeoutSeconds = 3
 	upstream := newStagedPassthroughConn()
 	upstream.Send(`{"type":"response.created","response":{"id":"resp_cancel","model":"gpt-5.1"}}`)
@@ -823,9 +826,8 @@ func TestPassthroughLifecycle_FirstOutputTimeoutRemainsBounded(t *testing.T) {
 	select {
 	case err := <-serverErr:
 		var failoverErr *UpstreamFailoverError
-		require.ErrorAs(t, err, &failoverErr)
-		require.Equal(t, http.StatusGatewayTimeout, failoverErr.StatusCode)
-		require.Contains(t, string(failoverErr.ResponseBody), "first_output_timeout")
+		require.NotErrorAs(t, err, &failoverErr)
+		require.ErrorIs(t, err, errOpenAIWSPassthroughFirstOutputTimeout)
 	case <-time.After(2500 * time.Millisecond):
 		t.Fatal("passthrough first output was left unbounded")
 	}
@@ -849,7 +851,7 @@ func TestPassthroughLifecycle_ResponseCreatedTimeoutClosesWithoutFailover(t *tes
 	var websocketCloseErr coderws.CloseError
 	require.ErrorAs(t, err, &websocketCloseErr)
 	require.Equal(t, coderws.StatusGoingAway, websocketCloseErr.Code)
-	require.Equal(t, "upstream produced no semantic output; please reconnect", websocketCloseErr.Reason)
+	require.Equal(t, "Request timed out", websocketCloseErr.Reason)
 	select {
 	case err := <-serverErr:
 		var failoverErr *UpstreamFailoverError
@@ -857,7 +859,7 @@ func TestPassthroughLifecycle_ResponseCreatedTimeoutClosesWithoutFailover(t *tes
 		var closeErr *OpenAIWSClientCloseError
 		require.ErrorAs(t, err, &closeErr)
 		require.Equal(t, coderws.StatusGoingAway, closeErr.StatusCode())
-		require.Equal(t, "upstream produced no semantic output; please reconnect", closeErr.Reason())
+		require.Equal(t, "Request timed out", closeErr.Reason())
 	case <-time.After(2500 * time.Millisecond):
 		t.Fatal("response.created timeout did not close the passthrough connection")
 	}
@@ -890,7 +892,7 @@ func TestPassthroughLifecycle_SecondTurnTimeoutIsNotFailoverSafe(t *testing.T) {
 	var websocketCloseErr coderws.CloseError
 	require.ErrorAs(t, err, &websocketCloseErr)
 	require.Equal(t, coderws.StatusGoingAway, websocketCloseErr.Code)
-	require.Equal(t, "upstream produced no semantic output; please reconnect", websocketCloseErr.Reason)
+	require.Equal(t, "Request timed out", websocketCloseErr.Reason)
 	select {
 	case err := <-serverErr:
 		var failoverErr *UpstreamFailoverError
@@ -933,4 +935,35 @@ func TestPassthroughLifecycle_CapacityShedSanitizesErrorCodeAndStripsRetryAfter(
 	require.Equal(t, "server_error", gjson.GetBytes(failedFrame, "response.error.code").String())
 	require.False(t, gjson.GetBytes(failedFrame, "response.error.headers").Exists())
 	require.NotContains(t, string(failedFrame), "retry-after")
+}
+
+func TestPassthroughLifecycle_InterruptedTurnRetainsUsageOnce(t *testing.T) {
+	upstream := newStagedPassthroughConn()
+	svc := newPassthroughLifecycleService(passthroughLifecycleConfig(), upstream)
+	turns := make(chan *OpenAIForwardResult, 3)
+	server, done := startPassthroughLifecycleServerWithHooks(t, context.Background(), svc, passthroughLifecycleAccount(), func(*gin.Context) *OpenAIWSIngressHooks {
+		return &OpenAIWSIngressHooks{AfterTurn: func(_ int, result *OpenAIForwardResult, _ error) { turns <- result }}
+	})
+	defer server.Close()
+	client := dialPassthroughLifecycleClient(t, server)
+	defer client.CloseNow()
+	requirePassthroughUpstreamWrite(t, upstream, 3*time.Second)
+	upstream.Send(`{"type":"response.in_progress","response":{"id":"resp_interrupted","usage":{"input_tokens":43,"output_tokens":2}}}`)
+	upstream.Fail(errors.New("connection reset by peer"))
+	_, err := readPassthroughLifecycleFrame(t, client, 3*time.Second)
+	require.NoError(t, err)
+	_, err = readPassthroughLifecycleFrame(t, client, 3*time.Second)
+	require.Error(t, err)
+	select {
+	case <-done:
+	case <-time.After(4 * time.Second):
+		t.Fatal("interrupted relay did not settle")
+	}
+	require.Len(t, turns, 1)
+	result := <-turns
+	require.NotNil(t, result)
+	require.Equal(t, "resp_interrupted", result.RequestID)
+	require.Equal(t, 43, result.Usage.InputTokens)
+	require.Equal(t, 2, result.Usage.OutputTokens)
+	require.False(t, result.UsageEstimated)
 }

@@ -749,7 +749,12 @@ func (s *OpenAIGatewayService) ForwardImages(
 	body []byte,
 	parsed *OpenAIImagesRequest,
 	channelMappedModel string,
-) (*OpenAIForwardResult, error) {
+) (outcome *OpenAIForwardResult, outcomeErr error) {
+	ctx, purchase := beginOpenAIPurchase(ctx, c, account, body, false)
+	defer func() {
+		outcome, outcomeErr = s.finishOpenAIPurchase(ctx, purchase, outcome, outcomeErr)
+	}()
+
 	if parsed == nil {
 		return nil, fmt.Errorf("parsed images request is required")
 	}

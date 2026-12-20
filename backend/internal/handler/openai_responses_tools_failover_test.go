@@ -104,7 +104,8 @@ func TestResponsesSolToolsFailoverExhausted(t *testing.T) {
 				require.True(t, json.Valid(rec.Body.Bytes()), "must not append SSE to a JSON error")
 				require.Equal(t, "invalid_request_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
 			}
-			require.Contains(t, rec.Body.String(), "gpt-6.1-sol")
+			require.Contains(t, rec.Body.String(), "public-alias")
+			require.NotContains(t, rec.Body.String(), "gpt-6.1-sol")
 			_, hasUpstreamError := c.Get(service.OpsUpstreamStatusCodeKey)
 			require.False(t, hasUpstreamError, "local incompatibility must not be recorded as an upstream HTTP failure")
 			require.Equal(t, tc.wantSelections, repo.selectorCalls())

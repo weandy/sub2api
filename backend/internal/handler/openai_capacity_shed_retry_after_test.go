@@ -43,7 +43,7 @@ func capacityShedHTTPOverloadResponse(retryAfterMs string) *http.Response {
 	}
 }
 
-func TestOpenAIGatewayHandlerResponses_LongOverloadRetryAfterSwitchesImmediately(t *testing.T) {
+func TestOpenAIGatewayHandlerResponses_LongOverloadRetryAfterStopsReplay(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	upstream := newAstraProCapturedUpstream(capacityShedSSEOverloadResponse("315"), astra200())
@@ -53,12 +53,11 @@ func TestOpenAIGatewayHandlerResponses_LongOverloadRetryAfterSwitchesImmediately
 	handler.Responses(c)
 
 	_, accountIDs, _ := upstream.snapshot()
-	require.Equal(t, []int64{1, 2}, accountIDs)
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, "completed", gjson.GetBytes(rec.Body.Bytes(), "status").String())
+	require.Equal(t, []int64{1}, accountIDs)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 }
 
-func TestOpenAIGatewayHandlerResponses_ShortOverloadRetryAfterRetriesSameAccount(t *testing.T) {
+func TestOpenAIGatewayHandlerResponses_ShortOverloadRetryAfterStopsReplay(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	upstream := newAstraProCapturedUpstream(capacityShedHTTPOverloadResponse("10"), astra200())
@@ -68,8 +67,8 @@ func TestOpenAIGatewayHandlerResponses_ShortOverloadRetryAfterRetriesSameAccount
 	handler.Responses(c)
 
 	_, accountIDs, _ := upstream.snapshot()
-	require.Equal(t, []int64{1, 1}, accountIDs)
-	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, []int64{1}, accountIDs)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 }
 
 func TestOpenAIGatewayHandlerResponses_AllAccountsLongOverloadFailsFast503(t *testing.T) {
@@ -85,7 +84,7 @@ func TestOpenAIGatewayHandlerResponses_AllAccountsLongOverloadFailsFast503(t *te
 	handler.Responses(c)
 
 	_, accountIDs, _ := upstream.snapshot()
-	require.Equal(t, []int64{1, 2}, accountIDs)
+	require.Equal(t, []int64{1}, accountIDs)
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	require.Contains(t, gjson.GetBytes(rec.Body.Bytes(), "error.message").String(), "Service temporarily unavailable")
 }

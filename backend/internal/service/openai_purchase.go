@@ -1,0 +1,398 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+	"go.uber.org/zap"
+)
+
+// Delivery to the provider and delivery to the client are independent. Only
+// positive evidence that the provider did not accept a turn permits replay.
+type openAICommitment string
+
+const (
+	openAINotSent  openAICommitment = "not_sent"
+	openAIRejected openAICommitment = "rejected"
+	openAIAccepted openAICommitment = "accepted"
+	openAIUnknown  openAICommitment = "unknown"
+)
+
+type openAIPurchaseKey struct{}
+
+type openAIPurchase struct {
+	state                      openAICommitment
+	status                     int
+	c                          *gin.Context
+	account                    *Account
+	requested, sent, requestID string
+	tokenBilled, ws, stream    bool
+	serviceTier                *string
+	inputBytes                 int
+	meter                      openAIOutputMeter
+}
+
+func beginOpenAIPurchase(ctx context.Context, c *gin.Context, account *Account, body []byte, tokenBilled bool) (context.Context, *openAIPurchase) {
+	if account == nil || !account.IsOpenAI() {
+		return ctx, nil
+	}
+	p := &openAIPurchase{state: openAINotSent, c: c, account: account, tokenBilled: tokenBilled, inputBytes: len(body)}
+	if tokenBilled {
+		p.requested = gjson.GetBytes(body, "model").String()
+		p.serviceTier = extractOpenAIServiceTierFromBody(body)
+		p.stream = gjson.GetBytes(body, "stream").Bool()
+	}
+	return context.WithValue(ctx, openAIPurchaseKey{}, p), p
+}
+
+func openAIPurchaseFromContext(ctx context.Context) *openAIPurchase {
+	p, _ := ctx.Value(openAIPurchaseKey{}).(*openAIPurchase)
+	return p
+}
+
+func (p *openAIPurchase) canReplay() bool {
+	return p == nil || p.state == openAINotSent || p.state == openAIRejected
+}
+
+var errOpenAIPricingMissing = errors.New("Model pricing is unavailable")
+var errOpenAIPurchaseInterrupted = errors.New("Request could not be completed")
+
+func (s *OpenAIGatewayService) preflightOpenAIPrice(ctx context.Context, account *Account, models ...string) error {
+	if account == nil || !account.IsOpenAI() || (s.resolver == nil && s.billingService == nil) {
+		return nil
+	}
+	group := ollamaCloudBillingGroupFromContext(ctx)
+	var groupID *int64
+	if group != nil {
+		groupID = &group.ID
+	}
+	for _, model := range usageBillingModelCandidates("", models...) {
+		if s.resolver != nil {
+			resolved := s.resolver.Resolve(ctx, PricingInput{Model: model, Group: group, GroupID: groupID})
+			if resolved != nil && (resolved.Mode != BillingModeToken || s.resolver.GetIntervalPricing(resolved, 1) != nil) {
+				return nil
+			}
+		} else if price, err := s.billingService.GetModelPricing(model); err == nil && price != nil {
+			return nil
+		}
+	}
+	return errOpenAIPricingMissing
+}
+
+func (s *OpenAIGatewayService) startOpenAIHTTPPurchase(req *http.Request, p *openAIPurchase) error {
+	if !p.canReplay() {
+		return errOpenAIPurchaseInterrupted
+	}
+	if p.c != nil {
+		p.sent = p.c.GetString(OpsUpstreamModelKey)
+	}
+	if p.tokenBilled {
+		if err := s.preflightOpenAIPrice(req.Context(), p.account, p.sent, p.requested); err != nil {
+			if p.c == nil || !p.c.GetBool("openai_ws_http_bridge") {
+				writeServiceLocalInvalidRequestResponse(p.c, err.Error())
+			}
+			return err
+		}
+		if req.ContentLength > 0 {
+			p.inputBytes = int(req.ContentLength)
+		}
+	}
+	p.status = 0
+	p.requestID = ""
+	p.state = openAIUnknown
+	return nil
+}
+
+func (s *OpenAIGatewayService) observeOpenAIHTTPPurchase(p *openAIPurchase, resp *http.Response, err error) {
+	if resp == nil {
+		var op *net.OpError
+		var dns *net.DNSError
+		if !openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) &&
+			(errors.As(err, &dns) || isOpenAIDialRefusal(err) || (errors.As(err, &op) && op.Op == "dial") || errors.Is(err, errOpenCodeGoProxyInvalid)) {
+			p.state = openAINotSent
+		}
+		return
+	}
+	p.status = resp.StatusCode
+	p.requestID = resp.Header.Get("X-Request-Id")
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		p.state = openAIAccepted
+		return
+	}
+	if resp.StatusCode < 400 || resp.Body == nil {
+		return
+	}
+	body, _, complete := s.readOpenAIUpstreamErrorWithCompleteness(resp)
+	if bodyHasSSEFraming(body) {
+		p.state = openAIAccepted
+		forEachOpenAISSEFrame(string(body), func(event string, data []byte) {
+			p.meter.observe(data, event)
+		})
+		return
+	}
+	if len(body) > 0 {
+		p.meter.observe(body, "")
+		if usage, ok := openAIUsageFromGJSON(gjson.GetBytes(body, "error.usage")); ok && !openAIUsageHasTokens(&p.meter.usage) {
+			p.meter.usage = usage
+		}
+	}
+	if openAIUsageHasTokens(&p.meter.usage) || p.meter.visibleBytes() > 0 ||
+		strings.HasPrefix(gjson.GetBytes(body, "id").String(), "resp_") ||
+		gjson.GetBytes(body, "response.id").Exists() || gjson.GetBytes(body, "incomplete_details").Exists() ||
+		gjson.GetBytes(body, "status").String() == "in_progress" || strings.HasPrefix(gjson.GetBytes(body, "type").String(), "response.") {
+		p.state = openAIAccepted
+		return
+	}
+	if err != nil || !complete {
+		return
+	}
+	switch resp.StatusCode {
+	case 400, 401, 402, 403, 404, 405, 407, 413, 415, 422, 429:
+		p.state = openAIRejected
+	}
+}
+
+// Count visible UTF-8 bytes as a conservative upper bound for byte-level
+// tokenization. Keep deltas and the final snapshot separate to avoid charging
+// the same text twice. Never retain generated text for billing.
+type openAIOutputMeter struct {
+	deltas, items, snapshot int
+	usage                   OpenAIUsage
+}
+
+func (m *openAIOutputMeter) visibleBytes() int { return max(max(m.deltas, m.items), m.snapshot) }
+
+func (m *openAIOutputMeter) observe(data []byte, event string) {
+	if event == "" {
+		event = gjson.GetBytes(data, "type").String()
+	}
+	if bytes.Contains(data, []byte(`"usage"`)) {
+		if usage, ok := extractOpenAIUsageFromJSONBytes(data); ok && openAIUsageHasTokens(&usage) {
+			if isUpstreamResponseModelTerminalEvent(event) {
+				m.usage = usage
+			} else {
+				mergeOpenAIUsageNonZero(&m.usage, usage)
+			}
+		}
+	}
+	switch event {
+	case "response.output_text.delta", "response.reasoning_text.delta", "response.reasoning_summary_text.delta", "response.function_call_arguments.delta", "response.refusal.delta":
+		m.deltas += len(gjson.GetBytes(data, "delta").String())
+		return
+	case "response.output_item.done":
+		m.items += visibleOpenAIOutputItem(gjson.GetBytes(data, "item"))
+		return
+	case "response.output_text.done", "response.reasoning_text.done", "response.reasoning_summary_text.done":
+		m.snapshot = max(m.snapshot, len(gjson.GetBytes(data, "text").String()))
+		return
+	case "content_block_delta":
+		m.deltas += visibleOpenAIFields(gjson.GetBytes(data, "delta"))
+		return
+	}
+	if event != "" && !isUpstreamResponseModelTerminalEvent(event) && !strings.HasPrefix(event, "chat.completion") {
+		return
+	}
+	root := gjson.ParseBytes(data)
+	if data := root.Get("data"); data.IsObject() {
+		root = data
+	}
+	if response := root.Get("response"); response.Exists() {
+		root = response
+	}
+	n := 0
+	for _, choice := range root.Get("choices").Array() {
+		m.deltas += visibleOpenAIFields(choice.Get("delta"))
+		n += visibleOpenAIFields(choice.Get("message")) + len(choice.Get("text").String())
+	}
+	for _, item := range root.Get("output").Array() {
+		n += visibleOpenAIOutputItem(item)
+	}
+	n += visibleOpenAIFields(root)
+	m.snapshot = max(m.snapshot, n)
+}
+
+func visibleOpenAIOutputItem(item gjson.Result) int {
+	n := visibleOpenAIFields(item)
+	for _, part := range item.Get("summary").Array() {
+		n += visibleOpenAIFields(part)
+	}
+	return n
+}
+
+func visibleOpenAIFields(item gjson.Result) int {
+	if !item.IsObject() {
+		return 0
+	}
+	n := 0
+	for _, key := range []string{"text", "output_text", "reasoning", "reasoning_content", "thinking", "arguments", "refusal"} {
+		if v := item.Get(key); v.Type == gjson.String {
+			n += len(v.String())
+		}
+	}
+	content := item.Get("content")
+	if content.Type == gjson.String {
+		n += len(content.String())
+	} else if content.IsArray() {
+		for _, part := range content.Array() {
+			n += len(part.Get("text").String()) + len(part.Get("thinking").String())
+		}
+	}
+	for _, call := range item.Get("tool_calls").Array() {
+		n += len(call.Get("function.arguments").String())
+	}
+	return n
+}
+
+func (r *OpenAIForwardResult) HasBillableUsage() bool {
+	return r != nil && (openAIUsageHasTokens(&r.Usage) || r.ImageCount > 0 || r.VideoCount > 0 ||
+		r.SearchCount > 0 || r.WebSearchCalls > 0 || r.AudioUsage != nil)
+}
+
+func (s *OpenAIGatewayService) finishOpenAIPurchase(ctx context.Context, p *openAIPurchase, result *OpenAIForwardResult, err error) (*OpenAIForwardResult, error) {
+	if p.canReplay() {
+		return result, err
+	}
+	if signal, ok := asOpenAICompactFallbackSignal(err); ok {
+		s.recordOpenAIStreamUpstreamError(p.c, p.account, p.c != nil && p.c.GetBool("openai_passthrough"), p.requestID, "http_error", signal.payload, signal.message)
+		err = errOpenAIPurchaseInterrupted
+	}
+	// A failover error can otherwise escape through several protocol adapters,
+	// including the WS current-turn retry wrapper, even before the first write.
+	var failover *UpstreamFailoverError
+	if errors.As(err, &failover) {
+		failover.NextAccountAction = NextAccountStop
+		failover.RetryableOnSameAccount = false
+		failover.SafeToFailoverAfterWrite = false
+		if failover.ConnectionResetBeforeOutput || failover.StatusCode == 524 || failover.StatusCode == http.StatusGatewayTimeout ||
+			(p.state == openAIUnknown && p.status == 0) {
+			err = errOpenAIPurchaseInterrupted
+		}
+	}
+	observer := upstreamResponseModelObserverFromContext(p.c)
+	if observer != nil && p.tokenBilled && !p.ws && !openAIUsageHasTokens(&p.meter.usage) && p.meter.visibleBytes() == 0 {
+		p.meter = observer.meter
+	}
+	if failover != nil && bytes.Contains(failover.ResponseBody, []byte(grokMissingUsageErrorCode)) {
+		logger.L().Error("openai.purchase_pending_reconciliation", zap.Int64("account_id", p.account.ID), zap.String("request_id", p.requestID), zap.String("reason", grokMissingUsageErrorCode))
+		return nil, err
+	}
+	if result == nil && (openAIUsageHasTokens(&p.meter.usage) || p.meter.visibleBytes() > 0) {
+		result = &OpenAIForwardResult{Model: p.requested, UpstreamModel: p.sent, RequestID: p.requestID, OpenAIWSMode: p.ws, Stream: p.stream, ServiceTier: p.serviceTier}
+		if !p.ws && observer != nil {
+			result.UpstreamResponseModel = observer.Model()
+			result.UpstreamResponseModelConflict = observer.Conflict()
+			result.UpstreamResponseServiceTier = observer.ServiceTier()
+		}
+	}
+	if result != nil {
+		if result.RequestID != "" {
+			p.requestID = result.RequestID
+		}
+		if !openAIUsageHasTokens(&result.Usage) {
+			result.Usage = p.meter.usage
+		}
+		if result.HasBillableUsage() {
+			if failover != nil {
+				err = errOpenAIPurchaseInterrupted
+			}
+			if openAIUsageHasTokens(&result.Usage) {
+				s.trackMissingOpenAIUsage(ctx, p.account, false)
+			}
+			return result, err
+		}
+		success := err == nil && result.SucceededForScheduling() && !result.ClientDisconnect
+		if p.tokenBilled && (success || p.meter.visibleBytes() > 0) &&
+			!requiresBillableGrokChatUsage(p.account, p.requested, p.sent, result.Model, result.UpstreamModel) {
+			result.Usage = OpenAIUsage{InputTokens: max(1, p.inputBytes), OutputTokens: p.meter.visibleBytes()}
+			result.UsageEstimated = true
+			if failover != nil {
+				err = errOpenAIPurchaseInterrupted
+			}
+			logger.L().Warn("openai.missing_usage", zap.Bool("usage_estimated", true), zap.Int64("account_id", p.account.ID),
+				zap.String("request_id", p.requestID), zap.Int("input_tokens", result.Usage.InputTokens), zap.Int("output_tokens", result.Usage.OutputTokens))
+			appendOpsUpstreamError(p.c, OpsUpstreamErrorEvent{AccountID: p.account.ID, Platform: p.account.Platform, UpstreamRequestID: p.requestID,
+				Kind: "missing_usage", UsageEstimated: true, Message: "Estimated usage from request and visible output"})
+			s.trackMissingOpenAIUsage(ctx, p.account, true)
+			return result, err
+		}
+	}
+	logger.L().Error("openai.purchase_pending_reconciliation", zap.Int64("account_id", p.account.ID), zap.String("request_id", p.requestID),
+		zap.String("model", p.sent), zap.String("commitment", string(p.state)), zap.Error(err))
+	if failover != nil || errors.Is(err, errOpenAIPurchaseInterrupted) {
+		return nil, err
+	}
+	return result, err
+}
+
+type openAIMissingUsageStreak struct {
+	start time.Time
+	count int
+}
+
+type openAIMissingUsageTracker struct {
+	sync.Mutex
+	accounts map[int64]openAIMissingUsageStreak
+}
+
+func (s *OpenAIGatewayService) trackMissingOpenAIUsage(ctx context.Context, account *Account, missing bool) {
+	if account.Type != AccountTypeAPIKey || account.ID <= 0 {
+		return
+	}
+	t := &s.missingUsage
+	t.Lock()
+	if !missing {
+		delete(t.accounts, account.ID)
+		t.Unlock()
+		return
+	}
+	if t.accounts == nil {
+		t.accounts = make(map[int64]openAIMissingUsageStreak)
+	}
+	now := time.Now()
+	entry := t.accounts[account.ID]
+	if now.Sub(entry.start) > 2*time.Minute {
+		entry = openAIMissingUsageStreak{start: now}
+	}
+	entry.count++
+	t.accounts[account.ID] = entry
+	t.Unlock()
+	if entry.count != 3 {
+		return
+	}
+	until := now.Add(2 * time.Minute)
+	logger.L().Error("openai.missing_usage_cooldown", zap.Int64("account_id", account.ID), zap.Int("consecutive", entry.count), zap.Time("until", until))
+	s.BlockAccountScheduling(account, until, "missing_usage")
+	if s.accountRepo != nil {
+		stateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openAIAccountStateUpdateTimeout)
+		defer cancel()
+		if err := s.accountRepo.SetTempUnschedulable(stateCtx, account.ID, until, "missing_usage"); err != nil {
+			logger.L().Error("openai.missing_usage_cooldown_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+		}
+	}
+}
+
+func validOpenAIUnmeteredResponse(body []byte) bool {
+	return gjson.ValidBytes(body) && (gjson.GetBytes(body, "output").IsArray() || gjson.GetBytes(body, "choices").IsArray() || gjson.GetBytes(body, "status").String() == "completed")
+}
+
+func newOpenAIWSPurchase(c *gin.Context, account *Account, requested, sent string, size int) *openAIPurchase {
+	return &openAIPurchase{state: openAIUnknown, ws: true, c: c, account: account, requested: requested, sent: sent, tokenBilled: true, inputBytes: size}
+}
+
+// Some transports flatten net.OpError before returning it to the gateway.
+func isOpenAIDialRefusal(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.HasPrefix(msg, "dial tcp ") && strings.HasSuffix(msg, ": connect: connection refused")
+}

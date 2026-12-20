@@ -331,6 +331,11 @@ func TestUpstreamProtocolRoutingMatrixMatchesMainGolden(t *testing.T) {
 		require.Less(t, index, len(golden.Observations))
 		want := golden.Observations[index]
 		got := observeRouting(tc)
+		// The recorder stops after capturing a POST, with no rejection evidence.
+		// Compare the exact route and request against main under the new verdict.
+		if tc.platform == PlatformOpenAI && len(want.Requests) == 1 && want.Error == "upstream error: 502 (failover)" {
+			want.Error = errOpenAIPurchaseInterrupted.Error()
+		}
 		if reflect.DeepEqual(want, got) {
 			continue
 		}

@@ -3,14 +3,12 @@ package service
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
@@ -248,10 +246,7 @@ func requireCompactEventsAttributedTo(t *testing.T, events []*OpsUpstreamErrorEv
 	}
 }
 
-// Non-streaming SSE compact retry: the first attempt's failure must be recorded
-// as its own attempt (it previously vanished on `continue`), carrying the
-// managed proxy the transport actually used.
-func TestOpenAIGatewayForwardNonStreamCompactRetryRecordsAttemptWithManagedProxy(t *testing.T) {
+func TestOpenAIGatewayForwardNonStreamCompactStopsWithManagedProxy(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	body := []byte(`{"model":"gpt-5.5","stream":false,"instructions":"compact-test","input":[{"type":"message","role":"user","content":"hello"},{"type":"compaction_trigger"}]}`)
 	c := newOpenAICompactFallbackTestContext(t, "/v1/responses")
@@ -280,24 +275,18 @@ func TestOpenAIGatewayForwardNonStreamCompactRetryRecordsAttemptWithManagedProxy
 
 	result, err := svc.Forward(context.Background(), c, account, body)
 
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.Len(t, upstream.bodies, 2)
+	require.Error(t, err)
+	require.False(t, result.HasBillableUsage())
+	require.Len(t, upstream.bodies, 1)
 	require.Equal(t, proxy.URL(), upstream.lastProxyURL)
-	rawEvents, ok := c.Get(OpsUpstreamErrorsKey)
-	require.True(t, ok)
-	events, ok := rawEvents.([]*OpsUpstreamErrorEvent)
-	require.True(t, ok)
+	raw, _ := c.Get(OpsUpstreamErrorsKey)
+	events, _ := raw.([]*OpsUpstreamErrorEvent)
 	require.Len(t, events, 1)
-	require.Equal(t, "retry", events[0].Kind)
-	require.Equal(t, "compact_model_fallback", events[0].Reason)
-	require.Equal(t, "rid_compact_1", events[0].UpstreamRequestID)
+	require.Equal(t, "http_error", events[0].Kind)
 	requireCompactEventsAttributedTo(t, events, proxy)
 }
 
-// Streaming compact fallback whose second attempt fails with a failover-class
-// error: both the retry event and the failover event must carry the proxy.
-func TestOpenAIGatewayForwardCompactFailoverEventCarriesManagedProxy(t *testing.T) {
+func TestOpenAIGatewayForwardCompactStopEventCarriesManagedProxy(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	body := []byte(`{"model":"gpt-5.5","stream":true,"instructions":"compact-test","input":[{"type":"message","role":"user","content":"hello"},{"type":"compaction_trigger"}]}`)
 	recorder := httptest.NewRecorder()
@@ -326,22 +315,17 @@ func TestOpenAIGatewayForwardCompactFailoverEventCarriesManagedProxy(t *testing.
 	result, err := svc.Forward(context.Background(), c, account, body)
 
 	require.Error(t, err)
-	require.Nil(t, result)
-	var failoverErr *UpstreamFailoverError
-	require.ErrorAs(t, err, &failoverErr)
-	require.Len(t, upstream.bodies, 2)
-	rawEvents, ok := c.Get(OpsUpstreamErrorsKey)
-	require.True(t, ok)
-	events, ok := rawEvents.([]*OpsUpstreamErrorEvent)
-	require.True(t, ok)
-	require.Len(t, events, 2)
-	require.Equal(t, "retry", events[0].Kind)
-	require.Equal(t, "compact_model_fallback", events[0].Reason)
-	require.Equal(t, "failover", events[1].Kind)
+	require.False(t, result.HasBillableUsage())
+	require.Len(t, upstream.bodies, 1)
+	require.Equal(t, proxy.URL(), upstream.lastProxyURL)
+	raw, _ := c.Get(OpsUpstreamErrorsKey)
+	events, _ := raw.([]*OpsUpstreamErrorEvent)
+	require.Len(t, events, 1)
+	require.Equal(t, "http_error", events[0].Kind)
 	requireCompactEventsAttributedTo(t, events, proxy)
 }
 
-func TestOpenAIGatewayForwardRetriesExplicitNativeCompactSSEFailureBeforeOutput(t *testing.T) {
+func TestOpenAIGatewayForwardStopsOnExplicitNativeCompactSSEFailureBeforeOutput(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	body := []byte(`{"model":"gpt-5.5","stream":false,"instructions":"compact-test","input":[{"type":"message","role":"user","content":"hello"},{"type":"compaction_trigger"}]}`)
 	c := newOpenAICompactFallbackTestContext(t, "/v1/responses")
@@ -374,16 +358,14 @@ func TestOpenAIGatewayForwardRetriesExplicitNativeCompactSSEFailureBeforeOutput(
 
 	result, err := svc.Forward(context.Background(), c, account, body)
 
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.Len(t, upstream.bodies, 2)
+	require.Error(t, err)
+	require.False(t, result.HasBillableUsage())
+	require.Len(t, upstream.bodies, 1)
 	require.Equal(t, "gpt-5.5", gjson.GetBytes(upstream.bodies[0], "model").String())
-	require.Equal(t, "gpt-5.4", gjson.GetBytes(upstream.bodies[1], "model").String())
-	require.Equal(t, upstream.requests[0].URL.Path, upstream.requests[1].URL.Path)
-	require.NotContains(t, upstream.requests[1].URL.Path, "/compact")
+	require.NotContains(t, upstream.requests[0].URL.Path, "/compact")
 }
 
-func TestOpenAIGatewayForwardRetriesStreamingCompactFailureBeforeOutput(t *testing.T) {
+func TestOpenAIGatewayForwardStopsOnStreamingCompactFailureBeforeOutput(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	body := []byte(`{"model":"gpt-5.5","stream":true,"instructions":"compact-test","input":[{"type":"message","role":"user","content":"hello"},{"type":"compaction_trigger"}]}`)
 	recorder := httptest.NewRecorder()
@@ -413,15 +395,14 @@ func TestOpenAIGatewayForwardRetriesStreamingCompactFailureBeforeOutput(t *testi
 
 	result, err := svc.Forward(context.Background(), c, account, body)
 
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.Len(t, upstream.bodies, 2)
-	require.Equal(t, "gpt-5.4", gjson.GetBytes(upstream.bodies[1], "model").String())
+	require.Error(t, err)
+	require.False(t, result.HasBillableUsage())
+	require.Len(t, upstream.bodies, 1)
 	require.NotContains(t, recorder.Body.String(), "context_length_exceeded")
-	require.Contains(t, recorder.Body.String(), "response.completed")
+	require.NotContains(t, recorder.Body.String(), "response.completed")
 }
 
-func TestOpenAIGatewayForwardDoesNotRecurseWhenCompactFallbackAlsoFails(t *testing.T) {
+func TestOpenAIGatewayForwardStopsAtFirstAcceptedCompactFailure(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	body := []byte(`{"model":"gpt-5.5","stream":true,"instructions":"compact-test","input":[{"type":"message","role":"user","content":"hello"},{"type":"compaction_trigger"}]}`)
 	recorder := httptest.NewRecorder()
@@ -453,29 +434,11 @@ func TestOpenAIGatewayForwardDoesNotRecurseWhenCompactFallbackAlsoFails(t *testi
 	result, err := svc.Forward(context.Background(), c, account, body)
 
 	require.Error(t, err)
-	require.Nil(t, result)
-	require.Len(t, upstream.bodies, 2)
-	require.Equal(t, "gpt-5.5", gjson.GetBytes(upstream.bodies[0], "model").String())
-	require.Equal(t, "gpt-5.4", gjson.GetBytes(upstream.bodies[1], "model").String())
-	var compactSignal *openAICompactFallbackSignal
-	require.False(t, errors.As(err, &compactSignal))
-	require.Equal(t, http.StatusBadRequest, recorder.Code)
-	require.Contains(t, recorder.Body.String(), openAIUpstreamClientErrorFallbackMessage)
-	rawEvents, ok := c.Get(OpsUpstreamErrorsKey)
-	require.True(t, ok)
-	events, ok := rawEvents.([]*OpsUpstreamErrorEvent)
-	require.True(t, ok)
-	require.Len(t, events, 2)
-	require.Equal(t, "retry", events[0].Kind)
-	require.Equal(t, "compact_model_fallback", events[0].Reason)
-	require.Equal(t, "http_error", events[1].Kind)
-	for _, ev := range events {
-		require.Nil(t, ev.ProxyID)
-		require.Equal(t, opsProxyNameDirect, ev.ProxyName)
-	}
+	require.False(t, result.HasBillableUsage())
+	require.Len(t, upstream.bodies, 1)
 }
 
-func TestOpenAIPassthroughCompactFallbackSecondStreamFailureUsesStandardErrorPath(t *testing.T) {
+func TestOpenAIPassthroughCompactFailureStopsOnFirstStream(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	body := []byte(`{"model":"gpt-5.5","stream":true,"input":[{"type":"compaction_trigger"}]}`)
 	recorder := httptest.NewRecorder()
@@ -496,26 +459,16 @@ func TestOpenAIPassthroughCompactFallbackSecondStreamFailureUsesStandardErrorPat
 	}
 	account, proxy := compactFallbackManagedProxyAccount()
 
-	result, err := svc.forwardOpenAIPassthrough(
-		context.Background(), c, account, body, body, "gpt-5.5", false, nil, true, time.Now(),
-	)
+	account.Extra = map[string]any{"openai_passthrough": true}
+	result, err := svc.Forward(context.Background(), c, account, body)
 
 	require.Error(t, err)
-	require.Nil(t, result)
-	require.Len(t, upstream.bodies, 2)
-	var compactSignal *openAICompactFallbackSignal
-	require.False(t, errors.As(err, &compactSignal))
-	require.Equal(t, http.StatusBadRequest, recorder.Code)
-	require.Contains(t, recorder.Body.String(), openAIContextMessage)
-	rawEvents, ok := c.Get(OpsUpstreamErrorsKey)
-	require.True(t, ok)
-	events, ok := rawEvents.([]*OpsUpstreamErrorEvent)
-	require.True(t, ok)
-	require.Len(t, events, 2)
-	require.Equal(t, "retry", events[0].Kind)
-	require.Equal(t, "compact_model_fallback", events[0].Reason)
-	require.Equal(t, "http_error", events[1].Kind)
-	require.True(t, events[1].Passthrough)
+	require.False(t, result.HasBillableUsage())
+	require.Len(t, upstream.bodies, 1)
 	require.Equal(t, proxy.URL(), upstream.lastProxyURL)
+	raw, _ := c.Get(OpsUpstreamErrorsKey)
+	events, _ := raw.([]*OpsUpstreamErrorEvent)
+	require.Len(t, events, 1)
+	require.Equal(t, "http_error", events[0].Kind)
 	requireCompactEventsAttributedTo(t, events, proxy)
 }
