@@ -269,7 +269,7 @@ func TestOpenAIMessagesFailoverExhaustedAppliesFailedFrameRule(t *testing.T) {
 	require.Equal(t, 1, upstream.calls(), "body: %q", body)
 	require.Equal(t, http.StatusTeapot, rec.Code, "body: %q", body)
 	require.Equal(t, "upstream_error", gjson.Get(body, "error.type").String(), "body: %q", body)
-	require.Equal(t, "Rate limit reached for gpt-5.4", gjson.Get(body, "error.message").String(), "body: %q", body)
+	require.Equal(t, "Rate limit exceeded. Please try again later.", gjson.Get(body, "error.message").String(), "body: %q", body)
 }
 
 const preContentRateLimitFailed = `data: {"type":"response.failed","response":{"status":"failed","error":{"code":"rate_limit_exceeded","message":"Rate limit reached for gpt-5.4"}}}` + "\n\n"
@@ -281,7 +281,7 @@ func requireFailedFrameRuleJSON(t *testing.T, rec *httptest.ResponseRecorder) {
 	require.Equal(t, http.StatusTeapot, rec.Code, "body: %q", body)
 	require.Contains(t, rec.Header().Get("Content-Type"), "application/json")
 	require.Equal(t, "upstream_error", gjson.Get(body, "error.type").String(), "body: %q", body)
-	require.Equal(t, "Rate limit reached for gpt-5.4", gjson.Get(body, "error.message").String(), "body: %q", body)
+	require.Equal(t, "Rate limit exceeded. Please try again later.", gjson.Get(body, "error.message").String(), "body: %q", body)
 }
 
 // The failed frame is the first event of the stream, so it triggers the

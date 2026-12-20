@@ -99,7 +99,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	billingModel := resolveOpenAIForwardModel(account, normalizedModel, defaultMappedModel)
 	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
 	if err := validateGPT61RawEffort(body, upstreamModel); err != nil {
-		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", openAIReasoningEffortMessage(c, originalModel))
 		return nil, err
 	}
 	promptCacheKey = strings.TrimSpace(promptCacheKey)
@@ -335,7 +335,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	}
 
 	if err := validateGPT61CompatRequest(responsesBody, upstreamModel); err != nil {
-		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", openAIReasoningEffortMessage(c, originalModel))
 		return nil, err
 	}
 
@@ -669,10 +669,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 				UpstreamInTok:  usage.InputTokens,
 				UpstreamOutTok: usage.OutputTokens,
 			})
-			clientMsg := msg
-			if clientMsg == "" {
-				clientMsg = "Request blocked by upstream cyber-security policy"
-			}
+			clientMsg := openAIPolicyMessage
 			writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", clientMsg)
 			return nil, fmt.Errorf("openai cyber_policy: %s", msg)
 		}
@@ -687,13 +684,13 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 			c, account.Platform, payload, message,
 		); matched {
 			if errMsg == "" {
-				errMsg = message
+				errMsg = openAIServiceErrorMessage
 			}
 			MarkResponseCommitted(c)
 			writeAnthropicError(c, status, errType, errMsg)
 			return nil, fmt.Errorf("upstream response failed (passthrough): %s", errMsg)
 		}
-		writeAnthropicError(c, http.StatusBadGateway, "api_error", message)
+		writeAnthropicError(c, http.StatusBadGateway, "api_error", publicOpenAIError(payload, http.StatusBadGateway).Message)
 		return nil, fmt.Errorf("upstream response failed: %s", message)
 	}
 	if strings.TrimSpace(finalResponse.Status) == "completed" {
@@ -704,7 +701,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 	// accumulated delta events so the client receives the full content.
 	acc.SupplementResponseOutput(finalResponse)
 
-	anthropicResp := apicompat.ResponsesToAnthropic(finalResponse, compositeClientModel(c.Request.Context(), originalModel))
+	anthropicResp := apicompat.ResponsesToAnthropic(finalResponse, openAIClientModel(c, originalModel))
 
 	if s.responseHeaderFilter != nil {
 		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
@@ -1050,7 +1047,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	writeStreamHeaders := s.newStreamHeaderWriter(c, resp.Header)
 
 	state := apicompat.NewResponsesEventToAnthropicState()
-	state.Model = compositeClientModel(c.Request.Context(), originalModel)
+	state.Model = openAIClientModel(c, originalModel)
 	state.XAIServerSideSearch = account != nil && account.IsGrok()
 	var usage OpenAIUsage
 	responseID := ""
@@ -1191,10 +1188,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 						UpstreamOutTok: usage.OutputTokens,
 					})
 					if !clientDisconnected {
-						clientMsg := msg
-						if clientMsg == "" {
-							clientMsg = "Request blocked by upstream cyber-security policy"
-						}
+						clientMsg := openAIPolicyMessage
 						if emit(buildAnthropicStreamErrorSSE("invalid_request_error", clientMsg), true) == nil {
 							c.Writer.Flush()
 						}
@@ -1216,7 +1210,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				}
 				s.handleOpenAIStreamTerminalAccountSideEffects(c, account, payloadBytes, message, resp.Header, upstreamModel)
 				message = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payloadBytes, message)
-				errStatus, errType, errMsg := http.StatusBadGateway, "api_error", message
+				errStatus, errType, errMsg := http.StatusBadGateway, "api_error", publicOpenAIError(payloadBytes, http.StatusBadGateway).Message
 				// 统一走语义状态推断 + body 归一化（与 /v1/responses 路径一致），
 				// 使按错误码配置的透传规则可命中。
 				if status, et, em, matched := applyOpenAIStreamFailedErrorPassthroughRule(
@@ -1236,7 +1230,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 						c.Writer.Flush()
 					}
 				}
-				streamNonFailoverErr = fmt.Errorf("upstream response failed: %s", errMsg)
+				streamNonFailoverErr = fmt.Errorf("upstream response failed: %s", message)
 				return true
 			}
 		}

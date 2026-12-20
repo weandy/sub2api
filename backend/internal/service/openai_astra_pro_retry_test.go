@@ -25,13 +25,13 @@ func newOpenAIAstraProRetryContext(body []byte) (*gin.Context, *httptest.Respons
 	return c, recorder
 }
 
-// TestOpenAIGatewayService_OAuthAstraProModeRejectionPassesThrough verifies that
+// TestOpenAIGatewayService_OAuthAstraProModeRejectionIsSanitized verifies that
 // when the Codex OAuth upstream rejects an Astra pro+max request with a
 // deterministic HTTP 400 on error.param=reasoning.mode, the gateway passes the
 // client error through unchanged (upstream type/code/param/message, code not
 // treated as official), makes exactly one upstream call, keeps reasoning.mode=pro
 // and reasoning.effort=max in the sent body, and does not replay without mode.
-func TestOpenAIGatewayService_OAuthAstraProModeRejectionPassesThrough(t *testing.T) {
+func TestOpenAIGatewayService_OAuthAstraProModeRejectionIsSanitized(t *testing.T) {
 	body := []byte(`{"model":"gpt-6-astra","reasoning":{"mode":"pro","effort":"max"},"input":"hello"}`)
 	upstream := &httpUpstreamRecorder{resp: newOpenAIRejectedFieldTestResponse(
 		http.StatusBadRequest,
@@ -54,9 +54,9 @@ func TestOpenAIGatewayService_OAuthAstraProModeRejectionPassesThrough(t *testing
 
 	respJSON := recorder.Body.String()
 	require.Equal(t, "invalid_request_error", gjson.Get(respJSON, "error.type").String())
-	require.Equal(t, "model_specific_rejection", gjson.Get(respJSON, "error.code").String())
-	require.Equal(t, "reasoning.mode", gjson.Get(respJSON, "error.param").String())
-	require.Equal(t, "reasoning.mode is not supported for this model", gjson.Get(respJSON, "error.message").String())
+	require.False(t, gjson.Get(respJSON, "error.code").Exists())
+	require.False(t, gjson.Get(respJSON, "error.param").Exists())
+	require.Equal(t, openAIUpstreamClientErrorFallbackMessage, gjson.Get(respJSON, "error.message").String())
 }
 
 // TestOpenAIGatewayService_OAuthAstraProModeKeptAcrossRejectedFieldRetry reuses

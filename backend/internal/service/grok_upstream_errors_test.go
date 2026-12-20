@@ -291,7 +291,8 @@ func TestGrokContentPolicySSEErrorDoesNotMutateOrFailover(t *testing.T) {
 	var failoverErr *UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr))
 	require.Len(t, writes, 1)
-	require.Contains(t, string(writes[0]), "new_sensitive")
+	require.NotContains(t, string(writes[0]), "new_sensitive")
+	require.Contains(t, string(writes[0]), openAIPolicyMessage)
 	require.Zero(t, repo.tempUnschedCalls)
 	require.Zero(t, repo.rateLimitedCalls)
 	require.Zero(t, repo.updateCalls)

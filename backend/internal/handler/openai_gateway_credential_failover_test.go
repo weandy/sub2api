@@ -38,12 +38,12 @@ func TestGatewayChatCredentialStopDoesNotSelectAnotherAccountAndReturnsSafe503(t
 	(&GatewayHandler{}).handleCCFailoverExhausted(c, state.LastFailoverErr, false)
 
 	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
-	require.Contains(t, recorder.Body.String(), service.GrokCredentialUnavailableClientMessage)
+	require.Contains(t, recorder.Body.String(), "Service temporarily unavailable")
 	require.NotContains(t, recorder.Body.String(), "invalid_client")
 	require.NotContains(t, recorder.Body.String(), "client_secret")
 }
 
-func TestGatewayChatAntigravityCredentialFailureReturnsActionableMessage(t *testing.T) {
+func TestGatewayChatAntigravityCredentialFailureHidesAccountDetails(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -60,7 +60,7 @@ func TestGatewayChatAntigravityCredentialFailureReturnsActionableMessage(t *test
 	}, false)
 
 	require.Equal(t, http.StatusBadGateway, recorder.Code)
-	require.Contains(t, recorder.Body.String(), service.AntigravityCredentialRejectedClientMessage)
+	require.Contains(t, recorder.Body.String(), "Service temporarily unavailable")
 	require.NotContains(t, strings.ToLower(recorder.Body.String()), "bearer")
 	require.NotContains(t, strings.ToLower(recorder.Body.String()), "refresh_token")
 }
@@ -82,12 +82,12 @@ func TestOpenAIAccessStateCredentialFailureUsesTypedSafeResponse(t *testing.T) {
 	}, false)
 
 	require.Equal(t, http.StatusBadGateway, recorder.Code)
-	require.Contains(t, recorder.Body.String(), "Upstream access is temporarily unavailable")
+	require.Contains(t, recorder.Body.String(), "Service temporarily unavailable")
 	require.NotContains(t, strings.ToLower(recorder.Body.String()), "deactivated")
 	require.NotContains(t, recorder.Body.String(), "must-not-leak")
 }
 
-func TestOpenAICapacityFailoverExhaustionPreservesMessageAsServerError(t *testing.T) {
+func TestOpenAICapacityFailoverExhaustionNormalizesMessageAsServerError(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	message := "Our servers are currently overloaded. Please try again later."
 	failoverErr := &service.UpstreamFailoverError{
@@ -105,7 +105,7 @@ func TestOpenAICapacityFailoverExhaustionPreservesMessageAsServerError(t *testin
 		(&OpenAIGatewayHandler{}).handleFailoverExhausted(c, failoverErr, false)
 		require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
 		require.Equal(t, "server_error", gjson.Get(recorder.Body.String(), "error.type").String())
-		require.Equal(t, message, gjson.Get(recorder.Body.String(), "error.message").String())
+		require.Equal(t, "Service temporarily unavailable", gjson.Get(recorder.Body.String(), "error.message").String())
 		require.NotContains(t, recorder.Body.String(), "server_is_overloaded")
 	})
 
@@ -115,7 +115,7 @@ func TestOpenAICapacityFailoverExhaustionPreservesMessageAsServerError(t *testin
 		(&GatewayHandler{}).handleResponsesFailoverExhausted(c, failoverErr, false)
 		require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
 		require.Equal(t, "server_error", gjson.Get(recorder.Body.String(), "error.code").String())
-		require.Equal(t, message, gjson.Get(recorder.Body.String(), "error.message").String())
+		require.Equal(t, "Service temporarily unavailable", gjson.Get(recorder.Body.String(), "error.message").String())
 	})
 
 	t.Run("anthropic_compat", func(t *testing.T) {
@@ -124,7 +124,7 @@ func TestOpenAICapacityFailoverExhaustionPreservesMessageAsServerError(t *testin
 		(&OpenAIGatewayHandler{}).handleAnthropicFailoverExhausted(c, failoverErr, false)
 		require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
 		require.Equal(t, "api_error", gjson.Get(recorder.Body.String(), "error.type").String())
-		require.Equal(t, message, gjson.Get(recorder.Body.String(), "error.message").String())
+		require.Equal(t, "Service temporarily unavailable", gjson.Get(recorder.Body.String(), "error.message").String())
 	})
 }
 
@@ -141,9 +141,9 @@ func TestOpenAIManagedSingleAccountModelNotFoundExhaustionPreservesStructured400
 
 	require.Equal(t, http.StatusBadRequest, recorder.Code)
 	require.Equal(t, "invalid_request_error", gjson.Get(recorder.Body.String(), "error.type").String())
-	require.Equal(t, "model_not_found", gjson.Get(recorder.Body.String(), "error.code").String())
-	require.Equal(t, "model", gjson.Get(recorder.Body.String(), "error.param").String())
-	require.Equal(t, "The requested model is unavailable on this account", gjson.Get(recorder.Body.String(), "error.message").String())
+	require.False(t, gjson.Get(recorder.Body.String(), "error.code").Exists())
+	require.False(t, gjson.Get(recorder.Body.String(), "error.param").Exists())
+	require.Equal(t, "Invalid request.", gjson.Get(recorder.Body.String(), "error.message").String())
 }
 
 func TestOpenAIManagedModelNotFoundExhaustionSanitizesMessage(t *testing.T) {
@@ -159,7 +159,7 @@ func TestOpenAIManagedModelNotFoundExhaustionSanitizesMessage(t *testing.T) {
 
 	require.Equal(t, http.StatusBadRequest, recorder.Code)
 	require.NotContains(t, recorder.Body.String(), "super-secret-value")
-	require.Contains(t, gjson.Get(recorder.Body.String(), "error.message").String(), "access_token=***")
+	require.NotContains(t, recorder.Body.String(), "upstream.example")
 	recorded, ok := c.Get(service.OpsUpstreamErrorMessageKey)
 	require.True(t, ok)
 	require.NotContains(t, recorded, "super-secret-value")
@@ -210,7 +210,7 @@ func TestResponsesFailoverExhaustedAfterForwardedTerminalMarksOpsWithoutDuplicat
 	require.Equal(t, 1, strings.Count(heartbeatRecorder.Body.String(), "event: response.failed"))
 }
 
-func TestGatewayChatInferenceExhaustionRestoresRetryAfter(t *testing.T) {
+func TestGatewayChatInferenceExhaustionStripsRetryAfter(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -221,7 +221,7 @@ func TestGatewayChatInferenceExhaustionRestoresRetryAfter(t *testing.T) {
 	}, false)
 
 	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
-	require.Equal(t, "45", recorder.Header().Get("Retry-After"))
+	require.Empty(t, recorder.Header().Get("Retry-After"))
 }
 
 func TestCredentialFailoverExhaustionReturnsFixedSafe503(t *testing.T) {
@@ -240,13 +240,13 @@ func TestCredentialFailoverExhaustionReturnsFixedSafe503(t *testing.T) {
 	}, false)
 
 	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
-	require.Contains(t, recorder.Body.String(), service.GrokCredentialUnavailableClientMessage)
+	require.Contains(t, recorder.Body.String(), "Service temporarily unavailable")
 	require.NotContains(t, strings.ToLower(recorder.Body.String()), "invalid_grant")
 	require.NotContains(t, strings.ToLower(recorder.Body.String()), "refresh_token")
 	require.NotContains(t, recorder.Body.String(), "must-not-leak")
 }
 
-func TestInferenceFailoverExhaustionRestoresRetryAfter(t *testing.T) {
+func TestInferenceFailoverExhaustionStripsRetryAfter(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -258,7 +258,7 @@ func TestInferenceFailoverExhaustionRestoresRetryAfter(t *testing.T) {
 	}, false)
 
 	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
-	require.Equal(t, "17", recorder.Header().Get("Retry-After"))
+	require.Empty(t, recorder.Header().Get("Retry-After"))
 }
 
 func TestFailoverExhaustionRejectsSecretBearingRetryAfter(t *testing.T) {
@@ -277,7 +277,7 @@ func TestFailoverExhaustionRejectsSecretBearingRetryAfter(t *testing.T) {
 	require.NotContains(t, recorder.Body.String(), "must-not-leak")
 }
 
-func TestFailoverExhaustionCapsFarFutureRetryAfterDate(t *testing.T) {
+func TestFailoverExhaustionStripsFarFutureRetryAfterDate(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -291,11 +291,10 @@ func TestFailoverExhaustionCapsFarFutureRetryAfterDate(t *testing.T) {
 	}, false)
 
 	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
-	require.Equal(t, "300", recorder.Header().Get("Retry-After"),
-		"absurd upstream windows must be capped instead of forwarded verbatim")
+	require.Empty(t, recorder.Header().Get("Retry-After"))
 }
 
-func TestFailoverExhaustionConvertsRetryAfterDateToSeconds(t *testing.T) {
+func TestFailoverExhaustionStripsRetryAfterDate(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -308,8 +307,7 @@ func TestFailoverExhaustionConvertsRetryAfterDateToSeconds(t *testing.T) {
 	}, false)
 
 	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
-	require.Equal(t, "300", recorder.Header().Get("Retry-After"),
-		"dates are converted to integer seconds and capped")
+	require.Empty(t, recorder.Header().Get("Retry-After"))
 }
 
 func TestOpsClassificationTreatsCredentialFailureAsAuthNotInference(t *testing.T) {
@@ -441,7 +439,7 @@ func TestOpsWebSocketCredentialFailoverExhaustedIsRecorded(t *testing.T) {
 	require.Equal(t, service.GrokCredentialUnavailableClientMessage, job.entry.ErrorMessage)
 }
 
-func TestFailoverExhaustionUsesBodyRetryAfterMs(t *testing.T) {
+func TestFailoverExhaustionStripsBodyRetryAfterMs(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -453,8 +451,7 @@ func TestFailoverExhaustionUsesBodyRetryAfterMs(t *testing.T) {
 	}, false)
 
 	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
-	require.Equal(t, "2", recorder.Header().Get("Retry-After"),
-		"body-provided millisecond hints are converted to whole seconds")
+	require.Empty(t, recorder.Header().Get("Retry-After"))
 }
 
 func TestFailoverExhaustionCapacityShedOmitsRetryAfter(t *testing.T) {

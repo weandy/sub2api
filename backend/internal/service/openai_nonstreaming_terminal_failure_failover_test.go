@@ -142,7 +142,8 @@ func TestNonStreamingSSEToJSON_NonRetryableFailedEventStillWritesProtocolError(t
 			var failoverErr *UpstreamFailoverError
 			require.False(t, errors.As(err, &failoverErr), "不可重试的上游错误不得换号")
 			require.Equal(t, http.StatusBadGateway, rec.Code)
-			require.Contains(t, rec.Body.String(), tc.wantMsg)
+			require.Contains(t, rec.Body.String(), openAIServiceErrorMessage)
+			require.NotContains(t, rec.Body.String(), tc.wantMsg)
 			require.Contains(t, rec.Header().Get("Content-Type"), "application/json")
 		})
 	}

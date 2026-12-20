@@ -17,7 +17,7 @@ func TestSanitizeOpenAIResponseFailedEventStripsSafetyReviewDetails(t *testing.T
 	require.True(t, changed)
 	require.False(t, gjson.GetBytes(out, "response.error.misalignment").Exists())
 	require.Equal(t, "misalignment_policy_violation", gjson.GetBytes(out, "response.error.code").String())
-	require.Equal(t, "This request was blocked by our safety systems.", gjson.GetBytes(out, "response.error.message").String())
+	require.Equal(t, openAIPolicyMessage, gjson.GetBytes(out, "response.error.message").String())
 	require.NotContains(t, string(out), "another user's private")
 }
 
@@ -28,16 +28,16 @@ func TestSanitizeOpenAIErrorEventStripsSafetyReviewDetails(t *testing.T) {
 	require.True(t, changed)
 	require.False(t, gjson.GetBytes(out, "error.misalignment").Exists())
 	require.Equal(t, "misalignment_policy_violation", gjson.GetBytes(out, "error.code").String())
-	require.Equal(t, "This request was blocked by our safety systems.", gjson.GetBytes(out, "error.message").String())
+	require.Equal(t, openAIPolicyMessage, gjson.GetBytes(out, "error.message").String())
 	require.NotContains(t, string(out), "another user's private")
 }
 
-func TestSanitizeOpenAIFailedEventWithoutReviewDetailsIsUnchanged(t *testing.T) {
+func TestSanitizeOpenAIFailedEventWithoutReviewDetailsIsNormalized(t *testing.T) {
 	payload := []byte(`{"type":"response.failed","response":{"status":"failed","error":{"type":"server_error","code":"upstream_error","message":"Upstream response failed"}}}`)
 
 	out, changed := sanitizeOpenAIResponseFailedEventForClient(payload, "response.failed", false)
-	require.False(t, changed)
-	require.JSONEq(t, string(payload), string(out))
+	require.True(t, changed)
+	require.Contains(t, string(out), openAIServiceErrorMessage)
 }
 
 const misalignmentFailedFrame = `{"type":"response.failed","sequence_number":3,"response":{"id":"resp_1","status":"failed","error":{"type":"invalid_request_error","code":"misalignment_policy_violation","message":"blocked","misalignment":{"detailed_explanation":"another user's private project summary"}}}}`
@@ -92,7 +92,7 @@ func TestSanitizeOpenAIFailedEventWithoutTypeFieldStripsSafetyReviewDetails(t *t
 	out, changed := sanitizeOpenAIResponseFailedEventForClient(failed, "response.failed", false)
 	require.True(t, changed)
 	require.False(t, gjson.GetBytes(out, "response.error.misalignment").Exists())
-	require.Equal(t, "blocked", gjson.GetBytes(out, "response.error.message").String())
+	require.Equal(t, openAIPolicyMessage, gjson.GetBytes(out, "response.error.message").String())
 
 	errEvent := []byte(`{"error":{"code":"misalignment_policy_violation","message":"blocked","misalignment":{"detailed_explanation":"another user's private project summary"}}}`)
 	out, changed = sanitizeOpenAIResponseFailedEventForClient(errEvent, "error", false)

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/model"
 	"github.com/gin-gonic/gin"
 )
@@ -108,9 +109,15 @@ func applyErrorPassthroughRuleDetailed(
 		status = *rule.ResponseCode
 	}
 
-	errMsg = extractMessage(responseBody)
-	if !rule.PassthroughBody && rule.CustomMessage != nil {
+	switch {
+	case !rule.PassthroughBody && rule.CustomMessage != nil:
 		errMsg = *rule.CustomMessage
+	case !rule.PassthroughBody:
+		errMsg = "Upstream request failed"
+	case domain.UsesOpenAIGateway(platform):
+		errMsg = publicOpenAIError(responseBody, upstreamStatus).Message
+	default:
+		errMsg = extractMessage(responseBody)
 	}
 
 	// 命中 skip_monitoring 时在 context 中标记，供 ops_error_logger 跳过记录。

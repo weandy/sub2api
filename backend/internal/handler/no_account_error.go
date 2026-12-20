@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -74,7 +75,7 @@ func classifySelectionFailureError(err error, fallback noAccountErrorClassificat
 	return noAccountErrorClassification{
 		Status:            http.StatusTooManyRequests,
 		ErrType:           "rate_limit_error",
-		Message:           "All available accounts are currently rate-limited. Please retry later.",
+		Message:           "Rate limit exceeded. Please retry later.",
 		RetryAfterSeconds: fallback.RetryAfterSeconds,
 	}
 }
@@ -128,10 +129,7 @@ func classifyNoAccountError(
 
 	result := diag.DiagnoseModelAvailabilityForPlatform(ctx, apiKey.GroupID, routingModel, platform)
 	if result.HasAccountsInPool && !result.HasModelSupport {
-		message := fmt.Sprintf("Model %q is not supported by any configured account in this group", displayModel)
-		if result.HasRetiredSubscriptionModel {
-			message = fmt.Sprintf("Model %q targets GPT-5.5, which retired from Codex with ChatGPT sign-in on October 14, 2026. Select an available replacement such as GPT-6.1 Sol or GPT-6 Luna, or configure an API-key upstream that supports GPT-5.5.", displayModel)
-		}
+		message := fmt.Sprintf("Model %q is not available", displayModel)
 		return noAccountErrorClassification{
 			Status:        http.StatusNotFound,
 			ErrType:       "model_not_found",
@@ -159,7 +157,9 @@ func classifyNoAccountErrorFromGin(
 		ctx = c.Request.Context()
 	}
 	classification := classifyNoAccountError(ctx, diag, apiKey, routingModel, displayModel, platform)
-	classification.applyRetryAfter(c)
+	if !domain.UsesOpenAIGateway(platform) {
+		classification.applyRetryAfter(c)
+	}
 	if classification.ModelNotFound {
 		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 	}

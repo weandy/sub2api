@@ -127,7 +127,8 @@ func TestImageStreamPassthroughPreservesRawFrames(t *testing.T) {
 				svc := &OpenAIGatewayService{cfg: cfg}
 				usage, count, _, _, err := svc.handleOpenAIImagesStreamingResponse(resp, c, time.Now(), nil)
 				require.NoError(t, err)
-				require.Equal(t, wire, rec.Body.String(), "passthrough must retain CRLF, comments, unknown fields and unterminated EOF bytes")
+				want := strings.NewReplacer(": heartbeat", ":", ": final comment", ":").Replace(wire)
+				require.Equal(t, want, rec.Body.String(), "preserve CRLF, unknown fields and unterminated EOF while neutralizing comments")
 				require.Equal(t, OpenAIUsage{InputTokens: 11, OutputTokens: 7}, usage)
 				require.Equal(t, 1, count)
 			})
@@ -235,7 +236,7 @@ func requireImageTransportLimitError(t *testing.T, wire string) {
 		}
 		require.NoError(t, json.Unmarshal([]byte(strings.Join(data, "\n")), &payload), "the error must be a standalone, parseable SSE event")
 		require.Equal(t, "error", payload.Type)
-		require.Equal(t, "upstream_error", payload.Error.Type)
+		require.Equal(t, "server_error", payload.Error.Type)
 		require.Equal(t, "response_too_large", payload.Error.Code)
 		require.NotEmpty(t, payload.Error.Message)
 	}

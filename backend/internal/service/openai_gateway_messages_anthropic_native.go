@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -284,6 +285,12 @@ func (s *OpenAIGatewayService) handleNativeAnthropicBufferedResponse(
 		observer = beginUpstreamResponseModelObservation(c)
 	}
 	observer.ObserveAnthropic(body)
+	if openAIResponseIsError(body) {
+		setOpsUpstreamError(c, http.StatusBadGateway, extractOpenAISSEErrorMessage(body), "")
+		writeAnthropicError(c, http.StatusBadGateway, "api_error", openAIServiceErrorMessage)
+		return nil, errors.New("error in HTTP 200 messages response")
+	}
+	body = restoreOpenAIResponseModel(body, openAIClientModel(c, originalModel))
 
 	var raw json.RawMessage
 	if err := json.Unmarshal(body, &raw); err != nil {
@@ -298,7 +305,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicBufferedResponse(
 		}
 	}
 
-	writeAnthropicPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
 	if contentType == "" {
 		contentType = "application/json"
@@ -345,7 +352,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 		s.rateLimitService.UpdateSessionWindow(ctx, account, resp.Header)
 	}
 
-	writeAnthropicPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 
 	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
 	if contentType == "" {
@@ -359,9 +366,6 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 		c.Header("Connection", "keep-alive")
 	}
 	c.Header("X-Accel-Buffering", "no")
-	if v := resp.Header.Get("x-request-id"); v != "" {
-		c.Header("x-request-id", v)
-	}
 
 	w := c.Writer
 	flusher, ok := w.(http.Flusher)
@@ -501,6 +505,14 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 			if data, ok := extractAnthropicSSEDataLine(line); ok {
 				trimmed := strings.TrimSpace(data)
 				observer.ObserveAnthropic([]byte(trimmed))
+				if openAIResponseIsError([]byte(trimmed)) {
+					s.recordOpenAIStreamUpstreamError(c, account, false, resp.Header.Get("x-request-id"), "http_error", []byte(trimmed), extractOpenAISSEErrorMessage([]byte(trimmed)))
+					line = `data: {"type":"error","error":{"type":"api_error","message":"Service temporarily unavailable"}}`
+				} else if originalModel != "" && gjson.Get(trimmed, "message.model").Exists() {
+					if updated, err := sjson.Set(trimmed, "message.model", openAIClientModel(c, originalModel)); err == nil {
+						line = "data: " + updated
+					}
+				}
 				if anthropicStreamEventIsTerminal("", trimmed) {
 					sawTerminalEvent = true
 				}
@@ -517,7 +529,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 			}
 
 			if !clientDisconnected {
-				restored := reverseToolNamesIfPresentString(c, line)
+				restored := reverseToolNamesIfPresentString(c, publicOpenAISSELine(line))
 				if _, err := io.WriteString(w, restored); err != nil {
 					clientDisconnected = true
 					logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)

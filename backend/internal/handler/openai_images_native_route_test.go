@@ -157,8 +157,8 @@ func TestNativeImagesRoutesDelayedResponse(t *testing.T) {
 					require.EqualValues(t, 1710000000, gjson.GetBytes(body, "created").Int())
 					require.Equal(t, "aW1hZ2U=", gjson.GetBytes(body, "data.0.b64_json").String())
 				} else {
-					require.Equal(t, "native_route_rejected", gjson.GetBytes(body, "error.code").String())
-					require.Equal(t, "delayed image rejection", gjson.GetBytes(body, "error.message").String())
+					require.False(t, gjson.GetBytes(body, "error.code").Exists())
+					require.Equal(t, "Invalid request.", gjson.GetBytes(body, "error.message").String())
 				}
 			})
 		}

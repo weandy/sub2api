@@ -239,6 +239,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 
 	parseClientPayload := func(turn int, raw []byte) (openAIWSClientPayload, error) {
 		trimmed := bytes.TrimSpace(raw)
+		rememberOpenAIResponsesClientInstructions(c, trimmed)
 		if len(trimmed) == 0 {
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "empty websocket request payload", nil)
 		}
@@ -1180,19 +1181,14 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		replayCollector := &openAIWSToolCallReplayCollector{}
 		firstEventType := ""
 		lastEventType := ""
-		needModelReplace := false
 		clientDisconnected := false
 		mappedModel := ""
-		var mappedModelBytes []byte
 		if originalModel != "" {
 			mappedModel = strings.TrimSpace(gjson.GetBytes(payload, "model").String())
 			if mappedModel == "" {
 				mappedModel = normalizeOpenAIModelForUpstream(account, account.GetMappedModel(originalModel))
 			}
-			needModelReplace = mappedModel != "" && mappedModel != originalModel
-			if needModelReplace {
-				mappedModelBytes = []byte(mappedModel)
-			}
+
 		}
 		for {
 			upstreamMessage, readErr := lease.ReadMessageWithContextTimeout(ctx, s.openAIWSReadTimeout())
@@ -1350,35 +1346,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			imageCounter.AddSSEData(upstreamMessage)
 
 			if !clientDisconnected {
-				if needModelReplace && len(mappedModelBytes) > 0 && openAIWSEventMayContainModel(eventType) && bytes.Contains(upstreamMessage, mappedModelBytes) {
-					upstreamMessage = replaceOpenAIWSMessageModel(upstreamMessage, mappedModel, originalModel)
-				}
 				if openAIWSEventMayContainToolCalls(eventType) && openAIWSMessageLikelyContainsToolCalls(upstreamMessage) {
 					if corrected, changed := s.toolCorrector.CorrectToolCallsInSSEBytes(upstreamMessage); changed {
 						upstreamMessage = corrected
 					}
 				}
 				replayCollector.AddEvent(eventType, upstreamMessage)
-				// 客户端写出副本改写容量降载码：Codex 对 error/response.failed 中的
-				// server_is_overloaded / slow_down 判致命并终止会话，改写后走客户端
-				// 内置退避重试。HTTP/SSE（openai_gateway_response_handling.go）与
-				// http_bridge（openai_ws_http_bridge.go）两条路径早已这么做，
-				// ctx_pool 的 ingress 直写路径是唯一漏掉的一条 —— 同一个上游降载
-				// 事件在这里会让会话就地终止，切到 http_bridge 却能正常退避重试。
-				//
-				// 必须写进独立变量而不是原地改 upstreamMessage：下面的
-				// markOpenAIWSClientVisibleFailure 与 handleOpenAIWSTerminalTransientFailure
-				// 仍要按未改写的原始 payload 判定账号状态，这正是
-				// sanitizeOpenAICapacityShedErrorCodeForClient 注释里写明的前提。
-				clientMessage := upstreamMessage
-				if eventType == "error" || eventType == "response.failed" {
-					if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(clientMessage); changed {
-						clientMessage = rewritten
-					}
-					if stripped, ok := stripOpenAISafetyReviewDetailsForClient(clientMessage); ok {
-						clientMessage = stripped
-					}
-				}
+				clientMessage := publicOpenAIWSEvent(c, upstreamMessage, eventType, originalModel)
 				if err := writeClientMessage(clientMessage); err != nil {
 					if isOpenAIWSClientDisconnectError(err) {
 						clientDisconnected = true

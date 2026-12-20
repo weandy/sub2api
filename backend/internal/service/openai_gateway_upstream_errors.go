@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -581,9 +580,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	body := s.readUpstreamErrorBody(resp)
 	body = s.redactAgentIdentitySensitiveBody(ctx, account, body)
 
-	// cyber_policy 硬阻断：透传上游原始错误体给客户端（不重包成通用 502），不冷却账号。
-	// 当前请求恒透传（需求1）；标记供 handler 事后写风控/邮件。400 cyber 不可 failover
-	// （shouldFailoverUpstreamError(400)=false），故走到此处即可安全早返回。
+	// Retain the policy evidence for ops without exposing the upstream envelope.
 	if hit, code, cyberMsg := detectOpenAICyberPolicy(body); hit {
 		MarkOpsCyberPolicy(c, CyberPolicyMark{
 			Code:           code,
@@ -592,12 +589,8 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 			UpstreamStatus: resp.StatusCode,
 		})
 		setOpsUpstreamError(c, resp.StatusCode, cyberMsg, truncateString(string(body), 2048))
-		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-		contentType := resp.Header.Get("Content-Type")
-		if contentType == "" {
-			contentType = "application/json"
-		}
-		c.Data(resp.StatusCode, contentType, body)
+		MarkResponseCommitted(c)
+		writeOpenAIUpstreamClientError(c, resp.StatusCode, body, cyberMsg)
 		if cyberMsg == "" {
 			return nil, fmt.Errorf("openai cyber_policy: %d", resp.StatusCode)
 		}
@@ -611,7 +604,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		c.JSON(http.StatusForbidden, gin.H{
 			"error": gin.H{
 				"type":    "invalid_request_error",
-				"message": clientMsg,
+				"message": openAIPolicyMessage,
 			},
 		})
 		return nil, fmt.Errorf("grok content policy rejection: %s", clientMsg)
@@ -753,26 +746,12 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 
 	MarkResponseCommitted(c)
 
-	// 上游 400 是确定性的请求错误：同一份请求体换账号、重试多少次都会失败。归一成
-	// 502 upstream_error 会让下游网关把它当成可重试的上游故障反复重放（#5479 实测
-	// 30 个失败请求被放大成 60 次上游调用），同时抹掉客户端定位问题所需的 code/param。
-	//
-	// 走到这里说明 shouldFailoverOpenAIUpstreamResponse 已判定该 400 不可 failover，
-	// 即 server_is_overloaded / at capacity 这类可重试的 400 不会到达此处。
-	//
-	// 兄弟路径早已这么做：handleCompatErrorResponse（ChatCompletions / Anthropic）
-	// 回真实状态码 + invalid_request_error + 真实 message；/v1/images 还额外透传
-	// code/param。原生 Responses 是唯一漏掉的一条。
+	// Deterministic client errors keep HTTP 400 and safe parameter metadata.
 	if isOpenAIDeterministicClientError(resp.StatusCode) {
-		// xAI reports an oversized prompt as a flat invalid-argument body that the
-		// shared extractor cannot read; keep the explicit reason as the OpenAI code
-		// and the context window Grok Build needs to compact and resend.
+		// xAI reports context errors as a flat invalid-argument body.
 		if account != nil && account.Platform == PlatformGrok {
 			if exceeded, ok := detectGrokContextLengthExceeded(resp.StatusCode, body); ok {
 				setOpsUpstreamError(c, resp.StatusCode, exceeded.Message, upstreamDetail)
-				if window := grokContextWindowForClient(resp.Header, exceeded.Window); window > 0 {
-					c.Header(grokContextWindowHeader, strconv.FormatInt(window, 10))
-				}
 				writeOpenAIContextLengthExceededError(c, resp.StatusCode, exceeded.Message)
 				return nil, fmt.Errorf("upstream error: %d context_length_exceeded message=%s", resp.StatusCode, exceeded.Message)
 			}
@@ -789,18 +768,6 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	var statusCode int
 
 	switch resp.StatusCode {
-	case 401:
-		statusCode = http.StatusBadGateway
-		errType = "upstream_error"
-		errMsg = "Upstream authentication failed, please contact administrator"
-	case 402:
-		statusCode = http.StatusBadGateway
-		errType = "upstream_error"
-		errMsg = "Upstream payment required: insufficient balance or billing issue"
-	case 403:
-		statusCode = http.StatusBadGateway
-		errType = "upstream_error"
-		errMsg = "Upstream access forbidden, please contact administrator"
 	case 429:
 		statusCode = http.StatusTooManyRequests
 		errType = "rate_limit_error"
@@ -810,13 +777,9 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		errType = "upstream_error"
 		errMsg = "Upstream request failed"
 	}
-	if isOpenAIContextWindowError(upstreamMsg, body) && upstreamMsg != "" {
-		errMsg = upstreamMsg
+	if isOpenAIContextWindowError(upstreamMsg, body) {
+		errMsg = openAIContextMessage
 	}
-
-	// Explicit upstream rate limits are the only status where the provider's
-	// own cooldown hint is safe to forward (see UpstreamRateLimitRetryAfterSeconds).
-	SetUpstreamRateLimitRetryAfter(c, resp.StatusCode, resp.Header, body, s.cfg)
 
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{
@@ -862,11 +825,8 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 			UpstreamStatus: resp.StatusCode,
 		})
 		setOpsUpstreamError(c, resp.StatusCode, cyberMsg, truncateString(string(body), 2048))
-		clientMsg := cyberMsg
-		if clientMsg == "" {
-			clientMsg = "Request blocked by upstream cyber-security policy"
-		}
-		writeError(c, resp.StatusCode, "invalid_request_error", clientMsg)
+		MarkResponseCommitted(c)
+		writeError(c, resp.StatusCode, "invalid_request_error", openAIPolicyMessage)
 		if cyberMsg == "" {
 			return nil, fmt.Errorf("openai cyber_policy: %d", resp.StatusCode)
 		}
@@ -876,7 +836,7 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		clientMsg := grokContentPolicyClientMessage(body)
 		setOpsUpstreamError(c, resp.StatusCode, clientMsg, truncateString(string(body), 2048))
 		MarkResponseCommitted(c)
-		writeError(c, http.StatusForbidden, "invalid_request_error", clientMsg)
+		writeError(c, http.StatusForbidden, "invalid_request_error", openAIPolicyMessage)
 		return nil, fmt.Errorf("grok content policy rejection: %s", clientMsg)
 	}
 
@@ -983,7 +943,6 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		errType = "api_error"
 	}
 
-	SetUpstreamRateLimitRetryAfter(c, resp.StatusCode, resp.Header, body, s.cfg)
-	writeError(c, resp.StatusCode, errType, upstreamMsg)
+	writeError(c, resp.StatusCode, errType, publicOpenAIError(body, resp.StatusCode).Message)
 	return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 }

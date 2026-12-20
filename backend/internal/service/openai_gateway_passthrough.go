@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -375,7 +374,6 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 		SetOpsUpstreamModel(c, actualModel)
 		upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
-		syncOpenAIResponsesInstructionsEcho(c, body)
 		upstreamReq, buildErr := s.buildUpstreamRequestOpenAIPassthrough(upstreamCtx, c, account, body, token)
 		releaseUpstreamCtx()
 		if buildErr != nil {
@@ -446,13 +444,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			resp.Body = newGrokResponsesClientToolStreamBody(resp.Body, mapping, maxLineSize, s.cfg)
 		}
 
-		// x-codex-turn-state 溯源：下游回传由 writeOpenAIPassthroughResponseHeaders
-		// 在各 handler 的写头点强制放行，铸造账号在此统一记录，供出站守卫剥离
-		// failover 换号后的跨账号回带（openai_codex_turn_state.go）。
-		if extractOpenAICodexTurnState(resp.Header) != "" {
-			s.noteOpenAICodexTurnStateProvenance(c, account)
-		}
-
+		s.relayOpenAICodexTurnState(c, account, resp.Header)
 		if reqStream {
 			result, handleErr := s.handleStreamingResponsePassthrough(ctx, resp, c, account, startTime, reqModel, actualModel)
 			if handleErr != nil {
@@ -797,52 +789,21 @@ func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, r
 	}
 }
 
-func writeOpenAIPassthroughErrorHeaders(dst, src http.Header) {
+func writeOpenAIPassthroughErrorHeaders(dst, _ http.Header) {
 	if dst == nil {
 		return
 	}
 	dst.Set("Content-Type", "application/json; charset=utf-8")
 	dst.Set("Cache-Control", "no-store")
 	dst.Del("Retry-After")
-	if src == nil {
-		return
-	}
-	rawRetryAfter := strings.TrimSpace(src.Get("Retry-After"))
-	if validOpenAIPassthroughRetryAfter(rawRetryAfter, time.Now()) {
-		dst.Set("Retry-After", rawRetryAfter)
-	}
-}
-
-func validOpenAIPassthroughRetryAfter(raw string, now time.Time) bool {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return false
-	}
-	delaySeconds := true
-	for i := 0; i < len(raw); i++ {
-		if raw[i] < '0' || raw[i] > '9' {
-			delaySeconds = false
-			break
-		}
-	}
-	if delaySeconds {
-		seconds, err := strconv.ParseUint(raw, 10, 64)
-		return err == nil && seconds > 0
-	}
-	parsed, err := http.ParseTime(raw)
-	return err == nil && parsed.After(now)
 }
 
 func writeSanitizedOpenAIPassthroughError(c *gin.Context, upstreamStatus int, upstreamHeaders http.Header) {
 	downstreamStatus := upstreamStatus
 	message := "Upstream request failed"
 	switch upstreamStatus {
-	case http.StatusUnauthorized:
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusPaymentRequired:
 		downstreamStatus = http.StatusBadGateway
-		message = "Upstream authentication failed"
-	case http.StatusForbidden:
-		downstreamStatus = http.StatusBadGateway
-		message = "Upstream access denied"
 	default:
 		if upstreamStatus >= http.StatusInternalServerError {
 			message = "Upstream service temporarily unavailable"
@@ -868,25 +829,6 @@ func writeOpenAIPassthroughErrorEnvelope(c *gin.Context, downstreamStatus int, u
 	}
 	writeOpenAIPassthroughErrorHeaders(c.Writer.Header(), upstreamHeaders)
 	c.Data(downstreamStatus, "application/json; charset=utf-8", body)
-}
-
-// isOpenAIInvalidEncryptedContentError 判断上游 400 错误是否为 Responses
-// reasoning/compaction 密文校验失败（invalid_encrypted_content）。
-// 该错误属于确定性请求失败，客户端需据此识别密文失效或验签失败。
-func isOpenAIInvalidEncryptedContentError(statusCode int, upstreamMsg string, body []byte) bool {
-	if statusCode != http.StatusBadRequest {
-		return false
-	}
-	code := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(body)))
-	if code == "invalid_encrypted_content" {
-		return true
-	}
-	if code == "thinking_signature_invalid" {
-		lowerMsg := strings.ToLower(strings.TrimSpace(upstreamMsg))
-		return strings.Contains(lowerMsg, "encrypted content") &&
-			(strings.Contains(lowerMsg, "could not be verified") || strings.Contains(lowerMsg, "could not be decrypted"))
-	}
-	return false
 }
 
 // sanitizeOpenAIPassthroughClientErrorText 脱敏透传错误字段，除常规敏感参数外，
@@ -983,37 +925,12 @@ func writeOpenAIPassthroughStructuredErrorEnvelope(
 	downstreamStatus int,
 	upstreamHeaders http.Header,
 	body []byte,
-	account *Account,
-	fallbackType string,
-	upstreamMsg string,
-	fallbackMessage string,
 ) {
 	if c == nil {
 		return
 	}
-	errType := openAIPassthroughClientErrorField(account, gjson.GetBytes(body, "error.type"))
-	if errType == "" {
-		errType = fallbackType
-	}
-	if errType == "" {
-		errType = "upstream_error"
-	}
-	errorPayload := gin.H{"type": errType}
-	code := openAIPassthroughClientErrorCode(account, body)
-	if code != "" {
-		errorPayload["code"] = code
-	}
-	if param := openAIPassthroughClientErrorField(account, gjson.GetBytes(body, "error.param")); param != "" {
-		errorPayload["param"] = param
-	}
-	message := sanitizeOpenAIPassthroughClientErrorText(account, upstreamMsg)
-	if message == "" {
-		message = fallbackMessage
-	}
-	if message == "" {
-		message = "Upstream request failed"
-	}
-	errorPayload["message"] = message
+	errorPayload := publicOpenAIError(body, downstreamStatus)
+	code, message := errorPayload.Code, errorPayload.Message
 
 	// compact 心跳已把响应头提交为 200 时，错误只能以 response.failed 终止事件
 	// 回传。通用桥接会把 code 固定为 upstream_error，这里直接带上结构化 code，
@@ -1139,14 +1056,12 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 		Detail:               upstreamDetail,
 		UpstreamResponseBody: upstreamDetail,
 	})
-	// 优先遵循管理员配置的错误透传规则，使 openai_passthrough=true 账号与非透传路径
-	// 及 SSE response.failed 路径保持一致；命中 passthrough_body=true 时保留结构化
-	// error.type/code/param 及脱敏消息，同时维持响应头净化与 compact SSE 桥接安全边界。
+	// Operator messages are local. All upstream-sourced fields use the public schema.
 	rulePlatform := PlatformOpenAI
 	if account != nil && strings.TrimSpace(account.Platform) != "" {
 		rulePlatform = account.Platform
 	}
-	if status, errType, errMsg, rule, matched := applyErrorPassthroughRuleWithRule(
+	if status, _, errMsg, rule, matched := applyErrorPassthroughRuleWithRule(
 		c,
 		rulePlatform,
 		resp.StatusCode,
@@ -1156,49 +1071,15 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 		"Upstream request failed",
 	); matched {
 		if rule != nil && rule.PassthroughBody {
-			writeOpenAIPassthroughStructuredErrorEnvelope(
-				c, status, resp.Header, body, account, errType, errMsg, "Upstream request failed",
-			)
+			writeOpenAIPassthroughStructuredErrorEnvelope(c, status, resp.Header, body)
 		} else {
-			// 管理员自定义文案原样输出；未配置自定义文案时 errMsg 是上游原始消息，
-			// 必须与其它分支一样脱敏（query 凭据、账号凭据、上游主机名）。
-			if rule == nil || rule.CustomMessage == nil {
-				errMsg = sanitizeOpenAIPassthroughClientErrorText(account, errMsg)
-				if errMsg == "" {
-					errMsg = "Upstream request failed"
-				}
-			}
 			writeOpenAIPassthroughErrorEnvelope(c, status, resp.Header, errMsg)
 		}
 		return fmt.Errorf("upstream error: %d (passthrough rule matched)", resp.StatusCode)
 	}
 
-	// invalid_encrypted_content 与 context-window 超限均为确定性请求失败
-	// （shouldFailoverOpenAIPassthroughResponse 已保证不切号），客户端需要其
-	// error.code/param/message 做明确处理（如丢弃失效加密思考块或触发自动压缩）；
-	// 在净化信封内仅保留标准字段并脱敏，不暴露上游额外字段与敏感头。
-	if isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, body) {
-		writeOpenAIPassthroughStructuredErrorEnvelope(
-			c,
-			resp.StatusCode,
-			resp.Header,
-			body,
-			account,
-			openAIUpstreamClientErrorFallbackType,
-			upstreamMsg,
-			openAIUpstreamClientErrorFallbackMessage,
-		)
-	} else if isOpenAIContextWindowError(upstreamMsg, body) && upstreamMsg != "" {
-		writeOpenAIPassthroughStructuredErrorEnvelope(
-			c,
-			resp.StatusCode,
-			resp.Header,
-			body,
-			account,
-			"upstream_error",
-			upstreamMsg,
-			"Upstream request failed",
-		)
+	if resp.StatusCode == http.StatusBadRequest || cyberHit || isOpenAIContextWindowError(upstreamMsg, body) {
+		writeOpenAIPassthroughStructuredErrorEnvelope(c, resp.StatusCode, resp.Header, body)
 	} else {
 		writeSanitizedOpenAIPassthroughError(c, resp.StatusCode, resp.Header)
 	}
@@ -1891,7 +1772,7 @@ func ApplyOpenAIStreamFailedFrameRule(c *gin.Context, failoverErr *UpstreamFailo
 		return 0, "", "", false
 	}
 	if errMsg == "" {
-		errMsg = frame.Message
+		errMsg = openAIServiceErrorMessage
 	}
 	return status, errType, errMsg, true
 }
@@ -2260,6 +2141,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	originalModel string,
 	mappedModel string,
 ) (*openaiStreamingResultPassthrough, error) {
+	clientModel := openAIClientModel(c, originalModel)
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
@@ -2271,9 +2153,6 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	c.Header("Cache-Control", "no-cache")
 	c.Header("Connection", "keep-alive")
 	c.Header("X-Accel-Buffering", "no")
-	if v := resp.Header.Get("x-request-id"); v != "" {
-		c.Header("x-request-id", v)
-	}
 
 	w := c.Writer
 	flusher, ok := w.(http.Flusher)
@@ -2388,7 +2267,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		if clientDisconnected || !writePendingLines() {
 			return
 		}
-		if _, err := fmt.Fprint(w, buildOpenAIResponseFailedSSE(responseID, originalModel, createdAtTracker.Value(), bareErrorPayload, failedMessage)); err != nil {
+		if _, err := fmt.Fprint(w, buildOpenAIResponseFailedSSE(responseID, clientModel, createdAtTracker.Value(), bareErrorPayload, failedMessage)); err != nil {
 			clientDisconnected = true
 			return
 		}
@@ -2409,7 +2288,6 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	defer putSSEScannerBuf64K(scanBuf)
 	documentScanner := newOpenAISSEJSONDocumentScanner(scanner)
 
-	needModelReplace := strings.TrimSpace(originalModel) != "" && strings.TrimSpace(mappedModel) != "" && strings.TrimSpace(originalModel) != strings.TrimSpace(mappedModel)
 	resultWithUsage := func() *openaiStreamingResultPassthrough {
 		return &openaiStreamingResultPassthrough{
 			usage:            usage,
@@ -2421,7 +2299,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	}
 
 	for documentScanner.Scan() {
-		line := documentScanner.Text()
+		line := publicOpenAISSELine(documentScanner.Text())
 		if eventType, ok := extractOpenAISSEEventLine(line); ok {
 			pendingSSEEventType = eventType
 			eventType = strings.TrimSpace(eventType)
@@ -2434,8 +2312,8 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			trimmedData := strings.TrimSpace(data)
 			rawEventType := effectiveOpenAISSEEventType(dataBytes, pendingSSEEventType)
 			observer.ObserveOpenAI(dataBytes, rawEventType)
-			if needModelReplace {
-				line = s.replaceModelInSSELine(line, mappedModel, originalModel)
+			if clientModel != "" {
+				line = s.replaceModelInSSELine(line, mappedModel, clientModel)
 				if replacedData, replaced := extractOpenAISSEDataLine(line); replaced {
 					dataBytes = []byte(replacedData)
 					trimmedData = strings.TrimSpace(replacedData)
@@ -2730,6 +2608,9 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 		observeOpenAISSEBody(observer, string(body))
 	} else {
 		observer.ObserveOpenAI(body, strings.TrimSpace(gjson.GetBytes(body, "type").String()))
+		if openAIResponseIsError(body) {
+			return nil, s.rejectOpenAIErrorBody(c, resp, account, body)
+		}
 	}
 
 	// Detect SSE responses from upstream and convert to JSON.
@@ -2782,9 +2663,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 		contentType = "application/json"
 		c.Writer.Header().Set("Content-Type", contentType)
 	}
-	if originalModel != "" && mappedModel != "" && originalModel != mappedModel {
-		body = s.replaceModelInResponseBody(body, mappedModel, originalModel)
-	}
+	body = s.replaceModelInResponseBody(body, mappedModel, openAIClientModel(c, originalModel))
 	body, err = restoreOpenAIResponsesNamespacePayload(c, body)
 	if err != nil {
 		return nil, fmt.Errorf("restore OpenAI passthrough namespace response: %w", err)
@@ -2834,6 +2713,9 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 
 	usage := s.parseSSEUsageFromBody(bodyText)
 	if ok {
+		if openAIResponseIsError(finalResponse) {
+			return nil, s.rejectOpenAIErrorBody(c, resp, account, finalResponse)
+		}
 		if parsedUsage, parsed := extractOpenAIUsageFromJSONBytes(finalResponse); parsed {
 			*usage = parsedUsage
 		}
@@ -2848,9 +2730,7 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 		}
 		finalResponse = supplementCompactionItemFromSSE(c, finalResponse, bodyText)
 		body = finalResponse
-		if originalModel != "" && mappedModel != "" && originalModel != mappedModel {
-			body = s.replaceModelInResponseBody(body, mappedModel, originalModel)
-		}
+		body = s.replaceModelInResponseBody(body, mappedModel, openAIClientModel(c, originalModel))
 		// Correct tool calls in final response
 		body = s.correctToolCallsInResponseBody(body)
 		restoredBody, restoreErr := restoreOpenAIResponsesNamespacePayload(c, body)
@@ -2860,9 +2740,7 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 		restoredBody = restoreCodexToolNamesFromContext(c, restoredBody)
 		body = restoreOpenAIResponsesInstructionsEchoInResponse(c, restoredBody)
 	} else {
-		if originalModel != "" && mappedModel != "" && originalModel != mappedModel {
-			bodyText = s.replaceModelInSSEBody(bodyText, mappedModel, originalModel)
-		}
+		bodyText = s.replaceModelInSSEBody(bodyText, mappedModel, openAIClientModel(c, originalModel))
 		bodyText = restoreOpenAIResponsesInstructionsEchoInSSEBody(c, bodyText)
 		body = []byte(bodyText)
 	}
@@ -2905,47 +2783,5 @@ func writeOpenAIPassthroughResponseHeaders(dst http.Header, src http.Header, fil
 			dst.Set("Content-Type", v)
 		}
 	}
-	// 透传模式强制放行 x-codex-* 响应头（若上游返回）。
-	// 注意：真实 http.Response.Header 的 key 一般会被 canonicalize；但为了兼容测试/自建响应，
-	// 这里用 EqualFold 做一次大小写不敏感的查找。
-	getCaseInsensitiveValues := func(h http.Header, want string) []string {
-		if h == nil {
-			return nil
-		}
-		for k, vals := range h {
-			if strings.EqualFold(k, want) {
-				return vals
-			}
-		}
-		return nil
-	}
-
-	for _, rawKey := range []string{
-		"x-codex-primary-used-percent",
-		"x-codex-primary-reset-after-seconds",
-		"x-codex-primary-window-minutes",
-		"x-codex-secondary-used-percent",
-		"x-codex-secondary-reset-after-seconds",
-		"x-codex-secondary-window-minutes",
-		"x-codex-primary-over-secondary-limit-percent",
-	} {
-		vals := getCaseInsensitiveValues(src, rawKey)
-		if len(vals) == 0 {
-			continue
-		}
-		key := http.CanonicalHeaderKey(rawKey)
-		dst.Del(key)
-		for _, v := range vals {
-			dst.Add(key, v)
-		}
-	}
-
-	// x-codex-turn-state：Codex 回合状态头，客户端会在同回合后续请求回带。
-	// 与上面的用量头不同，这里在上游缺失时也主动清除——failover 换号后残留
-	// 上一账号的 blob 会构成跨账号矛盾（openai_codex_turn_state.go）。
-	turnStateKey := http.CanonicalHeaderKey(openAICodexTurnStateHeader)
-	dst.Del(turnStateKey)
-	for _, v := range getCaseInsensitiveValues(src, openAICodexTurnStateHeader) {
-		dst.Add(turnStateKey, v)
-	}
+	dst.Del(openAICodexTurnStateHeader)
 }

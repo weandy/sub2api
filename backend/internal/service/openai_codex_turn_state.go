@@ -40,30 +40,20 @@ func openAICodexTurnStateSeed(c *gin.Context) string {
 	return strconv.FormatInt(getAPIKeyIDFromContext(c), 10) + "\x00" + sessionID
 }
 
-// relayOpenAICodexTurnState 将上游响应中的 turn-state 显式写入下游响应头，
-// 并记录铸造账号。必须在响应头提交点调用（WriteHeader 之前、且确认本次
-// 上游响应就是将要写回客户端的响应之后）。上游无该头时主动清除 writer 上
-// 可能残留的上一 failover attempt 的值——否则换号后旧账号的 blob 会粘到
-// 新账号的响应上，这正是本文件要防止的跨账号矛盾。
+// Keep turn state provenance internal, including when a previous attempt left
+// a stale header on the writer.
 func (s *OpenAIGatewayService) relayOpenAICodexTurnState(c *gin.Context, account *Account, upstream http.Header) {
 	if c == nil || c.Writer == nil {
 		return
 	}
-	canonical := http.CanonicalHeaderKey(openAICodexTurnStateHeader)
-	state := extractOpenAICodexTurnState(upstream)
-	if state == "" {
-		c.Writer.Header().Del(canonical)
+	c.Writer.Header().Del(openAICodexTurnStateHeader)
+	if extractOpenAICodexTurnState(upstream) == "" {
 		return
 	}
-	c.Writer.Header().Set(canonical, state)
 	s.noteOpenAICodexTurnStateProvenance(c, account)
 }
 
-// stageOpenAICodexTurnState 将上游 turn-state 暂存到延迟提交的响应头集合
-// （首输出守卫路径先缓存头、见到首个输出事件才提交）。此处**不**记录铸造
-// 账号：该 attempt 仍可能在首输出超时后 failover，暂存头会被整体丢弃，
-// 客户端从未收到该 blob。溯源必须在真正提交时记录，见
-// noteStagedOpenAICodexTurnStateCommitted。
+// Stage the private value until the winning attempt is known.
 func stageOpenAICodexTurnState(dst *http.Header, upstream http.Header) {
 	if dst == nil {
 		return
@@ -82,9 +72,7 @@ func stageOpenAICodexTurnState(dst *http.Header, upstream http.Header) {
 	dst.Set(canonical, state)
 }
 
-// noteStagedOpenAICodexTurnStateCommitted 在暂存响应头真正写入下游时记录
-// 铸造账号——只有此刻客户端才确定收到了该 blob，溯源表才与客户端持有的
-// 值一致（否则被 failover 丢弃的 attempt 会污染溯源，导致后续误剥离）。
+// Record only the attempt committed after the first-output guard.
 func (s *OpenAIGatewayService) noteStagedOpenAICodexTurnStateCommitted(c *gin.Context, account *Account, staged http.Header) {
 	if staged == nil || strings.TrimSpace(staged.Get(openAICodexTurnStateHeader)) == "" {
 		return

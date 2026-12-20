@@ -1214,7 +1214,7 @@ func TestForwardAsChatCompletions_StreamBareErrorAfterOutputDoesNotFailOver(t *t
 	var failoverErr *UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr))
 	require.Contains(t, rec.Body.String(), "partial")
-	require.Contains(t, rec.Body.String(), "temporary upstream failure")
+	require.Contains(t, rec.Body.String(), openAIServiceErrorMessage)
 	require.NotContains(t, rec.Body.String(), "[DONE]")
 }
 
@@ -1866,7 +1866,8 @@ func TestGPT61SolRejectsDisabledReasoningBeforeForwarding(t *testing.T) {
 		_, err := svc.forwardAsRawChatCompletions(context.Background(), c, account, body, "")
 		require.Error(t, err)
 		require.Equal(t, http.StatusBadRequest, rec.Code)
-		require.Contains(t, rec.Body.String(), "gpt-6.1-sol")
+		require.NotContains(t, rec.Body.String(), "gpt-6.1-sol")
+		require.Contains(t, rec.Body.String(), "public")
 	}
 }
 
@@ -1923,7 +1924,8 @@ func TestGPT61SolOnlyChatFallbackRejectsToolsAndDisabledReasoning(t *testing.T) 
 			}
 			require.Error(t, err)
 			require.Equal(t, http.StatusBadRequest, rec.Code)
-			require.Contains(t, rec.Body.String(), "gpt-6.1-sol")
+			require.NotContains(t, rec.Body.String(), "gpt-6.1-sol")
+			require.Contains(t, rec.Body.String(), "public")
 		}
 	}
 }

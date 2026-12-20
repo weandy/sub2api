@@ -595,7 +595,7 @@ func TestForwardAlphaSearchAPIKeyEndpointNotFoundFailsOver(t *testing.T) {
 }
 
 // OAuth 账号的 chatgpt.com 端点固定存在，404 保持原有透传行为不变。
-func TestForwardAlphaSearchOAuthNotFoundPassesThrough(t *testing.T) {
+func TestForwardAlphaSearchOAuthNotFoundIsSanitized(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	body := []byte(`{"id":"search-session","model":"gpt-5.6-sol","commands":{"search_query":[{"q":"news"}]}}`)
 	recorder := httptest.NewRecorder()
@@ -624,8 +624,8 @@ func TestForwardAlphaSearchOAuthNotFoundPassesThrough(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Nil(t, result)
-	require.Equal(t, http.StatusNotFound, recorder.Code)
-	require.JSONEq(t, upstreamBody, recorder.Body.String())
+	require.Equal(t, http.StatusBadGateway, recorder.Code)
+	require.Contains(t, recorder.Body.String(), openAIServiceErrorMessage)
 }
 
 func TestShouldApplyOpenAIAlphaSearchAccountErrorSideEffects(t *testing.T) {
@@ -805,7 +805,7 @@ func TestForwardAlphaSearchAPIKeyBadRequestAccessStateKeepsMainSideEffects(t *te
 	require.False(t, c.Writer.Written())
 }
 
-func TestForwardAlphaSearchAPIKeyBadRequestRequestScopedPassesThrough(t *testing.T) {
+func TestForwardAlphaSearchAPIKeyBadRequestRequestScopedIsNormalized(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
@@ -822,7 +822,9 @@ func TestForwardAlphaSearchAPIKeyBadRequestRequestScopedPassesThrough(t *testing
 			require.NoError(t, err, "request-scoped 400 must not rotate accounts")
 			require.Nil(t, result)
 			require.Equal(t, http.StatusBadRequest, recorder.Code)
-			require.JSONEq(t, tt.body, recorder.Body.String())
+			require.Equal(t, gjson.Get(tt.body, "error.code").String(), gjson.Get(recorder.Body.String(), "error.code").String())
+			require.Equal(t, "invalid_request_error", gjson.Get(recorder.Body.String(), "error.type").String())
+			require.NotEqual(t, gjson.Get(tt.body, "error.message").String(), gjson.Get(recorder.Body.String(), "error.message").String())
 			require.Zero(t, repo.setErrorCalls)
 		})
 	}

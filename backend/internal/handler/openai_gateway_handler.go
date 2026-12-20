@@ -816,7 +816,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			if len(failedAccountIDs) == 0 {
 				if legacyCompact && errors.Is(err, service.ErrNoAvailableCompactAccounts) {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
-					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "compact_not_supported", "No available accounts support /responses/compact", streamStarted)
+					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "compact_not_supported", "The compact endpoint is temporarily unavailable", streamStarted)
 					return
 				}
 				if videoRead {
@@ -934,7 +934,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				Scope:            service.GatewayFailureScopeRequest,
 				Reason:           service.OpenAIHTTPContinuationUnsupportedReason,
 				ClientStatusCode: http.StatusBadRequest,
-				ClientMessage:    "previous_response_id requires an OpenAI API-key account for HTTP requests",
+				ClientMessage:    "Cannot continue this response. Please start a new request.",
 			}
 			reqLog.Debug("openai.account_skipped_http_continuation_unsupported",
 				zap.Int64("account_id", account.ID),
@@ -2034,9 +2034,6 @@ func (h *OpenAIGatewayHandler) anthropicStreamingAwareError(c *gin.Context, stat
 
 // handleAnthropicFailoverExhausted maps upstream failover errors to Anthropic format.
 func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, streamStarted bool) {
-	if failoverErr != nil {
-		applyRateLimitRetryAfter(c, failoverErr, h.cfg)
-	}
 	if failoverErr != nil && failoverErr.IsCredentialFailure() {
 		status, message := credentialFailoverClientResponse(failoverErr)
 		h.anthropicStreamingAwareError(c, status, "api_error", message, streamStarted)
@@ -2047,7 +2044,7 @@ func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, 
 		if status <= 0 {
 			status = http.StatusServiceUnavailable
 		}
-		h.anthropicStreamingAwareError(c, status, "api_error", failoverErr.ClientMessage, streamStarted)
+		h.anthropicStreamingAwareError(c, status, "api_error", "Service temporarily unavailable", streamStarted)
 		return
 	}
 	// A failed or error frame that triggered the failover no longer reaches the
@@ -2891,7 +2888,7 @@ func (h *OpenAIGatewayHandler) handleOpenAIProfitVetoExhausted(
 ) {
 	reqLog.Warn("openai.profit_veto_attempts_exhausted", zap.Int("profit_veto_count", vetoCount))
 	markOpsRoutingCapacityLimited(c)
-	h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage, streamStarted)
+	h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "Service temporarily unavailable", streamStarted)
 }
 
 func (h *OpenAIGatewayHandler) acquireResponsesAccountSlot(
@@ -2928,7 +2925,7 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 	}
 	if selection == nil || selection.Account == nil {
 		markOpsRoutingCapacityLimited(c)
-		writeError(http.StatusServiceUnavailable, "api_error", "", "No available accounts")
+		writeError(http.StatusServiceUnavailable, "api_error", "", "Service temporarily unavailable")
 		return nil, openAISlotAcquireFailed
 	}
 
@@ -2958,7 +2955,7 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 	}
 	if selection.WaitPlan == nil {
 		markOpsRoutingCapacityLimited(c)
-		writeError(http.StatusServiceUnavailable, "api_error", "", "No available accounts")
+		writeError(http.StatusServiceUnavailable, "api_error", "", "Service temporarily unavailable")
 		return nil, openAISlotAcquireFailed
 	}
 
@@ -3519,7 +3516,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			if lastFailoverErr != nil {
 				closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
 			} else {
-				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
+				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "Service temporarily unavailable")
 			}
 			return
 		}
@@ -3527,7 +3524,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			if lastFailoverErr != nil {
 				closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
 			} else {
-				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
+				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "Service temporarily unavailable")
 			}
 			return
 		}
@@ -3549,7 +3546,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if attemptPolicyWS.Failure.QuotaErr != nil {
 						closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
 					} else {
-						closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
+						closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "Service temporarily unavailable")
 					}
 					return
 				}
@@ -3588,7 +3585,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				reqLog.Debug("openai.websocket_account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
 				if !recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount) {
 					reqLog.Warn("openai.websocket_profit_veto_attempts_exhausted", zap.Int("profit_veto_count", profitVetoCount))
-					closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
+					closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "Service temporarily unavailable")
 					return
 				}
 				continue
@@ -3598,7 +3595,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 		if !selection.Acquired {
 			if selection.WaitPlan == nil {
-				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account is busy, please retry later")
+				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "Service temporarily unavailable")
 				return
 			}
 			fastReleaseFunc, fastAcquired, err := h.concurrencyHelper.TryAcquireAccountSlot(
@@ -3608,11 +3605,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			)
 			if err != nil {
 				reqLog.Warn("openai.websocket_account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-				closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "failed to acquire account concurrency slot")
+				closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "Service temporarily unavailable")
 				return
 			}
 			if !fastAcquired {
-				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account is busy, please retry later")
+				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "Service temporarily unavailable")
 				return
 			}
 			// 分组利润控制：WS 快速抢槽成功后终检，越线则释放
@@ -3625,7 +3622,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				reqLog.Debug("openai.websocket_account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
 				if !recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount) {
 					reqLog.Warn("openai.websocket_profit_veto_attempts_exhausted", zap.Int("profit_veto_count", profitVetoCount))
-					closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
+					closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "Service temporarily unavailable")
 					return
 				}
 				continue
@@ -3806,7 +3803,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						zap.Int("turn", turn),
 						zap.Int64("account_id", account.ID),
 						zap.String("reason", reason))
-					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account is no longer eligible for this connection, please reconnect", nil)
+					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "Service temporarily unavailable", nil)
 				}
 				turnPricing.freeze(turnAt)
 				if turn == 1 {
@@ -3827,13 +3824,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if userReleaseFunc != nil {
 						userReleaseFunc()
 					}
-					return service.NewOpenAIWSClientCloseError(coderws.StatusInternalError, "failed to acquire account concurrency slot", err)
+					return service.NewOpenAIWSClientCloseError(coderws.StatusInternalError, "Service temporarily unavailable", err)
 				}
 				if !accountAcquired {
 					if userReleaseFunc != nil {
 						userReleaseFunc()
 					}
-					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account is busy, please retry later", nil)
+					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "Service temporarily unavailable", nil)
 				}
 				currentUserRelease = wrapReleaseOnDone(ctx, userReleaseFunc)
 				currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
@@ -4025,7 +4022,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 								zap.Int64("account_id", account.ID),
 								zap.Error(acquireErr),
 							)
-							closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account is busy, please retry later")
+							closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "Service temporarily unavailable")
 							return
 						}
 						currentAccountRelease = wrapReleaseOnDone(ctx, accountRelease)
@@ -4100,7 +4097,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				closeOpenAIClientWS(wsConn, closeErr.StatusCode(), closeErr.Reason())
 				return
 			}
-			closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "upstream websocket proxy failed")
+			closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "Service temporarily unavailable")
 			return
 		}
 	}
@@ -4310,17 +4307,15 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		h.handleFailoverExhaustedSimple(c, http.StatusBadGateway, streamStarted)
 		return
 	}
-	if failoverErr.Reason == service.OpenAIAlphaSearchRejectedReason && !streamStarted {
-		h.gatewayService.WriteAlphaSearchResponse(c, failoverErr.StatusCode, failoverErr.ResponseHeaders, failoverErr.ResponseBody)
-		return
-	}
+	statusCode, responseBody := failoverErr.StatusCode, failoverErr.ResponseBody
 	if failoverErr.Reason == service.OpenAIResponsesToolsUnsupportedReason {
 		// No upstream request was sent for this local capability mismatch. Keep
 		// the original client error without attributing it to upstream health.
 		h.handleStreamingAwareError(c, failoverErr.ClientStatusCode, "invalid_request_error", failoverErr.ClientMessage, streamStarted)
 		return
 	}
-	applyRateLimitRetryAfter(c, failoverErr, h.cfg)
+	upstreamMsg := service.SanitizeUpstreamErrorMessage(service.ExtractUpstreamErrorMessage(responseBody))
+	service.SetOpsUpstreamError(c, statusCode, upstreamMsg, "")
 	if failoverErr.IsOpenAIRequestBodyTooLarge() {
 		// An operator-configured passthrough rule wins over the built-in body
 		// limit mapping below. Failover on 413 exists because different
@@ -4344,24 +4339,7 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		return
 	}
 	if failoverErr.Reason == service.OpenAIHTTPContinuationUnsupportedReason {
-		message := strings.TrimSpace(failoverErr.ClientMessage)
-		if message == "" {
-			message = "previous_response_id requires an OpenAI API-key account for HTTP requests"
-		}
-		h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", message, streamStarted)
-		return
-	}
-	if failoverErr.Reason == service.OpenAIImagesInsufficientBalanceReason {
-		status := failoverErr.ClientStatusCode
-		if status <= 0 {
-			status = http.StatusPaymentRequired
-		}
-		message := strings.TrimSpace(failoverErr.ClientMessage)
-		if message == "" {
-			message = service.OpenAIImagesInsufficientBalanceMessage
-		}
-		service.SetOpsUpstreamError(c, failoverErr.StatusCode, message, "")
-		h.handleStreamingAwareErrorWithCode(c, status, "upstream_error", service.OpenAIImagesInsufficientBalanceCode, message, streamStarted, false)
+		h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", "Cannot continue this response. Please start a new request.", streamStarted)
 		return
 	}
 	if failoverErr.IsCredentialFailure() {
@@ -4374,15 +4352,11 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		if status <= 0 {
 			status = http.StatusServiceUnavailable
 		}
-		h.handleStreamingAwareError(c, status, "server_error", failoverErr.ClientMessage, streamStarted)
+		h.handleStreamingAwareError(c, status, "server_error", "Service temporarily unavailable", streamStarted)
 		return
 	}
-	statusCode := failoverErr.StatusCode
-	responseBody := failoverErr.ResponseBody
-	if statusCode == http.StatusBadRequest && service.IsOpenAICompatibleModelNotFound400(responseBody) && !streamStarted {
-		upstreamMsg := service.SanitizeUpstreamErrorMessage(service.ExtractUpstreamErrorMessage(responseBody))
-		service.SetOpsUpstreamError(c, statusCode, upstreamMsg, "")
-		service.WriteOpenAIUpstreamClientError(c, statusCode, responseBody, upstreamMsg)
+	if statusCode == http.StatusBadRequest && (failoverErr.Reason == service.OpenAIAlphaSearchRejectedReason || service.IsOpenAICompatibleModelNotFound400(responseBody)) {
+		h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", "Invalid request.", streamStarted)
 		return
 	}
 	if service.IsOpenAISilentRefusalErrorBody(responseBody) {
@@ -4395,10 +4369,6 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 	if h.applyOpenAIFailoverPassthroughRule(c, statusCode, responseBody, streamStarted) {
 		return
 	}
-
-	// 记录原始上游状态码，以便 ops 错误日志捕获真实的上游错误
-	upstreamMsg := service.ExtractUpstreamErrorMessage(responseBody)
-	service.SetOpsUpstreamError(c, statusCode, upstreamMsg, "")
 
 	// 使用默认的错误映射
 	status, errType, errMsg := h.mapUpstreamError(statusCode)
@@ -4431,7 +4401,7 @@ func (h *OpenAIGatewayHandler) applyOpenAIFailoverPassthroughRule(
 		respCode = *rule.ResponseCode
 	}
 
-	msg := service.ExtractUpstreamErrorMessage(responseBody)
+	msg := "Upstream request failed"
 	if !rule.PassthroughBody && rule.CustomMessage != nil {
 		msg = *rule.CustomMessage
 	}
@@ -4450,23 +4420,12 @@ func credentialFailoverClientResponse(failoverErr *service.UpstreamFailoverError
 		if status <= 0 {
 			status = http.StatusServiceUnavailable
 		}
-		return status, failoverErr.ClientMessage
+		return status, "Service temporarily unavailable"
 	}
 	if failoverErr != nil && failoverErr.Reason == service.AntigravityCredentialRejectedReason {
-		return http.StatusBadGateway, service.AntigravityCredentialRejectedClientMessage
+		return http.StatusBadGateway, "Service temporarily unavailable"
 	}
-	return http.StatusServiceUnavailable, service.GrokCredentialUnavailableClientMessage
-}
-
-// applyRateLimitRetryAfter forwards an upstream rate-limit cooldown hint to the
-// downstream error response. Only explicit upstream 429s qualify: capacity-shed
-// and generic 5xx responses advertise long windows that clients would honor by
-// sleeping through a transient blip (#8560, #8938).
-func applyRateLimitRetryAfter(c *gin.Context, failoverErr *service.UpstreamFailoverError, cfg *config.Config) {
-	if c == nil || failoverErr == nil || failoverErr.IsOpenAICapacityShed() {
-		return
-	}
-	service.SetUpstreamRateLimitRetryAfter(c, failoverErr.StatusCode, failoverErr.ResponseHeaders, failoverErr.ResponseBody, cfg)
+	return http.StatusServiceUnavailable, "Service temporarily unavailable"
 }
 
 // handleFailoverExhaustedSimple 简化版本，用于没有响应体的情况
@@ -4478,10 +4437,6 @@ func (h *OpenAIGatewayHandler) handleFailoverExhaustedSimple(c *gin.Context, sta
 
 func (h *OpenAIGatewayHandler) mapUpstreamError(statusCode int) (int, string, string) {
 	switch statusCode {
-	case 401:
-		return http.StatusBadGateway, "upstream_error", "Upstream authentication failed, please contact administrator"
-	case 403:
-		return http.StatusBadGateway, "upstream_error", "Upstream access forbidden, please contact administrator"
 	case 429:
 		return http.StatusTooManyRequests, "rate_limit_error", "Upstream rate limit exceeded, please retry later"
 	case 529:
@@ -4644,11 +4599,7 @@ func shouldLogOpenAIForwardFailureAsWarn(c *gin.Context, wroteFallback bool) boo
 //
 // This matters for Responses streams: upstream may return HTTP 200 with a
 // non-retryable `response.failed` event (for example a policy/safety rejection).
-// The service layer forwards that terminal event verbatim, then returns an
-// error so the caller can log/account for the failed upstream response. The
-// handler must not append its generic fallback `response.failed`, otherwise
-// strict clients may see the useful upstream message replaced by "Upstream
-// request failed" or receive duplicate terminal events.
+// A normalized terminal event has already completed the client response.
 func openAIForwardErrorAlreadyCommunicated(c *gin.Context, writerSizeBeforeForward int, err error) bool {
 	if err == nil || c == nil || c.Writer == nil {
 		return false
@@ -4660,10 +4611,7 @@ func openAIForwardErrorAlreadyCommunicated(c *gin.Context, writerSizeBeforeForwa
 		return false
 	}
 
-	// cyber_policy 命中时上游原始错误体已透传给客户端（非流式 c.Data 写出 400 body，
-	// 流式写出 response.failed 事件），不能再让 ensureForwardErrorResponse 追加
-	// fallback —— 否则在已写出的完整响应尾部追加 SSE（responses 端点尾随
-	// response.failed、chat 端点尾随 event:error），污染响应体。Size 已变化证明响应确已写出。
+	// A cyber_policy rejection has already written a JSON error or a terminal SSE frame.
 	if service.GetOpsCyberPolicy(c) != nil {
 		return true
 	}
@@ -4840,7 +4788,6 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 	errorType := "upstream_error"
 	errorCode := "upstream_ws_failover_exhausted"
 	message := "upstream websocket proxy failed"
-	closeStatus := coderws.StatusInternalError
 
 	if failoverErr != nil {
 		if reason := strings.TrimSpace(string(failoverErr.Reason)); reason != "" {
@@ -4850,29 +4797,25 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 			intendedStatus = http.StatusServiceUnavailable
 			errorType = "api_error"
 			message = service.GrokCredentialUnavailableClientMessage
-			closeStatus = coderws.StatusTryAgainLater
 		} else {
 			switch failoverErr.StatusCode {
 			case http.StatusTooManyRequests:
 				intendedStatus = http.StatusTooManyRequests
 				errorType = "rate_limit_error"
 				message = "upstream rate limit exceeded, please retry later"
-				closeStatus = coderws.StatusTryAgainLater
 			case 529, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 				intendedStatus = failoverErr.StatusCode
 				message = "upstream service temporarily unavailable"
-				closeStatus = coderws.StatusTryAgainLater
 			case http.StatusUnauthorized, http.StatusForbidden:
 				intendedStatus = failoverErr.StatusCode
 				errorType = "authentication_error"
 				message = "upstream websocket authentication failed"
-				closeStatus = coderws.StatusPolicyViolation
 			}
 		}
 	}
 
 	service.MarkOpsStreamFailure(c, errorType, errorCode, message, intendedStatus)
-	closeOpenAIClientWS(conn, closeStatus, message)
+	closeOpenAIClientWS(conn, coderws.StatusTryAgainLater, "Service temporarily unavailable")
 }
 
 func writeContentModerationWSError(ctx context.Context, conn *coderws.Conn, decision *service.ContentModerationDecision) {

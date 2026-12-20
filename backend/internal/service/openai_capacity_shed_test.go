@@ -590,7 +590,7 @@ func TestOpenAIStreamCapacityShedAfterOutputRewritesCodeForClient(t *testing.T) 
 	require.Equal(t, 1, strings.Count(body, `"code":"server_error"`))
 	require.Contains(t, body, `"code":"server_error"`)
 	require.NotContains(t, body, "server_is_overloaded")
-	require.Contains(t, body, "Our servers are currently overloaded")
+	require.Contains(t, body, openAIServiceErrorMessage)
 	require.True(t, logSink.ContainsMessage("gateway.failover_suppressed_after_semantic_output"))
 	require.True(t, logSink.ContainsFieldValue("path", "native_sse"))
 	require.True(t, logSink.ContainsFieldValue("upstream_request_id", "rid-shed-after-output"))
@@ -711,7 +711,7 @@ func TestOpenAIStreamBareErrorAfterOutputIsRecorded(t *testing.T) {
 				require.Contains(t, body, "event: error")
 				require.NotContains(t, body, "event: response.failed")
 			}
-			require.Contains(t, body, "Selected model is at capacity")
+			require.Contains(t, body, openAIServiceErrorMessage)
 
 			rawEvents, ok := c.Get(OpsUpstreamErrorsKey)
 			require.True(t, ok)

@@ -1261,10 +1261,9 @@ func TestForwardAsRawChatCompletions_RestoresMappedResponseModel(t *testing.T) {
 					upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(upstreamBody))}}
 					svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
 					account := rawChatCompletionsTestAccount()
-					expectedModel, expectedUpstream := returned, "public"
+					expectedModel, expectedUpstream := "public", "public"
 					if mapped {
 						account.Credentials["model_mapping"] = map[string]any{"public": "ZHIPU/GLM-5.3"}
-						expectedModel = "public"
 						expectedUpstream = "ZHIPU/GLM-5.3"
 					}
 					rec := httptest.NewRecorder()

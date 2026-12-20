@@ -43,7 +43,7 @@ func TestOpenAICodexTurnStateSeed(t *testing.T) {
 	require.Empty(t, openAICodexTurnStateSeed(nil))
 }
 
-func TestRelayOpenAICodexTurnState_SetsHeaderAndRecordsProvenance(t *testing.T) {
+func TestRelayOpenAICodexTurnState_StripsHeaderAndRecordsProvenance(t *testing.T) {
 	svc := &OpenAIGatewayService{}
 	account := &Account{ID: 42}
 	c, _ := newTurnStateTestContext(t, 7, "sess-relay")
@@ -52,7 +52,7 @@ func TestRelayOpenAICodexTurnState_SetsHeaderAndRecordsProvenance(t *testing.T) 
 	upstream.Set("x-codex-turn-state", "blob-A")
 	svc.relayOpenAICodexTurnState(c, account, upstream)
 
-	require.Equal(t, "blob-A", c.Writer.Header().Get("X-Codex-Turn-State"))
+	require.Empty(t, c.Writer.Header().Get("X-Codex-Turn-State"))
 
 	raw, ok := svc.openaiCodexTurnStateOrigins.Load("7\x00sess-relay")
 	require.True(t, ok)
@@ -238,13 +238,14 @@ func TestSweepOpenAICodexTurnStateOrigins_PrunesExpiredEntries(t *testing.T) {
 	require.True(t, aliveOK)
 }
 
-func TestWriteOpenAIPassthroughResponseHeaders_RelaysAndClearsTurnState(t *testing.T) {
-	// filter=nil 走 content-type 兜底分支；turn-state 强制放行不依赖 filter。
+func TestWriteOpenAIPassthroughResponseHeaders_StripsTurnState(t *testing.T) {
+	// The nil filter fallback must also remove a previous attempt’s state.
 	dst := http.Header{}
 	src := http.Header{}
 	src.Set("X-Codex-Turn-State", "blob-P")
 	writeOpenAIPassthroughResponseHeaders(dst, src, nil)
-	require.Equal(t, "blob-P", dst.Get("X-Codex-Turn-State"))
+	require.Empty(t, dst.Get("X-Codex-Turn-State"))
+	dst.Set("X-Codex-Turn-State", "stale")
 
 	// 上游缺失时清除残留（failover 换号防串扰）
 	writeOpenAIPassthroughResponseHeaders(dst, http.Header{"Content-Type": []string{"application/json"}}, nil)

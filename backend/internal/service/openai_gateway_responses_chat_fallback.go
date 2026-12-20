@@ -68,11 +68,11 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		}
 	}
 	if err := validateGPT61CompatRequest(body, upstreamModel); err != nil {
-		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", openAIReasoningEffortMessage(c, originalModel))
 		return nil, err
 	}
 	if openai.RequiresResponsesForToolCalls(upstreamModel) && len(effectiveTools) > 0 {
-		err := fmt.Errorf("%s requires Responses for tool calls; this account only supports Chat Completions", normalizeKnownOpenAICodexModel(upstreamModel))
+		err := fmt.Errorf("%s requires Responses for tool calls", openAIClientModel(c, originalModel))
 		// A managed gateway can select another account. Do not commit an error or
 		// attempt a lossy Chat conversion before the existing failover loop runs.
 		// Direct/single-account callers have no selector and keep their JSON 400.
@@ -196,7 +196,7 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsResponses(
 	if err != nil {
 		return nil, err
 	}
-	responsesResp := apicompat.ChatCompletionsResponseToResponses(ccResp, originalModel, customTools, functionTools, toolSearch, namespaceTools)
+	responsesResp := apicompat.ChatCompletionsResponseToResponses(ccResp, openAIClientModel(c, originalModel), customTools, functionTools, toolSearch, namespaceTools)
 	s.cacheReasoningItemsFromOutput(responsesResp.Output)
 
 	if s.responseHeaderFilter != nil {
@@ -239,7 +239,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	requestID := resp.Header.Get("x-request-id")
 	writeStreamHeaders := s.newStreamHeaderWriter(c, resp.Header)
 
-	state := apicompat.NewChatCompletionsToResponsesStreamState(originalModel)
+	state := apicompat.NewChatCompletionsToResponsesStreamState(openAIClientModel(c, originalModel))
 	state.CustomTools = customTools
 	state.FunctionTools = functionTools
 	state.ToolSearchDeclared = toolSearch

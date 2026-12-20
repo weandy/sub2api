@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -323,9 +322,6 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		if stateStore != nil && sessionHash != "" {
 			stateStore.BindSessionTurnState(groupID, sessionHash, handshakeTurnState, s.openAIWSSessionStickyTTL())
 		}
-		if c != nil {
-			c.Header(http.CanonicalHeaderKey(openAIWSTurnStateHeader), handshakeTurnState)
-		}
 	}
 
 	if err := s.performOpenAIWSGeneratePrewarm(
@@ -370,11 +366,6 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	responseID := ""
 	var finalResponse []byte
 	wroteDownstream := false
-	needModelReplace := originalModel != mappedModel
-	var mappedModelBytes []byte
-	if needModelReplace && mappedModel != "" {
-		mappedModelBytes = []byte(mappedModel)
-	}
 	bufferedStreamEvents := make([][]byte, 0, 4)
 	eventCount := 0
 	tokenEventCount := 0
@@ -476,9 +467,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		if clientDisconnected {
 			return
 		}
-		if stripped, ok := stripOpenAISafetyReviewDetailsForClient(message); ok {
-			message = stripped
-		}
+		message = publicOpenAIWSEvent(c, message, gjson.GetBytes(message, "type").Str, openAIClientModel(c, originalModel))
 		frame := make([]byte, 0, len(message)+8)
 		frame = append(frame, "data: "...)
 		frame = append(frame, message...)
@@ -654,9 +643,6 @@ readLoop:
 		}
 
 		if !clientDisconnected {
-			if needModelReplace && len(mappedModelBytes) > 0 && openAIWSEventMayContainModel(eventType) && bytes.Contains(message, mappedModelBytes) {
-				message = replaceOpenAIWSMessageModel(message, mappedModel, originalModel)
-			}
 			if openAIWSEventMayContainToolCalls(eventType) && openAIWSMessageLikelyContainsToolCalls(message) {
 				if corrected, changed := s.toolCorrector.CorrectToolCallsInSSEBytes(message); changed {
 					message = corrected
@@ -732,12 +718,7 @@ readLoop:
 				emitStreamMessage(message, true)
 			}
 			if !reqStream {
-				c.JSON(statusCode, gin.H{
-					"error": gin.H{
-						"type":    "upstream_error",
-						"message": errMsg,
-					},
-				})
+				writeOpenAIUpstreamClientError(c, statusCode, message, errMsg)
 			}
 			return nil, fmt.Errorf("openai ws error event: %s", errMsg)
 		}
@@ -808,16 +789,20 @@ readLoop:
 			return nil, errors.New("ws finished without final response")
 		}
 
-		if needModelReplace {
-			finalResponse = s.replaceModelInResponseBody(finalResponse, mappedModel, originalModel)
-		}
+		finalResponse = restoreOpenAIResponseModel(finalResponse, openAIClientModel(c, originalModel))
+		finalResponse = restoreOpenAIResponsesInstructionsEchoInResponse(c, finalResponse)
 		finalResponse = s.correctToolCallsInResponseBody(finalResponse)
 		populateOpenAIUsageFromResponseJSON(finalResponse, usage)
 		if responseID == "" {
 			responseID = strings.TrimSpace(gjson.GetBytes(finalResponse, "id").String())
 		}
 
-		c.Data(http.StatusOK, "application/json", stripOpenAISafetyReviewDetailsFromFailedResponseForClient(finalResponse))
+		if openAIResponseIsError(finalResponse) {
+			setOpsUpstreamError(c, http.StatusBadGateway, extractOpenAISSEErrorMessage(finalResponse), "")
+			writeOpenAIUpstreamClientError(c, http.StatusBadGateway, finalResponse, "")
+		} else {
+			c.Data(http.StatusOK, "application/json", finalResponse)
+		}
 	} else {
 		flushStreamWriter(true)
 	}

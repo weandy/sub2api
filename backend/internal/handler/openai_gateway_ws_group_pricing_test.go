@@ -139,7 +139,7 @@ func TestOpenAIResponsesWebSocket_GroupRateChangeReachesProfitGateOnNextTurn(t *
 		},
 		secondTurnCloseExpected: true,
 		closeStatus:             coderws.StatusTryAgainLater,
-		closeReason:             "no longer eligible for this connection",
+		closeReason:             "Service temporarily unavailable",
 	})
 }
 

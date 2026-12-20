@@ -1115,6 +1115,12 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 	if err != nil {
 		return OpenAIUsage{}, 0, nil, err
 	}
+	if openAIResponseIsError(body) {
+		return OpenAIUsage{}, 0, nil, s.rejectOpenAIErrorBody(c, resp, account, body)
+	}
+	if parsed != nil {
+		body = restoreOpenAIResponseModel(body, openAIClientModel(c, parsed.Model))
+	}
 	body = s.backfillOpenAIImagesB64JSON(ctx, account, parsed, body)
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	contentType := "application/json"
@@ -1222,9 +1228,10 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		}
 		if upstreamErr := openAIImagesUpstreamErrorFromSSEPayload(dataBytes); upstreamErr != nil {
 			streamErr = upstreamErr
-			if IsOpenAIImagesRetryableUpstreamError(upstreamErr) && imageCounter.Count() == 0 {
-				return
+			if !clientDisconnected && (!IsOpenAIImagesRetryableUpstreamError(upstreamErr) || imageCounter.Count() > 0) {
+				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBodyFromUpstream(upstreamErr))
 			}
+			return
 		}
 		if !gjson.ValidBytes(dataBytes) {
 			streamErr = newOpenAIUpstreamStreamReadError(fmt.Errorf("invalid image stream JSON"))
@@ -1276,6 +1283,17 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		rawLine := string(line)
 		trimmedLine := strings.TrimRight(rawLine, "\r\n")
 		if !clientDisconnected && direct == nil {
+			if strings.HasPrefix(trimmedLine, ":") {
+				rawLine = publicOpenAISSELine(trimmedLine) + rawLine[len(trimmedLine):]
+			} else if data, ok := extractOpenAISSEDataLine(publicOpenAISSELine(trimmedLine)); ok {
+				payload := []byte(data)
+				if clean, changed := sanitizeOpenAIResponseFailedEventForClient(payload, gjson.GetBytes(payload, "type").Str, true); changed {
+					setOpsUpstreamError(c, http.StatusBadGateway, extractOpenAISSEErrorMessage(payload), "")
+					rawLine = "data: " + string(clean) + rawLine[len(trimmedLine):]
+				} else if restored := restoreOpenAIResponseModel(payload, openAIClientModel(c, "")); string(restored) != data {
+					rawLine = "data: " + string(restored) + rawLine[len(trimmedLine):]
+				}
+			}
 			pendingRawLines = append(pendingRawLines, rawLine)
 			if trimmedLine == "" {
 				flushRawEvent()

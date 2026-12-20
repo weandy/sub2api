@@ -30,8 +30,8 @@ func requireSafetyReviewStripped(t *testing.T, frame []byte) {
 	if gjson.GetBytes(frame, "type").String() == "response.failed" {
 		errPath = "response.error"
 	}
-	require.Equal(t, "workspace_suspended", gjson.GetBytes(frame, errPath+".code").String())
-	require.Equal(t, "blocked", gjson.GetBytes(frame, errPath+".message").String())
+	require.Equal(t, "server_error", gjson.GetBytes(frame, errPath+".code").String())
+	require.Equal(t, openAIServiceErrorMessage, gjson.GetBytes(frame, errPath+".message").String())
 }
 
 func TestProxyResponsesWebSocketFromClient_StripsSafetyReviewDetailsForClient(t *testing.T) {
@@ -53,10 +53,11 @@ func TestProxyResponsesWebSocketFromClient_StripsSafetyReviewDetailsForClient(t 
 			},
 		},
 		{
-			name:     "clean_frame_unchanged",
+			name:     "workspace_state_without_review",
 			upstream: []string{cleanFailedFrame},
 			check: func(t *testing.T, frames []string) {
-				require.Equal(t, []string{cleanFailedFrame}, frames)
+				require.Len(t, frames, 1)
+				requireSafetyReviewStripped(t, []byte(frames[0]))
 			},
 		},
 	}
@@ -154,11 +155,10 @@ func TestProxyOpenAIWSHTTPBridgeTurnStripsSafetyReviewDetailsForClient(t *testin
 	tests := []struct {
 		name  string
 		frame string
-		clean bool
 	}{
 		{name: "error_frame", frame: safetyReviewErrorFrame},
 		{name: "response_failed_frame", frame: safetyReviewFailedFrame},
-		{name: "clean_frame_unchanged", frame: cleanFailedFrame, clean: true},
+		{name: "workspace_state_without_review", frame: cleanFailedFrame},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -183,10 +183,6 @@ func TestProxyOpenAIWSHTTPBridgeTurnStripsSafetyReviewDetailsForClient(t *testin
 				},
 			)
 			require.Len(t, writes, 1)
-			if tt.clean {
-				require.Equal(t, tt.frame, string(writes[0]))
-				return
-			}
 			requireSafetyReviewStripped(t, writes[0])
 		})
 	}
@@ -196,11 +192,10 @@ func TestOpenAIWSClientFrameConnWriteFrameStripsSafetyReviewDetails(t *testing.T
 	tests := []struct {
 		name  string
 		frame string
-		clean bool
 	}{
 		{name: "error", frame: safetyReviewErrorFrame},
 		{name: "response_failed", frame: safetyReviewFailedFrame},
-		{name: "clean_unchanged", frame: cleanFailedFrame, clean: true},
+		{name: "workspace_state_without_review", frame: cleanFailedFrame},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -228,10 +223,6 @@ func TestOpenAIWSClientFrameConnWriteFrameStripsSafetyReviewDetails(t *testing.T
 			cancelRead()
 			require.NoError(t, err)
 			require.NoError(t, <-serverErr)
-			if tt.clean {
-				require.Equal(t, tt.frame, string(got))
-				return
-			}
 			requireSafetyReviewStripped(t, got)
 		})
 	}
@@ -270,11 +261,10 @@ func TestOpenAIGatewayService_Forward_WSv2_StripsSafetyReviewDetailsForHTTPClien
 		name   string
 		stream bool
 		frame  string
-		clean  bool
 	}{
 		{name: "stream_response_failed", stream: true, frame: safetyReviewFailedFrame},
 		{name: "stream_error", stream: true, frame: safetyReviewErrorFrame},
-		{name: "stream_clean_unchanged", stream: true, frame: cleanFailedFrame, clean: true},
+		{name: "stream_workspace_state_without_review", stream: true, frame: cleanFailedFrame},
 		{name: "nonstream_response_failed", stream: false, frame: safetyReviewFailedFrame},
 	}
 	for _, tt := range tests {
@@ -292,18 +282,14 @@ func TestOpenAIGatewayService_Forward_WSv2_StripsSafetyReviewDetailsForHTTPClien
 			if tt.stream {
 				out = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(out), "data:"))
 			}
-			if tt.clean {
-				require.Equal(t, tt.frame, out)
-				return
-			}
 			require.NotContains(t, out, "misalignment\"", out)
 			require.NotContains(t, out, "private project summary")
 			if tt.stream {
 				requireSafetyReviewStripped(t, []byte(out))
 				return
 			}
-			require.Equal(t, "workspace_suspended", gjson.Get(out, "error.code").String(), out)
-			require.Equal(t, "blocked", gjson.Get(out, "error.message").String(), out)
+			require.Equal(t, "server_error", gjson.Get(out, "error.code").String(), out)
+			require.Equal(t, openAIServiceErrorMessage, gjson.Get(out, "error.message").String(), out)
 		})
 	}
 }

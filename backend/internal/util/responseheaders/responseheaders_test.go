@@ -24,8 +24,8 @@ func TestFilterHeadersDisabledUsesDefaultAllowlist(t *testing.T) {
 	if filtered.Get("Content-Type") != "application/json" {
 		t.Fatalf("expected Content-Type passthrough, got %q", filtered.Get("Content-Type"))
 	}
-	if filtered.Get("X-Request-Id") != "req-123" {
-		t.Fatalf("expected X-Request-Id allowed, got %q", filtered.Get("X-Request-Id"))
+	if filtered.Get("X-Request-Id") != "" {
+		t.Fatalf("unexpected upstream request ID %q", filtered.Get("X-Request-Id"))
 	}
 	if filtered.Get("X-Test") != "" {
 		t.Fatalf("expected X-Test removed, got %q", filtered.Get("X-Test"))
@@ -35,6 +35,21 @@ func TestFilterHeadersDisabledUsesDefaultAllowlist(t *testing.T) {
 	}
 	if filtered.Get("Content-Length") != "" {
 		t.Fatalf("expected Content-Length to be removed, got %q", filtered.Get("Content-Length"))
+	}
+}
+
+func TestOpenAIPublicHeaders(t *testing.T) {
+	keys := []string{"X-Request-ID", "X-RateLimit-Limit-Tokens", "X-OneAPI-ID", "X-NewAPI-Channel", "X-Codex-Turn-State", "Retry-After"}
+	src := make(http.Header)
+	for _, key := range keys {
+		src.Add(key, "private")
+	}
+	dst := make(http.Header)
+	dst.Set("X-Request-ID", "local")
+	dst.Add("X-Request-ID", "stale")
+	WriteFilteredHeaders(dst, src, CompileHeaderFilter(config.ResponseHeaderConfig{Enabled: true, AdditionalAllowed: keys}))
+	if len(dst) != 1 || len(dst.Values("X-Request-ID")) != 1 || dst.Get("X-Request-ID") != "local" {
+		t.Fatalf("unexpected public headers %v", dst)
 	}
 }
 

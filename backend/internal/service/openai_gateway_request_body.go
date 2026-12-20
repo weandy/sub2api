@@ -1135,17 +1135,39 @@ func appendOpenAIResponsesRequestPathSuffix(baseURL, suffix string) string {
 	return trimmedBase + trimmedSuffix
 }
 
+// Channel mapping can rewrite the request before it reaches the service.
+// Use the ingress name for client output only, keeping billing and routing intact.
+func openAIClientModel(c *gin.Context, fallback string) string {
+	if c == nil || c.Request == nil {
+		return fallback
+	}
+	ctx := c.Request.Context()
+	if requested, _ := ctx.Value(ctxkey.Model).(string); requested != "" {
+		fallback = requested
+	}
+	return compositeClientModel(ctx, fallback)
+}
+
+func openAIReasoningEffortMessage(c *gin.Context, model string) string {
+	return fmt.Sprintf("%s does not support the requested reasoning effort.", openAIClientModel(c, model))
+}
+
 func (s *OpenAIGatewayService) replaceModelInResponseBody(body []byte, fromModel, toModel string) []byte {
-	// A mapped request must retain its public name even when upstream uses an alias.
-	if fromModel == "" || toModel == "" || fromModel == toModel || !gjson.ValidBytes(body) {
+	return restoreOpenAIResponseModel(body, toModel)
+}
+
+// The provider may return a snapshot or alias even without gateway mapping.
+// Only rewrite protocol fields after the usage observer has seen the original.
+func restoreOpenAIResponseModel(body []byte, originalModel string) []byte {
+	if originalModel == "" || (!bytes.Contains(body, []byte(`"model"`)) && !JSONMayEscapePlainASCII(body)) || !gjson.ValidBytes(body) {
 		return body
 	}
-	if m := gjson.GetBytes(body, "model"); m.Type == gjson.String {
-		newBody, err := sjson.SetBytes(body, "model", toModel)
-		if err != nil {
-			return body
+	for _, path := range []string{"model", "response.model"} {
+		if m := gjson.GetBytes(body, path); m.Type == gjson.String && m.Str != originalModel {
+			if next, err := sjson.SetBytes(body, path, originalModel); err == nil {
+				body = next
+			}
 		}
-		return newBody
 	}
 	return body
 }

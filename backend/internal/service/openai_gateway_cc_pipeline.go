@@ -319,7 +319,7 @@ type ccStreamScanState struct {
 	Usage OpenAIUsage
 	// FirstTokenMs 为首个实际输出 chunk（排除 usage-only chunk）的到达时延。
 	FirstTokenMs *int
-	Terminal openAIRawStreamTerminalState
+	Terminal     openAIRawStreamTerminalState
 	// SawDone 表示上游发出了 [DONE] 哨兵。
 	SawDone bool
 	// Err 为 scanner 读错误或读间隔超时 errAnthropicNativeStreamIdle（客户端
@@ -445,6 +445,13 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 			writeError(c, http.StatusBadGateway, "api_error", "Failed to read upstream response")
 		}
 		return nil, OpenAIUsage{}, fmt.Errorf("read upstream body: %w", err)
+	}
+
+	if openAIResponseIsError(respBody) {
+		markOpenAICyberPolicyEvent(c, respBody, resp.StatusCode, nil)
+		s.recordOpenAIStreamUpstreamError(c, account, false, resp.Header.Get("x-request-id"), "http_error", respBody, extractOpenAISSEErrorMessage(respBody))
+		writeError(c, http.StatusBadGateway, "api_error", publicOpenAIError(respBody, http.StatusBadGateway).Message)
+		return nil, OpenAIUsage{}, errors.New("error in HTTP 200 chat response")
 	}
 
 	// Ollama Cloud DeepSeek 出站：在解析成结构体之前把 message/delta 里的

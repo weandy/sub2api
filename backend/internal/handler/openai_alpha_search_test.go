@@ -41,6 +41,7 @@ func (u *alphaSearchUpstream) Do(_ *http.Request, _ string, accountID int64, _ i
 }
 
 func TestAlphaSearchBadRequestFailover(t *testing.T) {
+	const rejection = `{"error":{"type":"invalid_request_error","message":"Invalid request."}}`
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {
 		name           string
@@ -53,10 +54,10 @@ func TestAlphaSearchBadRequestFailover(t *testing.T) {
 		wantBody       string
 	}{
 		{"next account succeeds", 2, 2, 2, service.AccountTypeAPIKey, []int64{1, 2}, http.StatusOK, alphaSearchSuccess},
-		{"single account", 1, 0, 2, service.AccountTypeAPIKey, []int64{1}, http.StatusBadRequest, alphaSearchRejection(1)},
-		{"all accounts reject", 2, 0, 3, service.AccountTypeAPIKey, []int64{1, 2}, http.StatusBadRequest, alphaSearchRejection(2)},
-		{"switch limit", 3, 3, 1, service.AccountTypeAPIKey, []int64{1, 2}, http.StatusBadRequest, alphaSearchRejection(2)},
-		{"oauth passes through", 2, 2, 2, service.AccountTypeOAuth, []int64{1}, http.StatusBadRequest, alphaSearchRejection(1)},
+		{"single account", 1, 0, 2, service.AccountTypeAPIKey, []int64{1}, http.StatusBadRequest, rejection},
+		{"all accounts reject", 2, 0, 3, service.AccountTypeAPIKey, []int64{1, 2}, http.StatusBadRequest, rejection},
+		{"switch limit", 3, 3, 1, service.AccountTypeAPIKey, []int64{1, 2}, http.StatusBadRequest, rejection},
+		{"oauth passes through", 2, 2, 2, service.AccountTypeOAuth, []int64{1}, http.StatusBadRequest, rejection},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &openAIWSFailoverHandlerAccountRepoStub{}
@@ -92,7 +93,7 @@ func TestAlphaSearchBadRequestFailover(t *testing.T) {
 
 			require.Equal(t, tc.wantCalls, upstream.calls)
 			require.Equal(t, tc.wantStatus, rec.Code)
-			require.Equal(t, tc.wantBody, rec.Body.String())
+			require.JSONEq(t, tc.wantBody, rec.Body.String())
 			require.Empty(t, repo.rateLimitedIDs)
 			if tc.wantStatus == http.StatusOK {
 				require.Len(t, usage.created, 1)
@@ -100,7 +101,7 @@ func TestAlphaSearchBadRequestFailover(t *testing.T) {
 				require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 			} else {
 				require.Empty(t, usage.created)
-				require.Equal(t, "application/problem+json", rec.Header().Get("Content-Type"))
+				require.Contains(t, rec.Header().Get("Content-Type"), "application/json")
 			}
 		})
 	}

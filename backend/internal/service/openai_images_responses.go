@@ -878,10 +878,7 @@ func openAIImagesErrorTypeForStatus(status int) string {
 	}
 }
 
-// openAIImagesUpstreamErrorFromHTTP builds an OpenAIImagesUpstreamError from a
-// non-2xx upstream HTTP response, preserving the real status code, type, code,
-// message and param so the client sees the actual upstream error instead of a
-// generic 502.
+// Keep the original classification and message for image moderation and ops.
 func openAIImagesUpstreamErrorFromHTTP(statusCode int, header http.Header, body []byte) *OpenAIImagesUpstreamError {
 	errType := strings.TrimSpace(gjson.GetBytes(body, "error.type").String())
 	code := strings.TrimSpace(extractUpstreamErrorCode(body))
@@ -907,17 +904,8 @@ func openAIImagesUpstreamErrorFromHTTP(statusCode int, header http.Header, body 
 	}
 }
 
-// handleOpenAIImagesErrorResponse is the non-failover error handler for the
-// images endpoints (/v1/images/generations and /v1/images/edits). Unlike the
-// generic handleErrorResponse — which collapses every non-failover upstream
-// error into a generic 502 "Upstream request failed" — it surfaces the real
-// upstream status code and error message/type/code/param to the client. This
-// mirrors how the Chat Completions and Messages compat paths use
-// handleCompatErrorResponse.
-//
-// It returns an *OpenAIImagesUpstreamError (already written to the client) so
-// the images handler treats it as a terminal user-facing error rather than
-// re-writing a fallback response.
+// Preserve the upstream error for internal handling and normalize it only at
+// the public JSON or SSE boundary.
 func (s *OpenAIGatewayService) handleOpenAIImagesErrorResponse(
 	ctx context.Context,
 	resp *http.Response,
@@ -965,7 +953,8 @@ func (s *OpenAIGatewayService) handleOpenAIImagesErrorResponse(
 			Message:           errMsg,
 			UpstreamRequestID: strings.TrimSpace(resp.Header.Get("x-request-id")),
 		}
-		writeOpenAIImagesUpstreamErrorResponse(c, upErr)
+		StopOpenAIImagesJSONKeepaliveCommitted(c)
+		c.JSON(status, gin.H{"error": gin.H{"type": errType, "message": errMsg}})
 		return nil, upErr
 	}
 
@@ -1113,14 +1102,8 @@ func buildOpenAIImagesStreamErrorBodyFromUpstream(err *OpenAIImagesUpstreamError
 	if err == nil {
 		return buildOpenAIImagesStreamErrorBody("")
 	}
-	body := buildOpenAIImagesStreamErrorBody(err.clientMessage())
-	body, _ = sjson.SetBytes(body, "error.type", err.clientErrorType())
-	if code := strings.TrimSpace(err.Code); code != "" {
-		body, _ = sjson.SetBytes(body, "error.code", code)
-	}
-	if param := strings.TrimSpace(err.Param); param != "" {
-		body, _ = sjson.SetBytes(body, "error.param", param)
-	}
+	public := publicOpenAIError(openAIImagesUpstreamErrorResponseBody(err), err.clientStatusCode())
+	body, _ := json.Marshal(gin.H{"type": "error", "error": public})
 	return body
 }
 
@@ -1132,19 +1115,7 @@ func writeOpenAIImagesUpstreamErrorResponse(c *gin.Context, err *OpenAIImagesUps
 		return false
 	}
 	StopOpenAIImagesJSONKeepaliveCommitted(c)
-	errorObj := gin.H{
-		"type":    err.clientErrorType(),
-		"message": err.clientMessage(),
-	}
-	if code := strings.TrimSpace(err.Code); code != "" {
-		errorObj["code"] = code
-	}
-	if param := strings.TrimSpace(err.Param); param != "" {
-		errorObj["param"] = param
-	}
-	c.JSON(err.clientStatusCode(), gin.H{
-		"error": errorObj,
-	})
+	writeOpenAIUpstreamClientError(c, err.clientStatusCode(), openAIImagesUpstreamErrorResponseBody(err), "")
 	return true
 }
 
@@ -1516,7 +1487,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 		case "response.output_item.done":
 			img, itemID, ok, extractErr := extractOpenAIImageFromResponsesOutputItemDone(dataBytes)
 			if extractErr != nil {
-				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(extractErr.Error()))
+				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(openAIServiceErrorMessage))
 				processDataErr = extractErr
 				processDataDone = true
 				return
@@ -1538,7 +1509,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 		case "response.completed":
 			results, _, usageRaw, firstMeta, extractErr := extractOpenAIImagesFromResponsesCompleted(dataBytes)
 			if extractErr != nil {
-				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(extractErr.Error()))
+				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(openAIServiceErrorMessage))
 				processDataErr = extractErr
 				processDataDone = true
 				return
@@ -1572,7 +1543,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 				}
 				outputErr := fmt.Errorf("upstream did not return image output")
 				setOpsUpstreamError(c, http.StatusBadGateway, "upstream did not return image output", summarizeOpenAIImagesNoOutputBody(dataBytes))
-				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(outputErr.Error()))
+				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(openAIServiceErrorMessage))
 				processDataErr = outputErr
 				processDataDone = true
 				return
@@ -1649,7 +1620,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 		}
 
 		streamErr := fmt.Errorf("stream disconnected before image generation completed")
-		s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(streamErr.Error()))
+		s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(openAIServiceErrorMessage))
 		return streamErr
 	}
 

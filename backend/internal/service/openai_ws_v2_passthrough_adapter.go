@@ -644,12 +644,12 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if msgType == coderws.MessageText {
+	if msgType == coderws.MessageText || msgType == coderws.MessageBinary {
 		if normalized, changed := normalizeCompletedImageGenerationStatus(payload); changed {
 			payload = normalized
 		}
-		if stripped, ok := stripOpenAISafetyReviewDetailsForClient(payload); ok {
-			payload = stripped
+		if clean, changed := sanitizeOpenAIResponseFailedEventForClient(payload, gjson.GetBytes(payload, "type").Str, true); changed {
+			payload = clean
 		}
 		if c.restoreResponseModel != nil {
 			payload = c.restoreResponseModel(payload)
@@ -659,9 +659,6 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 		}
 		if c.rewriteModelsETag != nil {
 			payload = c.rewriteModelsETag(payload)
-		}
-		if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(payload); changed {
-			payload = rewritten
 		}
 	}
 	return c.conn.Write(ctx, msgType, payload)
@@ -709,6 +706,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		firstClientMessage = liteFirstMessage
 	}
 	originalFirstClientMessage := firstClientMessage
+	rememberOpenAIResponsesClientInstructions(c, originalFirstClientMessage)
 	if next, policyErr := applyOpenAIWSReasoningEffortPolicy(firstClientMessage, hooks); policyErr != nil {
 		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
 	} else {
@@ -978,10 +976,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		interTurnIdleTimeout: s.openAIWSIngressInterTurnIdleTimeout(),
 		interTurnStarted:     make(chan struct{}, 1),
 		restoreResponseModel: func(payload []byte) []byte {
-			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
-			if !openAIWSEventMayContainModel(eventType) {
-				return payload
-			}
+			payload = restoreOpenAIResponsesInstructionsEchoInEvent(c, payload)
 			requestModel, upstreamModel := usageMeta.turnModels("")
 			return replaceOpenAIWSMessageModel(payload, upstreamModel, requestModel)
 		},
@@ -1066,6 +1061,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					payload = next
 				}
 				usageMeta.captureRequestedReasoningEffort(originalResponseCreate)
+				rememberOpenAIResponsesClientInstructions(c, originalResponseCreate)
 			}
 			turnNo := int(completedTurns.Load()) + 1
 			if turnNo < 2 {

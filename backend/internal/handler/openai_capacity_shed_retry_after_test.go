@@ -87,5 +87,5 @@ func TestOpenAIGatewayHandlerResponses_AllAccountsLongOverloadFailsFast503(t *te
 	_, accountIDs, _ := upstream.snapshot()
 	require.Equal(t, []int64{1, 2}, accountIDs)
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
-	require.Contains(t, gjson.GetBytes(rec.Body.Bytes(), "error.message").String(), "servers are currently overloaded")
+	require.Contains(t, gjson.GetBytes(rec.Body.Bytes(), "error.message").String(), "Service temporarily unavailable")
 }

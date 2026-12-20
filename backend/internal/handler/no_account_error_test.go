@@ -71,7 +71,7 @@ func TestClassifySelectionFailureError_RateLimitedPool(t *testing.T) {
 
 	require.Equal(t, http.StatusTooManyRequests, got.Status)
 	require.Equal(t, "rate_limit_error", got.ErrType)
-	require.Contains(t, got.Message, "rate-limited")
+	require.Equal(t, "Rate limit exceeded. Please retry later.", got.Message)
 	require.Equal(t, fallback, classifySelectionFailureError(fmt.Errorf("model_rate_limited=0"), fallback))
 	require.Equal(t, fallback, classifySelectionFailureError(fmt.Errorf("no available accounts"), fallback))
 }
@@ -311,8 +311,8 @@ func TestClassifyNoAccountError_GPT55Retirement(t *testing.T) {
 	cls := classifyNoAccountError(context.Background(), fd, apiKey, "gpt-5.5", "legacy", service.PlatformOpenAI)
 	require.Equal(t, http.StatusNotFound, cls.Status)
 	require.Equal(t, "model_not_found", cls.ErrType)
-	require.Contains(t, cls.Message, "retired")
-	require.Contains(t, cls.Message, "API-key")
+	require.Equal(t, `Model "legacy" is not available`, cls.Message)
+	require.NotContains(t, cls.Message, "API-key")
 	fd.resp.HasModelSupport = true
 	cls = classifyNoAccountError(context.Background(), fd, apiKey, "gpt-5.5", "legacy", service.PlatformOpenAI)
 	require.Equal(t, http.StatusServiceUnavailable, cls.Status, "a temporarily unavailable API pool is not a retirement error")
@@ -323,10 +323,8 @@ func TestGPT55RetirementEmptyListingDoesNotUseDefaults(t *testing.T) {
 	require.Equal(t, []string{"gpt-5.5"}, modelListingSource(service.PlatformOpenAI, nil, []string{"gpt-5.5"}))
 }
 
-// The scheduler publishes the earliest cooldown among model-capable accounts;
-// the classifier must turn it into Retry-After on both the 503 fallback and the
-// 429 rate-limit verdict.
-func TestClassifyNoAccountError_RateLimitedPoolCarriesRetryAfter(t *testing.T) {
+// The scheduler keeps its recovery estimate internal for OpenAI requests.
+func TestClassifyNoAccountError_RateLimitedPoolHidesRetryAfter(t *testing.T) {
 	c := newTestGinContextWithRequest()
 	fd := &fakeDiagnoser{resp: service.ModelAvailabilityDiagnosis{
 		HasAccountsInPool: true,
@@ -338,7 +336,7 @@ func TestClassifyNoAccountError_RateLimitedPoolCarriesRetryAfter(t *testing.T) {
 	cls := classifyNoAccountErrorFromGin(c, fd, apiKey, "gpt-5.6-sol", "gpt-5.6-sol", service.PlatformOpenAI)
 	require.Equal(t, http.StatusServiceUnavailable, cls.Status)
 	require.Equal(t, 59, cls.RetryAfterSeconds)
-	require.Equal(t, "59", c.Writer.Header().Get("Retry-After"))
+	require.Empty(t, c.Writer.Header().Get("Retry-After"))
 
 	cls = classifySelectionFailureError(
 		fmt.Errorf("no available OpenAI accounts supporting model: gpt-5.6-sol (pool=3, filtered: model_rate_limited=3)"),
@@ -347,7 +345,7 @@ func TestClassifyNoAccountError_RateLimitedPoolCarriesRetryAfter(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, cls.Status)
 	require.Equal(t, "rate_limit_error", cls.ErrType)
 	require.Equal(t, 59, cls.RetryAfterSeconds, "the 429 upgrade must keep the recovery hint")
-	require.Equal(t, "59", c.Writer.Header().Get("Retry-After"))
+	require.Empty(t, c.Writer.Header().Get("Retry-After"))
 }
 
 func TestClassifyNoAccountError_UnknownRecoveryOmitsRetryAfter(t *testing.T) {

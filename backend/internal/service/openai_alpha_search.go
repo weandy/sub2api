@@ -148,8 +148,16 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 	}, nil
 }
 
-// WriteAlphaSearchResponse forwards the selected standalone search response, including an exhausted upstream 400.
+// WriteAlphaSearchResponse exposes only normalized errors on failed searches.
 func (s *OpenAIGatewayService) WriteAlphaSearchResponse(c *gin.Context, status int, headers http.Header, body []byte) {
+	if status >= http.StatusBadRequest || openAIResponseIsError(body) {
+		setOpsUpstreamError(c, status, sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(body)), "")
+		if status != http.StatusBadRequest {
+			status = http.StatusBadGateway
+		}
+		writeOpenAIUpstreamClientError(c, status, body, "")
+		return
+	}
 	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), headers, s.responseHeaderFilter)
 	contentType := headers.Get("Content-Type")
 	if contentType == "" {
@@ -215,12 +223,7 @@ func (s *OpenAIGatewayService) forwardAlphaSearchViaResponsesWebSearch(
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-		contentType := resp.Header.Get("Content-Type")
-		if contentType == "" {
-			contentType = "application/json"
-		}
-		c.Data(resp.StatusCode, contentType, respBody)
+		s.WriteAlphaSearchResponse(c, resp.StatusCode, resp.Header, respBody)
 		return nil, nil
 	}
 

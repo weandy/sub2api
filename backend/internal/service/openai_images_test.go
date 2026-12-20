@@ -944,7 +944,7 @@ func TestBoundedJSONNonNegativeInt(t *testing.T) {
 	}
 }
 
-func TestOpenAIGatewayServiceForwardImages_OAuthUpstreamHTTPErrorSurfacesRealError(t *testing.T) {
+func TestOpenAIGatewayServiceForwardImages_OAuthUpstreamHTTPErrorPreservesSafeFields(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	body := []byte(`{"model":"gpt-image-1","prompt":"draw a cat","response_format":"b64_json"}`)
 
@@ -993,13 +993,12 @@ func TestOpenAIGatewayServiceForwardImages_OAuthUpstreamHTTPErrorSurfacesRealErr
 	require.Equal(t, "invalid_request_error", upstreamErr.ErrorType)
 	require.Equal(t, "unknown_parameter", upstreamErr.Code)
 
-	// The client must receive the actual upstream status code and message instead
-	// of a generic 502 "Upstream request failed".
+	// Preserve the actionable request fields and use a fixed public message.
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Equal(t, "invalid_request_error", gjson.Get(rec.Body.String(), "error.type").String())
 	require.Equal(t, "unknown_parameter", gjson.Get(rec.Body.String(), "error.code").String())
 	require.Equal(t, "size", gjson.Get(rec.Body.String(), "error.param").String())
-	require.Contains(t, gjson.Get(rec.Body.String(), "error.message").String(), "Invalid value for 'size'")
+	require.Equal(t, "Invalid request parameter.", gjson.Get(rec.Body.String(), "error.message").String())
 }
 
 func TestOpenAIGatewayServiceForwardImages_OAuthNonStreamModerationBlockedReturnsClientError(t *testing.T) {
@@ -1050,9 +1049,9 @@ func TestOpenAIGatewayServiceForwardImages_OAuthNonStreamModerationBlockedReturn
 	require.Equal(t, "moderation_blocked", upstreamErr.Code)
 
 	require.Equal(t, http.StatusBadRequest, rec.Code)
-	require.Equal(t, "image_generation_user_error", gjson.Get(rec.Body.String(), "error.type").String())
+	require.Equal(t, "invalid_request_error", gjson.Get(rec.Body.String(), "error.type").String())
 	require.Equal(t, "moderation_blocked", gjson.Get(rec.Body.String(), "error.code").String())
-	require.Contains(t, gjson.Get(rec.Body.String(), "error.message").String(), "safety system")
+	require.Equal(t, openAIPolicyMessage, gjson.Get(rec.Body.String(), "error.message").String())
 }
 
 func TestOpenAIGatewayServiceForwardImages_OAuthNonStreamServerErrorReturnsFailoverBeforeFlush(t *testing.T) {
@@ -1293,7 +1292,8 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamServerErrorAfterFlushDoesN
 	require.True(t, c.Writer.Written())
 	require.Contains(t, rec.Body.String(), "event: image_generation.partial_image")
 	require.Contains(t, rec.Body.String(), "event: error")
-	require.Contains(t, rec.Body.String(), "failed after partial output")
+	require.Contains(t, rec.Body.String(), openAIServiceErrorMessage)
+	require.NotContains(t, rec.Body.String(), "failed after partial output")
 
 	rawEvents, ok := c.Get(OpsUpstreamErrorsKey)
 	require.True(t, ok)

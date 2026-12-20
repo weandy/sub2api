@@ -1178,7 +1178,7 @@ func TestOpenAIGatewayService_OAuthLegacy_CompositeCodexUAUsesCodexOriginator(t 
 	require.NotEqual(t, "opencode", upstream.lastReq.Header.Get("originator"))
 }
 
-func TestOpenAIGatewayService_OAuthPassthrough_ResponseHeadersAllowXCodex(t *testing.T) {
+func TestOpenAIGatewayService_OAuthPassthrough_ResponseHeadersStripXCodex(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	rec := httptest.NewRecorder()
@@ -1232,8 +1232,8 @@ func TestOpenAIGatewayService_OAuthPassthrough_ResponseHeadersAllowXCodex(t *tes
 	_, err := svc.Forward(context.Background(), c, account, originalBody)
 	require.NoError(t, err)
 
-	require.Equal(t, "12", rec.Header().Get("x-codex-primary-used-percent"))
-	require.Equal(t, "34", rec.Header().Get("x-codex-secondary-used-percent"))
+	require.Empty(t, rec.Header().Get("x-codex-primary-used-percent"))
+	require.Empty(t, rec.Header().Get("x-codex-secondary-used-percent"))
 }
 
 func TestOpenAIGatewayService_OAuthPassthrough_UpstreamErrorIncludesPassthroughFlag(t *testing.T) {
@@ -1290,24 +1290,22 @@ func TestOpenAIGatewayService_APIKeyPassthrough_RebuildsUpstreamErrors(t *testin
 	gin.SetMode(gin.TestMode)
 
 	tests := []struct {
-		name           string
-		statusCode     int
-		contentType    string
-		responseBody   string
-		retryAfter     string
-		wantStatus     int
-		wantMessage    string
-		wantRetryAfter string
+		name         string
+		statusCode   int
+		contentType  string
+		responseBody string
+		retryAfter   string
+		wantStatus   int
+		wantMessage  string
 	}{
 		{
-			name:           "upstream forbidden is reported as gateway failure",
-			statusCode:     http.StatusForbidden,
-			contentType:    "text/html; charset=UTF-8",
-			responseBody:   `<!DOCTYPE html><title>secret-upstream.example denied the request</title>`,
-			retryAfter:     "17",
-			wantStatus:     http.StatusBadGateway,
-			wantMessage:    "Upstream access denied",
-			wantRetryAfter: "17",
+			name:         "upstream forbidden is reported as gateway failure",
+			statusCode:   http.StatusForbidden,
+			contentType:  "text/html; charset=UTF-8",
+			responseBody: `<!DOCTYPE html><title>secret-upstream.example denied the request</title>`,
+			retryAfter:   "17",
+			wantStatus:   http.StatusBadGateway,
+			wantMessage:  "Upstream request failed",
 		},
 		{
 			name:         "upstream unauthorized is reported as gateway failure",
@@ -1315,7 +1313,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_RebuildsUpstreamErrors(t *testin
 			contentType:  "application/json",
 			responseBody: `{"error":{"message":"invalid secret-upstream.example token","type":"authentication_error","code":"invalid_api_key","param":"api_key"},"rate_limit":{"remaining":0}}`,
 			wantStatus:   http.StatusBadGateway,
-			wantMessage:  "Upstream authentication failed",
+			wantMessage:  "Upstream request failed",
 		},
 		// 瞬时 5xx（500/502/503/504/520-524）对 API-key 账号已改走多账号
 		// failover（见 APIKeyPassthrough_Transient5xxTriggersFailover），此处
@@ -1342,7 +1340,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_RebuildsUpstreamErrors(t *testin
 			contentType:  "text/plain",
 			responseBody: `proxy secret-upstream.example rejected the request`,
 			wantStatus:   http.StatusBadRequest,
-			wantMessage:  "Upstream request failed",
+			wantMessage:  openAIUpstreamClientErrorFallbackMessage,
 		},
 		{
 			name:         "malicious valid json 4xx",
@@ -1351,7 +1349,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_RebuildsUpstreamErrors(t *testin
 			responseBody: `{"error":{"message":"secret-upstream.example invalid parameter","type":"invalid_request_error","code":"upstream_secret_code","param":"private_field","internal_token":"sk-upstream-secret"},"rate_limit":{"remaining":0,"reset":"internal-window"},"debug":{"admin":"root"},"redirect":"https://secret-upstream.example/admin"}`,
 			retryAfter:   "not-a-valid-delay",
 			wantStatus:   http.StatusBadRequest,
-			wantMessage:  "Upstream request failed",
+			wantMessage:  openAIUpstreamClientErrorFallbackMessage,
 		},
 	}
 
@@ -1408,7 +1406,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_RebuildsUpstreamErrors(t *testin
 			require.NotEmpty(t, opsEvents)
 			require.Equal(t, tt.statusCode, opsEvents[len(opsEvents)-1].UpstreamStatusCode)
 			require.Contains(t, rec.Header().Get("Content-Type"), "application/json")
-			require.Equal(t, tt.wantRetryAfter, rec.Header().Get("Retry-After"))
+			require.Empty(t, rec.Header().Get("Retry-After"))
 			for _, key := range []string{
 				"Location",
 				"Server",
@@ -1420,7 +1418,11 @@ func TestOpenAIGatewayService_APIKeyPassthrough_RebuildsUpstreamErrors(t *testin
 			} {
 				require.Empty(t, rec.Header().Values(key), "sensitive upstream header %s must be dropped", key)
 			}
-			require.Equal(t, "upstream_error", gjson.Get(rec.Body.String(), "error.type").String())
+			wantType := "upstream_error"
+			if tt.statusCode == http.StatusBadRequest {
+				wantType = "invalid_request_error"
+			}
+			require.Equal(t, wantType, gjson.Get(rec.Body.String(), "error.type").String())
 			require.Equal(t, tt.wantMessage, gjson.Get(rec.Body.String(), "error.message").String())
 			require.False(t, gjson.Get(rec.Body.String(), "error.code").Exists())
 			require.False(t, gjson.Get(rec.Body.String(), "error.param").Exists())
@@ -1437,16 +1439,15 @@ func TestWriteOpenAIPassthroughErrorHeaders_StrictRetryAfter(t *testing.T) {
 	tests := []struct {
 		name string
 		raw  string
-		want bool
 	}{
-		{name: "positive delay seconds", raw: "17", want: true},
+		{name: "positive delay seconds", raw: "17"},
 		{name: "fractional delay", raw: "1.5"},
 		{name: "scientific notation", raw: "1e3"},
 		{name: "explicit plus sign", raw: "+17"},
 		{name: "zero", raw: "0"},
 		{name: "negative delay", raw: "-1"},
 		{name: "uint64 overflow", raw: "18446744073709551616"},
-		{name: "future http date", raw: now.Add(time.Hour).Format(http.TimeFormat), want: true},
+		{name: "future http date", raw: now.Add(time.Hour).Format(http.TimeFormat)},
 		{name: "past http date", raw: now.Add(-time.Hour).Format(http.TimeFormat)},
 	}
 
@@ -1454,11 +1455,7 @@ func TestWriteOpenAIPassthroughErrorHeaders_StrictRetryAfter(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dst := http.Header{"Retry-After": []string{"stale"}}
 			writeOpenAIPassthroughErrorHeaders(dst, http.Header{"Retry-After": []string{tt.raw}})
-			if tt.want {
-				require.Equal(t, tt.raw, dst.Get("Retry-After"))
-			} else {
-				require.Empty(t, dst.Get("Retry-After"))
-			}
+			require.Empty(t, dst.Get("Retry-After"))
 		})
 	}
 }
@@ -1491,7 +1488,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_CompactErrorBeforeKeepaliveIsSin
 	require.Error(t, err)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.True(t, gjson.Valid(rec.Body.String()))
-	require.Equal(t, "upstream_error", gjson.Get(rec.Body.String(), "error.type").String())
+	require.Equal(t, "invalid_request_error", gjson.Get(rec.Body.String(), "error.type").String())
 	require.NotContains(t, rec.Body.String(), "event:")
 	require.NotContains(t, rec.Body.String(), ": keepalive")
 	require.NotContains(t, rec.Body.String(), "secret-upstream.example")
@@ -1531,7 +1528,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_CompactErrorAfterKeepaliveIsFail
 	require.Equal(t, "response.failed", events[0][0])
 	require.Equal(t, "failed", gjson.Get(events[0][1], "response.status").String())
 	require.Equal(t, "upstream_error", gjson.Get(events[0][1], "response.error.code").String())
-	require.Equal(t, "Upstream request failed", gjson.Get(events[0][1], "response.error.message").String())
+	require.Equal(t, openAIUpstreamClientErrorFallbackMessage, gjson.Get(events[0][1], "response.error.message").String())
 	require.NotContains(t, rec.Body.String(), "secret-upstream.example")
 }
 

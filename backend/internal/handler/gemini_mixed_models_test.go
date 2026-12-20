@@ -133,7 +133,7 @@ func TestGeminiNativeModelsMergesNativeUpstream(t *testing.T) {
 			if tt.status == 200 {
 				require.Contains(t, rec.Body.String(), `"inputTokenLimit":123`)
 				require.Contains(t, rec.Body.String(), `"nextPageToken":"next"`)
-				require.Equal(t, "native-id", rec.Header().Get("X-Request-Id"))
+				require.Empty(t, rec.Header().Get("X-Request-Id"))
 			}
 		})
 	}

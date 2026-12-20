@@ -707,8 +707,6 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 			lastReasoningEffort = reasoningEffort
 		}
 
-		turnView := newOpenAIRequestView(preparedBody)
-		syncOpenAIResponsesInstructionsEchoRaw(c, turnView.HasInstructions, turnView.InstructionsRaw)
 		upstreamReq, buildErr := s.buildUpstreamRequest(ctx, c, account, preparedBody, token, false, promptCacheKey, isCodexCLI)
 		if buildErr != nil {
 			return nil, buildErr

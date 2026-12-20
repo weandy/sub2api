@@ -71,7 +71,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_InvalidEncryptedContentPreserves
 	require.Equal(t, "invalid_request_error", gjson.Get(body, "error.type").String())
 	require.Equal(t, "invalid_encrypted_content", gjson.Get(body, "error.code").String())
 	require.Equal(t, "input", gjson.Get(body, "error.param").String())
-	require.Contains(t, gjson.Get(body, "error.message").String(), "Encrypted content could not be decrypted or parsed.")
+	require.Contains(t, gjson.Get(body, "error.message").String(), "Invalid encrypted content.")
 	require.NotContains(t, body, "sk-upstream-secret")
 	require.NotContains(t, body, "secret-upstream.example")
 	require.False(t, gjson.Get(body, "debug").Exists())
@@ -109,12 +109,12 @@ func TestOpenAIGatewayService_APIKeyPassthrough_InvalidEncryptedContentRedactsUp
 		require.Error(t, err)
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 		body := rec.Body.String()
-		require.Equal(t, "invalid_encrypted_content", gjson.Get(body, "error.code").String())
+		require.False(t, gjson.Get(body, "error.code").Exists())
 		require.NotContains(t, body, "secret-upstream.example")
 		require.NotContains(t, body, "secret123")
 		require.NotContains(t, body, "sk-test-secret-key")
-		require.Contains(t, gjson.Get(body, "error.message").String(), "[upstream]")
-		require.Contains(t, gjson.Get(body, "error.message").String(), "[redacted]")
+		require.Equal(t, openAIUpstreamClientErrorFallbackMessage, gjson.Get(body, "error.message").String())
+
 	})
 
 	t.Run("non-400 status with invalid_encrypted_content stays sanitized", func(t *testing.T) {
@@ -143,7 +143,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_InvalidEncryptedContentRedactsUp
 		require.Equal(t, http.StatusBadGateway, rec.Code)
 		body := rec.Body.String()
 		require.Equal(t, "upstream_error", gjson.Get(body, "error.type").String())
-		require.Equal(t, "Upstream access denied", gjson.Get(body, "error.message").String())
+		require.Equal(t, "Upstream request failed", gjson.Get(body, "error.message").String())
 		require.False(t, gjson.Get(body, "error.code").Exists())
 		require.NotContains(t, body, "secret-upstream.example")
 	})
@@ -202,7 +202,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_AppliesErrorPassthroughRules(t *
 		require.Equal(t, "invalid_request_error", gjson.Get(body, "error.type").String())
 		require.Equal(t, "previous_response_not_found", gjson.Get(body, "error.code").String())
 		require.Equal(t, "previous_response_id", gjson.Get(body, "error.param").String())
-		require.Equal(t, "Previous response not found.", gjson.Get(body, "error.message").String())
+		require.Equal(t, "Invalid request parameter.", gjson.Get(body, "error.message").String())
 		require.False(t, gjson.Get(body, "error.internal_secret").Exists())
 		require.False(t, gjson.Get(body, "debug").Exists())
 		require.Empty(t, rec.Header().Values("Server"))
@@ -329,7 +329,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_ContextWindowPreservesCodeAndCom
 		events := parseCompactBridgeSSE(t, stripKeepaliveComments(rec.Body.String()))
 		require.Len(t, events, 1)
 		require.Equal(t, "response.failed", events[0][0])
-		require.Contains(t, gjson.Get(events[0][1], "response.error.message").String(), "could not be verified")
+		require.Contains(t, gjson.Get(events[0][1], "response.error.message").String(), "Invalid encrypted content.")
 		// 心跳已提交时 error.code 也必须保留，否则 compact 流上客户端仍无法识别该错误。
 		require.Equal(t, "invalid_encrypted_content", gjson.Get(events[0][1], "response.error.code").String())
 	})
@@ -420,8 +420,8 @@ func TestOpenAIGatewayService_APIKeyPassthrough_StructuredErrorHardening(t *test
 				require.Equal(t, http.StatusBadRequest, rec.Code)
 				body := rec.Body.String()
 				require.NotContains(t, strings.ToLower(body), "h.example")
-				require.Contains(t, gjson.Get(body, "error.message").String(), "[upstream]")
-				require.Equal(t, "context_length_exceeded", gjson.Get(body, "error.code").String())
+				require.Equal(t, openAIUpstreamClientErrorFallbackMessage, gjson.Get(body, "error.message").String())
+				require.False(t, gjson.Get(body, "error.code").Exists())
 			})
 		}
 	})
@@ -434,7 +434,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_StructuredErrorHardening(t *test
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 		body := rec.Body.String()
 		require.Equal(t, openAIUpstreamClientErrorFallbackType, gjson.Get(body, "error.type").String())
-		require.Equal(t, "invalid_encrypted_content", gjson.Get(body, "error.code").String())
+		require.False(t, gjson.Get(body, "error.code").Exists())
 		require.False(t, gjson.Get(body, "error.param").Exists())
 		require.NotContains(t, body, "10.0.0.1")
 		require.NotContains(t, body, "internal_token")
@@ -450,7 +450,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_StructuredErrorHardening(t *test
 		body := rec.Body.String()
 		require.False(t, gjson.Get(body, "error.code").Exists())
 		require.NotContains(t, body, "tok-abcdef")
-		require.Contains(t, gjson.Get(body, "error.message").String(), "exceeds the context window")
+		require.Equal(t, openAIUpstreamClientErrorFallbackMessage, gjson.Get(body, "error.message").String())
 	})
 
 	t.Run("oversized fields are dropped", func(t *testing.T) {
@@ -487,8 +487,8 @@ func TestOpenAIGatewayService_APIKeyPassthrough_StructuredErrorHardening(t *test
 			map[string]any{"api_key": "sk-test", "base_url": "https://secret-upstream.example/v1"})
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 		body := rec.Body.String()
-		require.Equal(t, "upstream_error", gjson.Get(body, "error.type").String())
-		require.Equal(t, "Upstream request failed", gjson.Get(body, "error.message").String())
+		require.Equal(t, "invalid_request_error", gjson.Get(body, "error.type").String())
+		require.Equal(t, openAIUpstreamClientErrorFallbackMessage, gjson.Get(body, "error.message").String())
 		require.False(t, gjson.Get(body, "error.code").Exists())
 		require.False(t, gjson.Get(body, "error.param").Exists())
 		require.NotContains(t, body, "secret-upstream.example")
@@ -528,7 +528,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_RuleWithoutCustomMessageSanitize
 		require.NotContains(t, body, "secret-upstream.example")
 		require.NotContains(t, body, "secret123")
 		require.NotContains(t, body, "sk-test-secret-key")
-		require.Contains(t, gjson.Get(body, "error.message").String(), "rejected request")
+		require.Equal(t, "Upstream request failed", gjson.Get(body, "error.message").String())
 	})
 
 	t.Run("administrator custom message is written verbatim", func(t *testing.T) {
@@ -578,7 +578,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_CompactFailedRewritesCapacityShe
 			require.Len(t, events, 1)
 			require.Equal(t, "response.failed", events[0][0])
 			require.Equal(t, wantCode, gjson.Get(events[0][1], "response.error.code").String())
-			require.Contains(t, gjson.Get(events[0][1], "response.error.message").String(), "at capacity")
+			require.NotContains(t, gjson.Get(events[0][1], "response.error.message").String(), "at capacity")
 		})
 	}
 }

@@ -88,14 +88,14 @@ func TestRequestLogger_GenerateAndPropagateRequestID(t *testing.T) {
 	}
 }
 
-func TestRequestLogger_KeepIncomingRequestID(t *testing.T) {
+func TestRequestLogger_AssignsLocalRequestID(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.Use(RequestLogger())
 	r.GET("/t", func(c *gin.Context) {
 		reqID, _ := c.Request.Context().Value(ctxkey.RequestID).(string)
-		if reqID != "rid-fixed" {
-			t.Fatalf("request_id=%q, want rid-fixed", reqID)
+		if reqID == "rid-fixed" || reqID == "" || c.Writer.Header().Get(requestIDHeader) != reqID {
+			t.Fatalf("invalid local request ID %q", reqID)
 		}
 		c.Status(http.StatusOK)
 	})
@@ -107,8 +107,8 @@ func TestRequestLogger_KeepIncomingRequestID(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d", w.Code)
 	}
-	if got := w.Header().Get(requestIDHeader); got != "rid-fixed" {
-		t.Fatalf("header=%q, want rid-fixed", got)
+	if got := w.Header().Values(requestIDHeader); len(got) != 1 || got[0] == "rid-fixed" {
+		t.Fatalf("unexpected request IDs %q", got)
 	}
 }
 

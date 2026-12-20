@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 )
 
 func (s *OpenAIGatewayService) isOpenAIWSGeneratePrewarmEnabled() bool {
@@ -390,34 +388,17 @@ func isOpenAIWSTokenEvent(eventType string) bool {
 	return false
 }
 
-func replaceOpenAIWSMessageModel(message []byte, fromModel, toModel string) []byte {
-	if len(message) == 0 {
-		return message
+func replaceOpenAIWSMessageModel(message []byte, _, toModel string) []byte {
+	return restoreOpenAIResponseModel(message, toModel)
+}
+
+// Normalize a client copy after the raw event has been observed for billing.
+func publicOpenAIWSEvent(c *gin.Context, message []byte, eventType, originalModel string) []byte {
+	if cleaned, changed := sanitizeOpenAIResponseFailedEventForClient(message, eventType, true); changed {
+		message = cleaned
 	}
-	if strings.TrimSpace(fromModel) == "" || strings.TrimSpace(toModel) == "" || fromModel == toModel {
-		return message
-	}
-	if !bytes.Contains(message, []byte(`"model"`)) || !bytes.Contains(message, []byte(fromModel)) {
-		return message
-	}
-	modelValues := gjson.GetManyBytes(message, "model", "response.model")
-	replaceModel := modelValues[0].Exists() && modelValues[0].Str == fromModel
-	replaceResponseModel := modelValues[1].Exists() && modelValues[1].Str == fromModel
-	if !replaceModel && !replaceResponseModel {
-		return message
-	}
-	updated := message
-	if replaceModel {
-		if next, err := sjson.SetBytes(updated, "model", toModel); err == nil {
-			updated = next
-		}
-	}
-	if replaceResponseModel {
-		if next, err := sjson.SetBytes(updated, "response.model", toModel); err == nil {
-			updated = next
-		}
-	}
-	return updated
+	message = restoreOpenAIResponsesInstructionsEchoInEvent(c, message)
+	return restoreOpenAIResponseModel(message, originalModel)
 }
 
 func populateOpenAIUsageFromResponseJSON(body []byte, usage *OpenAIUsage) {

@@ -13,25 +13,15 @@ import (
 //   - transfer-encoding: 由 HTTP 库根据需要自动添加/移除
 //   - connection: 由 HTTP 库管理连接复用
 var defaultAllowed = map[string]struct{}{
-	"content-type":                   {},
-	"content-encoding":               {},
-	"content-language":               {},
-	"cache-control":                  {},
-	"etag":                           {},
-	"last-modified":                  {},
-	"expires":                        {},
-	"vary":                           {},
-	"date":                           {},
-	"x-request-id":                   {},
-	"x-ratelimit-limit-requests":     {},
-	"x-ratelimit-limit-tokens":       {},
-	"x-ratelimit-remaining-requests": {},
-	"x-ratelimit-remaining-tokens":   {},
-	"x-ratelimit-reset-requests":     {},
-	"x-ratelimit-reset-tokens":       {},
-	"retry-after":                    {},
-	"location":                       {},
-	"www-authenticate":               {},
+	"content-type":     {},
+	"content-encoding": {},
+	"content-language": {},
+	"cache-control":    {},
+	"etag":             {},
+	"last-modified":    {},
+	"expires":          {},
+	"vary":             {},
+	"date":             {},
 	// Codex uses this response header to avoid estimating reasoning tokens a
 	// second time when upstream usage already includes them.
 	"x-reasoning-included": {},
@@ -85,6 +75,17 @@ func CompileHeaderFilter(cfg config.ResponseHeaderConfig) *CompiledHeaderFilter 
 	}
 }
 
+// These headers belong to the gateway or identify a specific upstream account.
+// AdditionalAllowed must never override this boundary.
+func upstreamOnlyHeader(key string) bool {
+	switch key {
+	case "x-request-id", "retry-after", "request-id", "x-client-request-id":
+		return true
+	}
+	return strings.HasPrefix(key, "x-ratelimit-") || strings.HasPrefix(key, "x-codex-") ||
+		strings.HasPrefix(key, "x-oneapi-") || strings.HasPrefix(key, "x-newapi-")
+}
+
 func FilterHeaders(src http.Header, filter *CompiledHeaderFilter) http.Header {
 	if filter == nil {
 		filter = defaultCompiledHeaderFilter
@@ -93,7 +94,7 @@ func FilterHeaders(src http.Header, filter *CompiledHeaderFilter) http.Header {
 	filtered := make(http.Header, len(src))
 	for key, values := range src {
 		lower := strings.ToLower(key)
-		if _, blocked := filter.forceRemove[lower]; blocked {
+		if _, blocked := filter.forceRemove[lower]; blocked || upstreamOnlyHeader(lower) {
 			continue
 		}
 		if _, ok := filter.allowed[lower]; !ok {
@@ -111,6 +112,10 @@ func FilterHeaders(src http.Header, filter *CompiledHeaderFilter) http.Header {
 }
 
 func WriteFilteredHeaders(dst http.Header, src http.Header, filter *CompiledHeaderFilter) {
+	// RequestLogger installs the local correlation ID before forwarding.
+	if id := dst.Get("X-Request-ID"); id != "" {
+		dst.Set("X-Request-ID", id)
+	}
 	filtered := FilterHeaders(src, filter)
 	for key, values := range filtered {
 		for _, value := range values {
