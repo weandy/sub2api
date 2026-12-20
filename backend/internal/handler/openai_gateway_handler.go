@@ -558,6 +558,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
 	previousResponseID := ingressFields.PreviousResponseID
+	c.Request = c.Request.WithContext(service.WithOpenAIStatefulRequest(c.Request.Context(),
+		previousResponseID != "" || gjson.GetBytes(body, "store").Bool()))
 	if previousResponseID != "" {
 		previousResponseIDKind := service.ClassifyOpenAIPreviousResponseIDKind(previousResponseID)
 		reqLog = reqLog.With(
@@ -4329,6 +4331,10 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 			service.OpenAIRequestBodyTooLargeClientMessage,
 			streamStarted,
 		)
+		return
+	}
+	if failoverErr.Reason == service.OpenAIRelayOperationalReason {
+		h.handleStreamingAwareError(c, http.StatusBadGateway, "server_error", "Service temporarily unavailable. Please try again later.", streamStarted)
 		return
 	}
 	if failoverErr.Reason == service.OpenAIHTTPContinuationUnsupportedReason {

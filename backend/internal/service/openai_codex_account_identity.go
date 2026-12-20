@@ -62,6 +62,12 @@ func codexClientSessionID(c *gin.Context) string {
 // otherwise falls back only to a persistent fingerprint seed: local row IDs are
 // deployment-relative and must never become upstream identity.
 func codexAccountIdentityNamespace(account *Account) string {
+	if account.isOpenAIRelay() {
+		// Include the local pool row as well as the credential so rotations and
+		// failovers cannot inherit another relay's cache identity.
+		sum := sha256.Sum256([]byte(account.GetOpenAIApiKey()))
+		return fmt.Sprintf("relay:%d:%x", account.ID, sum[:16])
+	}
 	if account == nil || !account.IsOpenAIOAuthLike() {
 		return ""
 	}
@@ -101,6 +107,9 @@ func isolateOpenAIUpstreamSessionID(apiKeyID int64, account *Account, raw string
 
 func scopeCodexAccountIdentityValue(account *Account, apiKeyID int64, kind, raw string) string {
 	raw = strings.TrimSpace(raw)
+	if account.isOpenAIRelay() && (kind == "session" || kind == "prompt-cache") {
+		return isolateOpenAIUpstreamSessionID(apiKeyID, account, raw)
+	}
 	namespace := codexAccountIdentityNamespace(account)
 	if raw == "" || namespace == "" {
 		return raw
@@ -219,8 +228,7 @@ func applyCodexAccountIdentityClientMetadataRaw(body []byte, account *Account, a
 	if len(body) == 0 || codexAccountIdentityNamespace(account) == "" {
 		return body, false, nil
 	}
-	root := gjson.ParseBytes(body)
-	if !root.IsObject() {
+	if !gjson.ParseBytes(body).IsObject() {
 		return body, false, nil
 	}
 
@@ -287,6 +295,56 @@ func applyCodexAccountIdentityHeaders(headers http.Header, account *Account, api
 			if rebuilt, err := marshalCodexTurnMetadata(metadata); err == nil {
 				headers.Set(openAIWSTurnMetadataHeader, string(rebuilt))
 			}
+		}
+	}
+}
+
+// Apply relay identity once, after protocol conversion, on a fresh outbound
+// body. Never mutate the original payload used for routing or failover.
+func prepareOpenAIRelayBody(c *gin.Context, account *Account, body []byte) ([]byte, error) {
+	if !account.isOpenAIRelay() {
+		return body, nil
+	}
+	if account.IsOpenAIStatelessOnly() {
+		if gjson.GetBytes(body, "previous_response_id").String() != "" || gjson.GetBytes(body, "store").Bool() {
+			return nil, fmt.Errorf("stateful request is not supported by this account")
+		}
+		var err error
+		body, err = sjson.SetBytes(body, "store", false)
+		if err != nil {
+			return nil, err
+		}
+	}
+	apiKeyID := getAPIKeyIDFromContext(c)
+	next, _, err := applyCodexAccountIdentityClientMetadataRaw(body, account, apiKeyID, codexClientSessionID(c))
+	if err != nil {
+		return nil, err
+	}
+	for _, field := range []string{"session_id", "session-id", "x-session-id", "conversation_id"} {
+		if raw := gjson.GetBytes(body, field); raw.Type == gjson.String && raw.String() != "" {
+			next, err = sjson.SetBytes(next, field, isolateOpenAIUpstreamSessionID(apiKeyID, account, raw.String()))
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return next, nil
+}
+
+func applyOpenAIRelayHeaders(c *gin.Context, account *Account, headers http.Header) {
+	if !account.isOpenAIRelay() {
+		return
+	}
+	if account.IsOpenAIStatelessOnly() {
+		headers.Del(openAIWSTurnStateHeader)
+	}
+	for _, name := range []string{"session_id", "conversation_id", "X-Session-Id", "X-Conversation-Id"} {
+		raw := headers.Get(name)
+		if raw == "" && c != nil && c.Request != nil {
+			raw = c.GetHeader(name)
+		}
+		if raw != "" {
+			headers.Set(name, isolateOpenAIUpstreamSessionID(getAPIKeyIDFromContext(c), account, raw))
 		}
 	}
 }

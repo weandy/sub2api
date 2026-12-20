@@ -106,7 +106,8 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 	}
 	// Capacity shedding describes this request, not account health. Keep the
 	// account schedulable while the request-local retry budget handles recovery.
-	if account != nil && account.Platform == PlatformOpenAI && isOpenAIRequestScopedCapacityShed("", responseBody) {
+	relayFailure := account != nil && account.isOpenAIRelay() && isOpenAIRelayOperational400(statusCode, responseBody)
+	if !relayFailure && account != nil && account.Platform == PlatformOpenAI && isOpenAIRequestScopedCapacityShed("", responseBody) {
 		// An explicit model-scoped rule overrides the default retry policy without
 		// turning a request-level overload into an account-wide health failure.
 		model := firstRequestedModel(canonicalModel)
@@ -123,7 +124,7 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 	}
 	stateCtx, cancel := openAIAccountStateContext(ctx)
 	defer cancel()
-	if account != nil && account.Platform == PlatformOpenAI && isOpenAIHTTPUpstreamAccessStateError(statusCode, "", responseBody) {
+	if account != nil && account.Platform == PlatformOpenAI && !isOpenAIAPIKeyHealthBreakerAccount(account) && isOpenAIHTTPUpstreamAccessStateError(statusCode, "", responseBody) {
 		message := "OpenAI upstream account or workspace is unavailable"
 		if upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(responseBody)); upstreamMsg != "" {
 			message = upstreamMsg
@@ -178,6 +179,21 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		s.rateLimitService.HandleTempUnschedulable(stateCtx, account, statusCode, responseBody, canonicalModel[0]) {
 		return true
 	}
+	// A relay can expose one disabled sub-account. Respect explicit temporary
+	// rules first, then use a bounded runtime block that expires automatically.
+	if relayFailure || (account.IsPoolMode() && statusCode == http.StatusPaymentRequired && isOpenAIUpstreamAccessStateError("", responseBody)) {
+		if statusCode == http.StatusUnauthorized && !isOpenAIUpstreamAccessStateError("", responseBody) &&
+			account.IsPoolModeRetryableStatus(statusCode) && account.GetPoolModeRetryCount() > 0 {
+			// The rolling breaker counts this failure even during a pool retry.
+			return false
+		}
+		cooldown := openAIModelTransientShortCooldown
+		if statusCode == http.StatusPaymentRequired {
+			cooldown = openAIStopSchedulingBridgeCooldown
+		}
+		s.BlockAccountScheduling(account, time.Now().Add(cooldown), "openai_relay_failure")
+		return true
+	}
 	if statusCode == http.StatusTooManyRequests && s.rateLimitService != nil && len(canonicalModel) > 0 &&
 		s.rateLimitService.HandleOpenAICodexSparkRateLimit(stateCtx, account, canonicalModel[0], statusCode, headers, responseBody) {
 		return false
@@ -198,7 +214,7 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 	// Pool-mode retryable upstream errors are already bounded by the request-local
 	// same-account retry budget. Recording the generic account+model transient
 	// cooldown here would block the next approved retry before that budget is used.
-	poolModeRetryable := account.IsPoolMode() && account.IsPoolModeRetryableStatus(statusCode)
+	poolModeRetryable := account.IsPoolMode() && account.GetPoolModeRetryCount() > 0 && account.IsPoolModeRetryableStatus(statusCode)
 	if !shouldDisable && account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey &&
 		shouldCooldownOpenAITransientUpstreamError(statusCode, responseBody) && !poolModeRetryable {
 		model := ""

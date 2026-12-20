@@ -218,7 +218,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	if promptCacheKey == "" && !isResponsesShape && (account.UsesOpenAICodexProtocol() || account.IsOpenAIApiKey()) && shouldAutoInjectPromptCacheKeyForCompat(upstreamModel) {
 		promptCacheKey = deriveCompatPromptCacheKey(&chatReq, upstreamModel)
 		compatPromptCacheInjected = promptCacheKey != ""
-		if compatPromptCacheInjected && account.IsOpenAIApiKey() {
+		if compatPromptCacheInjected && account.IsOpenAIApiKey() && !account.isOpenAIRelay() {
 			promptCacheKey = isolateOpenAISessionID(getAPIKeyIDFromContext(c), promptCacheKey)
 			compatPromptCacheTenantIsolated = true
 		}

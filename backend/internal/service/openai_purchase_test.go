@@ -81,8 +81,8 @@ func TestOpenAIPurchasePartialStream(t *testing.T) {
 					require.Equal(t, 19, res.Usage.InputTokens)
 					require.Equal(t, 3, res.Usage.OutputTokens)
 				} else {
-					require.Equal(t, len(upstream.bodies[0]), res.Usage.InputTokens)
-					require.Equal(t, 7, res.Usage.OutputTokens)
+					require.Equal(t, estimateOpenAIInputTokensConservative(upstream.bodies[0]), res.Usage.InputTokens)
+					require.Equal(t, 3, res.Usage.OutputTokens)
 				}
 			})
 		}
@@ -117,8 +117,8 @@ func TestOpenAIPurchasePreflightAndMissingUsageBilling(t *testing.T) {
 		require.NotEmpty(t, audit)
 		require.Equal(t, "missing_usage", audit[len(audit)-1].Kind)
 		require.True(t, audit[len(audit)-1].UsageEstimated)
-		require.Equal(t, 5, res.Usage.OutputTokens)
-		require.Equal(t, len(upstream.bodies[i]), res.Usage.InputTokens)
+		require.Equal(t, 2, res.Usage.OutputTokens)
+		require.Equal(t, estimateOpenAIInputTokensConservative(upstream.bodies[i]), res.Usage.InputTokens)
 		require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{Result: res, Account: account, User: &User{ID: 1}, APIKey: &APIKey{ID: 2}}))
 		require.Positive(t, bills.lastCmd.BalanceCost)
 		require.InDelta(t, bills.lastCmd.BalanceCost, logs.lastLog.ActualCost, 1e-12)
@@ -143,6 +143,10 @@ func TestOpenAIPurchaseReplayEvidence(t *testing.T) {
 		{0, "", &net.OpError{Op: "dial", Err: io.EOF}, openAINotSent},
 		{429, "{}", nil, openAIRejected},
 		{429, "{\"id\":\"resp_received\"}", nil, openAIAccepted},
+		{503, `{\"error\":{\"message\":\"no available capacity\"}}`, nil, openAIRejected},
+		{502, `{\"error\":{\"code\":\"no_available_channel\"}}`, nil, openAIRejected},
+		{502, `{\"error\":{\"message\":\"bad gateway\"}}`, nil, openAIUnknown},
+		{504, `{}`, nil, openAIUnknown},
 		{400, "data: {\"type\":\"response.created\"}\n\n", nil, openAIAccepted},
 		{400, "{\"usage\":{\"input_tokens\":3}}", nil, openAIAccepted},
 		{200, "", nil, openAIAccepted},
@@ -154,10 +158,24 @@ func TestOpenAIPurchaseReplayEvidence(t *testing.T) {
 			resp = &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}
 		}
 		p := &openAIPurchase{state: openAIUnknown}
+		if tc.status == http.StatusBadGateway {
+			p.account = &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://relay.example"}}
+		}
 		svc.observeOpenAIHTTPPurchase(p, resp, tc.err)
 		require.Equal(t, tc.want, p.state)
 		require.Equal(t, tc.want == openAINotSent || tc.want == openAIRejected, p.canReplay())
 	}
+}
+
+func TestOpenAIConservativeInputTokenEstimate(t *testing.T) {
+	english := estimateOpenAIInputTokensConservative([]byte(`{"input":"` + strings.Repeat("a", 300) + `"}`))
+	require.InDelta(t, 100, english, 8)
+	chinese := estimateOpenAIInputTokensConservative([]byte(`{"input":"你好世界"}`))
+	require.GreaterOrEqual(t, chinese, 4)
+	image := []byte(`{"input":"data:image/png;base64,` + strings.Repeat("A", 2<<20) + `"}`)
+	imageTokens := estimateOpenAIInputTokensConservative(image)
+	require.Greater(t, imageTokens, 1600)
+	require.Less(t, imageTokens, 5000)
 }
 
 func TestOpenAIPurchaseCachedLongContextFast(t *testing.T) {

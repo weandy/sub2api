@@ -37,7 +37,7 @@ type openAIPurchase struct {
 	requested, sent, requestID string
 	tokenBilled, ws, stream    bool
 	serviceTier                *string
-	inputBytes                 int
+	inputTokens                int
 	meter                      openAIOutputMeter
 }
 
@@ -45,7 +45,7 @@ func beginOpenAIPurchase(ctx context.Context, c *gin.Context, account *Account, 
 	if account == nil || !account.IsOpenAI() {
 		return ctx, nil
 	}
-	p := &openAIPurchase{state: openAINotSent, c: c, account: account, tokenBilled: tokenBilled, inputBytes: len(body)}
+	p := &openAIPurchase{state: openAINotSent, c: c, account: account, tokenBilled: tokenBilled}
 	if tokenBilled {
 		p.requested = gjson.GetBytes(body, "model").String()
 		p.serviceTier = extractOpenAIServiceTierFromBody(body)
@@ -102,9 +102,6 @@ func (s *OpenAIGatewayService) startOpenAIHTTPPurchase(req *http.Request, p *ope
 			}
 			return err
 		}
-		if req.ContentLength > 0 {
-			p.inputBytes = int(req.ContentLength)
-		}
 	}
 	p.status = 0
 	p.requestID = ""
@@ -145,10 +142,7 @@ func (s *OpenAIGatewayService) observeOpenAIHTTPPurchase(p *openAIPurchase, resp
 			p.meter.usage = usage
 		}
 	}
-	if openAIUsageHasTokens(&p.meter.usage) || p.meter.visibleBytes() > 0 ||
-		strings.HasPrefix(gjson.GetBytes(body, "id").String(), "resp_") ||
-		gjson.GetBytes(body, "response.id").Exists() || gjson.GetBytes(body, "incomplete_details").Exists() ||
-		gjson.GetBytes(body, "status").String() == "in_progress" || strings.HasPrefix(gjson.GetBytes(body, "type").String(), "response.") {
+	if openAIUsageHasTokens(&p.meter.usage) || p.meter.visibleBytes() > 0 || openAIHasAcceptanceEvidence(body) {
 		p.state = openAIAccepted
 		return
 	}
@@ -156,20 +150,47 @@ func (s *OpenAIGatewayService) observeOpenAIHTTPPurchase(p *openAIPurchase, resp
 		return
 	}
 	switch resp.StatusCode {
-	case 400, 401, 402, 403, 404, 405, 407, 413, 415, 422, 429:
+	case http.StatusBadGateway:
+		if p.account != nil && p.account.isOpenAIRelay() && isOpenAIRelayChannelRejection(body) {
+			p.state = openAIRejected
+		}
+	case 400, 401, 402, 403, 404, 405, 407, 413, 415, 422, 429, http.StatusServiceUnavailable:
 		p.state = openAIRejected
 	}
 }
 
-// Count visible UTF-8 bytes as a conservative upper bound for byte-level
-// tokenization. Keep deltas and the final snapshot separate to avoid charging
-// the same text twice. Never retain generated text for billing.
+func openAIHasAcceptanceEvidence(body []byte) bool {
+	root := gjson.ParseBytes(body)
+	for _, obj := range []gjson.Result{root, root.Get("data"), root.Get("response"), root.Get("error"), root.Get("error.response"), root.Get("data.response")} {
+		id := obj.Get("id").String()
+		if (strings.HasPrefix(id, "resp_") || obj.Get("response.id").Exists()) || obj.Get("usage").Exists() || obj.Get("incomplete_details").Exists() ||
+			obj.Get("status").String() == "in_progress" || strings.HasPrefix(obj.Get("type").String(), "response.") {
+			return true
+		}
+	}
+	return false
+}
+
+// Count each representation separately. A terminal snapshot can repeat all
+// previous deltas, so only the largest estimate is charged.
 type openAIOutputMeter struct {
-	deltas, items, snapshot int
+	deltas, items, snapshot openAITextCount
 	usage                   OpenAIUsage
 }
 
-func (m *openAIOutputMeter) visibleBytes() int { return max(max(m.deltas, m.items), m.snapshot) }
+func (m *openAIOutputMeter) visibleBytes() int {
+	return max(max(m.deltas.size(), m.items.size()), m.snapshot.size())
+}
+
+func (m *openAIOutputMeter) visibleTokens() int {
+	return max(max(m.deltas.tokens(), m.items.tokens()), m.snapshot.tokens())
+}
+
+func (m *openAIOutputMeter) observeSnapshot(n openAITextCount) {
+	if n.tokens() > m.snapshot.tokens() || (n.tokens() == m.snapshot.tokens() && n.size() > m.snapshot.size()) {
+		m.snapshot = n
+	}
+}
 
 func (m *openAIOutputMeter) observe(data []byte, event string) {
 	if event == "" {
@@ -186,16 +207,18 @@ func (m *openAIOutputMeter) observe(data []byte, event string) {
 	}
 	switch event {
 	case "response.output_text.delta", "response.reasoning_text.delta", "response.reasoning_summary_text.delta", "response.function_call_arguments.delta", "response.refusal.delta":
-		m.deltas += len(gjson.GetBytes(data, "delta").String())
+		m.deltas.add(gjson.GetBytes(data, "delta").String())
 		return
 	case "response.output_item.done":
-		m.items += visibleOpenAIOutputItem(gjson.GetBytes(data, "item"))
+		m.items.addItem(gjson.GetBytes(data, "item"))
 		return
 	case "response.output_text.done", "response.reasoning_text.done", "response.reasoning_summary_text.done":
-		m.snapshot = max(m.snapshot, len(gjson.GetBytes(data, "text").String()))
+		var n openAITextCount
+		n.add(gjson.GetBytes(data, "text").String())
+		m.observeSnapshot(n)
 		return
 	case "content_block_delta":
-		m.deltas += visibleOpenAIFields(gjson.GetBytes(data, "delta"))
+		m.deltas.addFields(gjson.GetBytes(data, "delta"))
 		return
 	}
 	if event != "" && !isUpstreamResponseModelTerminalEvent(event) && !strings.HasPrefix(event, "chat.completion") {
@@ -208,48 +231,47 @@ func (m *openAIOutputMeter) observe(data []byte, event string) {
 	if response := root.Get("response"); response.Exists() {
 		root = response
 	}
-	n := 0
+	var n openAITextCount
 	for _, choice := range root.Get("choices").Array() {
-		m.deltas += visibleOpenAIFields(choice.Get("delta"))
-		n += visibleOpenAIFields(choice.Get("message")) + len(choice.Get("text").String())
+		m.deltas.addFields(choice.Get("delta"))
+		n.addFields(choice.Get("message"))
+		n.add(choice.Get("text").String())
 	}
 	for _, item := range root.Get("output").Array() {
-		n += visibleOpenAIOutputItem(item)
+		n.addItem(item)
 	}
-	n += visibleOpenAIFields(root)
-	m.snapshot = max(m.snapshot, n)
+	n.addFields(root)
+	m.observeSnapshot(n)
 }
 
-func visibleOpenAIOutputItem(item gjson.Result) int {
-	n := visibleOpenAIFields(item)
+func (n *openAITextCount) addItem(item gjson.Result) {
+	n.addFields(item)
 	for _, part := range item.Get("summary").Array() {
-		n += visibleOpenAIFields(part)
+		n.addFields(part)
 	}
-	return n
 }
 
-func visibleOpenAIFields(item gjson.Result) int {
+func (n *openAITextCount) addFields(item gjson.Result) {
 	if !item.IsObject() {
-		return 0
+		return
 	}
-	n := 0
 	for _, key := range []string{"text", "output_text", "reasoning", "reasoning_content", "thinking", "arguments", "refusal"} {
 		if v := item.Get(key); v.Type == gjson.String {
-			n += len(v.String())
+			n.add(v.String())
 		}
 	}
 	content := item.Get("content")
 	if content.Type == gjson.String {
-		n += len(content.String())
+		n.add(content.String())
 	} else if content.IsArray() {
 		for _, part := range content.Array() {
-			n += len(part.Get("text").String()) + len(part.Get("thinking").String())
+			n.add(part.Get("text").String())
+			n.add(part.Get("thinking").String())
 		}
 	}
 	for _, call := range item.Get("tool_calls").Array() {
-		n += len(call.Get("function.arguments").String())
+		n.add(call.Get("function.arguments").String())
 	}
-	return n
 }
 
 func (r *OpenAIForwardResult) HasBillableUsage() bool {
@@ -312,7 +334,7 @@ func (s *OpenAIGatewayService) finishOpenAIPurchase(ctx context.Context, p *open
 		success := err == nil && result.SucceededForScheduling() && !result.ClientDisconnect
 		if p.tokenBilled && (success || p.meter.visibleBytes() > 0) &&
 			!requiresBillableGrokChatUsage(p.account, p.requested, p.sent, result.Model, result.UpstreamModel) {
-			result.Usage = OpenAIUsage{InputTokens: max(1, p.inputBytes), OutputTokens: p.meter.visibleBytes()}
+			result.Usage = OpenAIUsage{InputTokens: max(1, p.inputTokens), OutputTokens: p.meter.visibleTokens()}
 			result.UsageEstimated = true
 			if failover != nil {
 				err = errOpenAIPurchaseInterrupted
@@ -384,8 +406,8 @@ func validOpenAIUnmeteredResponse(body []byte) bool {
 	return gjson.ValidBytes(body) && (gjson.GetBytes(body, "output").IsArray() || gjson.GetBytes(body, "choices").IsArray() || gjson.GetBytes(body, "status").String() == "completed")
 }
 
-func newOpenAIWSPurchase(c *gin.Context, account *Account, requested, sent string, size int) *openAIPurchase {
-	return &openAIPurchase{state: openAIUnknown, ws: true, c: c, account: account, requested: requested, sent: sent, tokenBilled: true, inputBytes: size}
+func newOpenAIWSPurchase(c *gin.Context, account *Account, requested, sent string, payload []byte) *openAIPurchase {
+	return &openAIPurchase{state: openAIUnknown, ws: true, c: c, account: account, requested: requested, sent: sent, tokenBilled: true, inputTokens: estimateOpenAIInputTokensConservative(payload)}
 }
 
 // Some transports flatten net.OpError before returning it to the gateway.

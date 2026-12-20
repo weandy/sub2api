@@ -1772,7 +1772,11 @@ func TestOpenAIGatewayService_APIKeyPassthrough_Transient5xxStopsReplay(t *testi
 				require.ErrorIs(t, err, errOpenAIPurchaseInterrupted)
 			} else {
 				require.ErrorAs(t, err, &failoverErr)
-				require.False(t, failoverErr.ShouldRetryNextAccount())
+				if statusCode == http.StatusServiceUnavailable {
+					require.True(t, failoverErr.ShouldRetryNextAccount())
+				} else {
+					require.False(t, failoverErr.ShouldRetryNextAccount())
+				}
 				require.Equal(t, statusCode, failoverErr.StatusCode)
 				require.JSONEq(t, upstreamBody, string(failoverErr.ResponseBody))
 				require.Equal(t, "rid-api-key-5xx", failoverErr.ResponseHeaders.Get("x-request-id"))

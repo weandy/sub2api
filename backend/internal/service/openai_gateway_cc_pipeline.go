@@ -236,12 +236,17 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	if err := s.enforceOllamaCloudRequestPricingPreflight(ctx, c, account, body); err != nil {
 		return nil, err
 	}
+	relayBody, err := prepareOpenAIRelayBody(c, account, body)
+	if err != nil {
+		return nil, err
+	}
 	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
 	var cancel context.CancelFunc
 	if idle, heartbeat := ccStreamIntervals(s.cfg, account); stream && (idle > 0 || heartbeat > 0) {
 		upstreamCtx, cancel = context.WithCancel(upstreamCtx)
 	}
-	upstreamReq, err := http.NewRequestWithContext(upstreamCtx, http.MethodPost, targetURL, bytes.NewReader(body))
+	meterOpenAIInput(upstreamCtx, relayBody)
+	upstreamReq, err := http.NewRequestWithContext(upstreamCtx, http.MethodPost, targetURL, bytes.NewReader(relayBody))
 	releaseUpstreamCtx()
 	if err != nil {
 		if cancel != nil {
@@ -290,6 +295,9 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	// 使配置值获得除共享传输层强制头之外的最高优先级。
 	account.ApplyHeaderOverrides(upstreamReq.Context(), upstreamReq.Header)
 	applyOpenCodeSessionHeader(c, account, targetURL, upstreamReq.Header, body)
+	if account.IsOpenAIStatelessOnly() {
+		upstreamReq.Header.Del(openAIWSTurnStateHeader)
+	}
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {

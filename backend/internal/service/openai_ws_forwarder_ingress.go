@@ -331,12 +331,15 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			normalized = next
 		}
 		accountIdentitySourceRaw := append([]byte(nil), normalized...)
-		accountScopedPayload, accountScoped, scopeErr := applyCodexAccountIdentityClientMetadataRaw(normalized, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c))
-		if scopeErr != nil {
-			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket identity metadata", scopeErr)
-		}
-		if accountScoped {
-			normalized = accountScopedPayload
+		// Relay turns may still take the HTTP bridge. Scope them only at dispatch.
+		if !account.isOpenAIRelay() {
+			accountScopedPayload, accountScoped, scopeErr := applyCodexAccountIdentityClientMetadataRaw(normalized, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c))
+			if scopeErr != nil {
+				return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket identity metadata", scopeErr)
+			}
+			if accountScoped {
+				normalized = accountScopedPayload
+			}
 		}
 		if responsesLite {
 			litePayload, _, liteErr := normalizeOpenAIResponsesLitePayloadForAccount(normalized, account)
@@ -1112,7 +1115,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		turnStart := time.Now()
 		wroteDownstream := false
-		upstreamPayload := payload
+		upstreamPayload, relayErr := prepareOpenAIRelayBody(c, account, payload)
+		if relayErr != nil {
+			return nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, openAIServiceErrorMessage, relayErr)
+		}
 		if account.UsesOpenAICodexProtocol() {
 			// 与 HTTP 路径 applyCodexOAuthTransform 对齐：codex 后端只收列表形式的 input，
 			// 字符串会被以 "Input must be a list" 拒绝。只改发往原生上游 WS 的副本，
@@ -1129,7 +1135,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		if err := s.preflightOpenAIPrice(ctx, account, sentModel, originalModel); err != nil {
 			return nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, err.Error(), err)
 		}
-		purchase := newOpenAIWSPurchase(c, account, originalModel, sentModel, len(upstreamPayload))
+		purchase := newOpenAIWSPurchase(c, account, originalModel, sentModel, upstreamPayload)
 		defer func() {
 			purchase.meter = responseModelObserver.meter
 			outcome, outcomeErr = s.finishOpenAIPurchase(ctx, purchase, outcome, outcomeErr)

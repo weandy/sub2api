@@ -344,7 +344,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 
 	purchase := openAIPurchaseFromContext(ctx)
 	if purchase != nil {
-		*purchase = *newOpenAIWSPurchase(c, account, originalModel, mappedModel, resolvePayloadBytes())
+		*purchase = *newOpenAIWSPurchase(c, account, originalModel, mappedModel, payloadAsJSONBytes(payload))
 		defer func() { purchase.meter = responseModelObserver.meter }()
 	}
 	if err := lease.WriteJSONWithContextTimeout(ctx, payload, s.openAIWSWriteTimeout()); err != nil {

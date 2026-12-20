@@ -3,6 +3,7 @@ package service
 import (
 	"net/http"
 	"regexp"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -101,13 +102,58 @@ func publicOpenAIError(body []byte, status int) openAIPublicError {
 	return out
 }
 
-// isOpenAIDeterministicClientError 判断上游状态码是否表示「请求本身非法」。
-//
-// 只认 400：同一份请求体换任何账号、重试多少次都会得到同样的结果。
-//   - 401/402/403 是网关运营方的凭据/账单问题，继续包成 502，不向客户端暴露上游账号状态。
-//   - 404/405 既可能是模型不存在，也可能是上游 base_url 配错，同属运营方问题，保持现状。
-//   - 429 已有独立分支映射成 429。
-//   - 413 在更上面就按 request-body-too-large 走 failover 了。
+// Inspect only the error envelope. Request echoes may contain relay markers
+// in model names, prompts or arbitrary metadata.
+func openAIRelayErrorFields(body []byte) (typ, code, param, message string) {
+	if !gjson.ValidBytes(body) {
+		return "", "", "", strings.ToLower(string(body))
+	}
+	root := gjson.ParseBytes(body)
+	e := root.Get("response.error")
+	if !e.Exists() {
+		e = root.Get("error")
+	}
+	if !e.Exists() {
+		e = root
+	}
+	if e.Type == gjson.String {
+		return "", "", "", strings.ToLower(e.String())
+	}
+	field := func(key string) string {
+		v := e.Get(key)
+		if v.Type != gjson.String {
+			return ""
+		}
+		return strings.ToLower(strings.TrimSpace(v.String()))
+	}
+	return field("type"), field("code"), field("param"), field("message")
+}
+
+var openAIRelayChannelMarker = regexp.MustCompile(`\b(no_available_channel|channel_not_found|channel_unavailable|service_unavailable)\b|无可用渠道|当前分组上游负载|渠道不可用`)
+var openAIRelayOperationMarker = regexp.MustCompile(`\b(new_api_error|one_api_error|insufficient_user_quota|distributor|upstream_error)\b|余额不足|额度不足|配额不足|令牌额度`)
+var openAIClientRejectionMarker = regexp.MustCompile(`context_length_exceeded|context_too_large|content[ _-]?(policy|filter)|safety|moderation|cyber_policy|misalignment_policy|new_sensitive|` +
+	`invalid_(prompt|image|json|function|tool|encrypted)|thinking_signature_invalid|previous_response_not_found|string_too_long|array_above_max_length|` +
+	`(?:invalid|unsupported|unknown|missing|required|unrecognized)[ _-](?:required[ _-])?(?:parameter|argument|value|type|field)|参数错误|无效参数|内容安全`)
+
+func isOpenAIRelayChannelRejection(body []byte) bool {
+	typ, code, param, message := openAIRelayErrorFields(body)
+	fields := typ + " " + code + " " + message
+	return param == "" && !openAIClientRejectionMarker.MatchString(fields) && openAIRelayChannelMarker.MatchString(fields)
+}
+
+func isOpenAIRelayOperational400(status int, body []byte) bool {
+	if status != http.StatusBadRequest {
+		return false
+	}
+	typ, code, param, message := openAIRelayErrorFields(body)
+	fields := typ + " " + code + " " + message
+	if param != "" || openAIClientRejectionMarker.MatchString(fields) || isOpenAIContextWindowError(message, body) {
+		return false
+	}
+	return openAIRelayChannelMarker.MatchString(fields) || openAIRelayOperationMarker.MatchString(fields)
+}
+
+// The status-only fallback runs after account-specific operational errors.
 func isOpenAIDeterministicClientError(statusCode int) bool {
 	return statusCode == http.StatusBadRequest
 }

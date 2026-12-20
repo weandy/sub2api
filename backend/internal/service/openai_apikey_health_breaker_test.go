@@ -84,7 +84,7 @@ func TestClassifyOpenAIAPIKeyHealthFailureExclusions(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, _, eligible := classifyOpenAIAPIKeyHealthFailure(tt.err)
+			_, _, eligible := classifyOpenAIAPIKeyHealthFailure(nil, tt.err)
 			require.Equal(t, tt.eligible, eligible)
 		})
 	}

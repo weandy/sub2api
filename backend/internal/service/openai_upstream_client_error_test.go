@@ -289,6 +289,22 @@ func TestIsOpenAIDeterministicClientError(t *testing.T) {
 	}
 }
 
+func TestOpenAIRelayOperational400Classification(t *testing.T) {
+	for _, body := range []string{
+		`{"error":{"type":"new_api_error","message":"余额不足"}}`,
+		`{"error":{"code":"no_available_channel"}}`,
+	} {
+		require.True(t, isOpenAIRelayOperational400(http.StatusBadRequest, []byte(body)))
+	}
+	for _, body := range []string{
+		`{"error":{"code":"context_length_exceeded"}}`,
+		`{"error":{"code":"invalid_parameter"}}`,
+		`{"error":{"type":"content_policy_violation"}}`,
+	} {
+		require.False(t, isOpenAIRelayOperational400(http.StatusBadRequest, []byte(body)))
+	}
+}
+
 func TestWriteOpenAIUpstreamClientError_PayloadShape(t *testing.T) {
 	cases := []struct {
 		name        string

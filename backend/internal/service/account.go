@@ -1657,6 +1657,19 @@ func (a *Account) IsOpenAIApiKey() bool {
 	return a.IsOpenAI() && a.Type == AccountTypeAPIKey
 }
 
+// IsOpenAIStatelessOnly reports whether a relay accepts only self-contained turns.
+func (a *Account) IsOpenAIStatelessOnly() bool {
+	return a != nil && a.IsOpenAIApiKey() && a.getExtraBool("stateless_only")
+}
+
+func (a *Account) isOpenAIRelay() bool {
+	if a == nil || !a.IsOpenAIApiKey() {
+		return false
+	}
+	baseURL := strings.TrimSpace(a.GetCredential("base_url"))
+	return a.IsPoolMode() || a.IsOpenAIStatelessOnly() || (baseURL != "" && !isOfficialOpenAIModelsBaseURL(baseURL))
+}
+
 // GetOpenAIBaseURL 解析 OpenAI 协议族账号的上游 base_url。
 // 适用 openai、国产 OpenAI 兼容供应商（kimi/zhipu/deepseek）、OpenCode Go 与
 // Ollama Cloud；grok 走 GetGrokBaseURL，此处对 grok 返回 "" 以保持原有行为。

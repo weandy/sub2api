@@ -212,6 +212,7 @@ func (s *OpenAIGatewayService) buildNativeAnthropicUpstreamRequest(
 		return nil, nil, err
 	}
 
+	meterOpenAIInput(ctx, body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, err

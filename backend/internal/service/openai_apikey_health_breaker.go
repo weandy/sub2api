@@ -19,7 +19,12 @@ func isOpenAIAPIKeyHealthBreakerAccount(account *Account) bool {
 	return account != nil && account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey && account.IsPoolMode()
 }
 
-func classifyOpenAIAPIKeyHealthFailure(err error) (int, []byte, bool) {
+func isOpenAIPoolAccessFailure(account *Account, status int, body []byte) bool {
+	return isOpenAIAPIKeyHealthBreakerAccount(account) && (status == http.StatusUnauthorized ||
+		status == http.StatusPaymentRequired || isOpenAIUpstreamAccessStateError("", body))
+}
+
+func classifyOpenAIAPIKeyHealthFailure(account *Account, err error) (int, []byte, bool) {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return 0, nil, false
 	}
@@ -28,11 +33,16 @@ func classifyOpenAIAPIKeyHealthFailure(err error) (int, []byte, bool) {
 	if errors.As(err, &failoverErr) {
 		// These failures already have dedicated recovery/state handling or are not
 		// attributable to the selected account.
-		if failoverErr.IsCredentialFailure() ||
-			failoverErr.RequestScopedTransient ||
-			failoverErr.RetryableOnSameAccount ||
+		if failoverErr.RequestScopedTransient ||
 			failoverErr.Scope == GatewayFailureScopeRequest ||
 			failoverErr.Scope == GatewayFailureScopeProvider {
+			return failoverErr.StatusCode, failoverErr.ResponseBody, false
+		}
+		if isOpenAIPoolAccessFailure(account, failoverErr.StatusCode, failoverErr.ResponseBody) ||
+			(account != nil && account.isOpenAIRelay() && isOpenAIRelayOperational400(failoverErr.StatusCode, failoverErr.ResponseBody)) {
+			return failoverErr.StatusCode, failoverErr.ResponseBody, true
+		}
+		if failoverErr.IsCredentialFailure() || (failoverErr.RetryableOnSameAccount && account.GetPoolModeRetryCount() > 0) {
 			return failoverErr.StatusCode, failoverErr.ResponseBody, false
 		}
 		if failoverErr.StatusCode == http.StatusTooManyRequests || failoverErr.StatusCode >= http.StatusInternalServerError {
@@ -51,11 +61,11 @@ func classifyOpenAIAPIKeyHealthFailure(err error) (int, []byte, bool) {
 }
 
 func (s *RateLimitService) ObserveOpenAIAPIKeyHealthFailure(ctx context.Context, account *Account, upstreamErr error) bool {
-	if s == nil || s.openAIAPIKeyHealth == nil || s.settingService == nil || s.accountRepo == nil || !isOpenAIAPIKeyHealthBreakerAccount(account) {
+	if s == nil || s.openAIAPIKeyHealth == nil || s.settingService == nil || s.accountRepo == nil || account == nil || !account.IsOpenAIApiKey() {
 		return false
 	}
-	statusCode, responseBody, eligible := classifyOpenAIAPIKeyHealthFailure(upstreamErr)
-	if !eligible {
+	statusCode, responseBody, eligible := classifyOpenAIAPIKeyHealthFailure(account, upstreamErr)
+	if !eligible || (!account.IsPoolMode() && !isOpenAIRelayOperational400(statusCode, responseBody)) {
 		return false
 	}
 	settings, err := s.settingService.GetOpenAIAPIKeyHealthBreakerSettings(ctx)

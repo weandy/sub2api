@@ -68,6 +68,8 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return
 	}
+	c.Request = c.Request.WithContext(service.WithOpenAIStatefulRequest(c.Request.Context(), gjson.GetBytes(body, "store").Bool() ||
+		strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String()) != ""))
 
 	modelResult := gjson.GetBytes(body, "model")
 	if !modelResult.Exists() || modelResult.Type != gjson.String || modelResult.String() == "" {

@@ -44,7 +44,7 @@ func TestResponsesSolToolsCapabilityFailover(t *testing.T) {
 				require.True(t, failover.ShouldRetryNextAccount())
 				require.False(t, failover.RetryableOnSameAccount)
 				require.False(t, failover.ShouldReportAccountScheduleFailure())
-				_, _, healthFailure := classifyOpenAIAPIKeyHealthFailure(failover)
+				_, _, healthFailure := classifyOpenAIAPIKeyHealthFailure(nil, failover)
 				require.False(t, healthFailure)
 				require.False(t, c.Writer.Written(), "another account must still be able to answer")
 				require.Empty(t, rec.Body.String())

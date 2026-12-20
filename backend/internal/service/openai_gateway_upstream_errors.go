@@ -278,6 +278,9 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 	if isOpenAIContextWindowError(upstreamMsg, upstreamBody) {
 		return false
 	}
+	if account != nil && account.isOpenAIRelay() && isOpenAIRelayOperational400(statusCode, upstreamBody) {
+		return true
+	}
 	if isOpenAIHTTPUpstreamAccessStateError(statusCode, upstreamMsg, upstreamBody) {
 		return true
 	}
@@ -415,6 +418,12 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 	shouldDisable bool,
 	retryableOnSameAccount bool,
 ) *UpstreamFailoverError {
+	if account != nil && account.isOpenAIRelay() && isOpenAIRelayOperational400(statusCode, responseBody) {
+		return &UpstreamFailoverError{
+			StatusCode: statusCode, ResponseBody: responseBody, ResponseHeaders: responseHeaders.Clone(),
+			Reason: OpenAIRelayOperationalReason, Scope: GatewayFailureScopeAccount, NextAccountAction: NextAccountRetry,
+		}
+	}
 	switch classifyOpenCodeFailure(account, statusCode, responseBody) {
 	case openCodeCapacity:
 		delay, allowed := openCodeCapacityRetryDelay(responseHeaders, responseBody, time.Now())
@@ -455,6 +464,7 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 }
 
 const (
+	OpenAIRelayOperationalReason                 = GatewayFailureReason("openai_relay_operational")
 	openAIUpstreamAccessUnavailableClientMessage = "Upstream access is temporarily unavailable, please retry later"
 	// OpenAIUpstreamAccessStateReason marks a provider credential whose
 	// account, workspace, or organization is unavailable.

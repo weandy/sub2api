@@ -64,6 +64,14 @@ func TestCodexRequestBodyIdentityNamespaceIsStablePerOAuthAccount(t *testing.T) 
 	}
 }
 
+func TestOpenAIRelayAPIKeyIdentityNamespaceIsStableAndDistinct(t *testing.T) {
+	a := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "relay-a", "base_url": "https://relay.example"}}
+	b := &Account{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "relay-b", "base_url": "https://relay.example"}}
+	first := isolateOpenAIUpstreamSessionID(7, a, "same")
+	require.Equal(t, first, isolateOpenAIUpstreamSessionID(7, a, "same"))
+	require.NotEqual(t, first, isolateOpenAIUpstreamSessionID(7, b, "same"))
+}
+
 func TestCodexAccountIdentityNamespaceUsesStableCredentialSource(t *testing.T) {
 	firstRow := &Account{ID: 8, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"chatgpt_account_id": "shared-upstream-account"}}
 	secondRow := &Account{ID: 19, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"chatgpt_account_id": "shared-upstream-account"}}

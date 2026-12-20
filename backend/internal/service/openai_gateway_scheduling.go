@@ -21,6 +21,17 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+type openAIStatefulRequestContextKey struct{}
+
+func WithOpenAIStatefulRequest(ctx context.Context, stateful bool) context.Context {
+	return context.WithValue(ctx, openAIStatefulRequestContextKey{}, stateful)
+}
+
+func openAIStatefulRequest(ctx context.Context) bool {
+	value, _ := ctx.Value(openAIStatefulRequestContextKey{}).(bool)
+	return value
+}
+
 const (
 	openCodeSessionAffinityHeader = "X-Session-Affinity"
 	openCodeSessionIDHeader       = "X-Session-Id"
