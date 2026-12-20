@@ -235,6 +235,7 @@ func TestOpenAIResponsesWebSocketV2PassthroughNonCyberTurnAllowsFollowup(t *test
 	gin.SetMode(gin.TestMode)
 
 	upstreamDone := make(chan struct{})
+	firstUpstreamFrame := make(chan []byte, 1)
 	secondUpstreamFrame := make(chan []byte, 1)
 	upstreamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(upstreamDone)
@@ -243,9 +244,10 @@ func TestOpenAIResponsesWebSocketV2PassthroughNonCyberTurnAllowsFollowup(t *test
 		defer func() { _ = conn.CloseNow() }()
 
 		readCtx, cancelRead := context.WithTimeout(r.Context(), 3*time.Second)
-		_, _, err = conn.Read(readCtx)
+		_, first, err := conn.Read(readCtx)
 		cancelRead()
 		require.NoError(t, err)
+		firstUpstreamFrame <- append([]byte(nil), first...)
 
 		firstCompleted := []byte(`{"type":"response.completed","response":{"id":"resp_non_cyber_handler_turn_1","model":"gpt-5.1","usage":{"input_tokens":2,"output_tokens":1}}}`)
 		writeCtx, cancelWrite := context.WithTimeout(r.Context(), 3*time.Second)
@@ -318,9 +320,21 @@ func TestOpenAIResponsesWebSocketV2PassthroughNonCyberTurnAllowsFollowup(t *test
 	case <-time.After(3 * time.Second):
 		t.Fatal("non-cyber upstream websocket did not exit")
 	}
+	var firstKey string
+	select {
+	case first := <-firstUpstreamFrame:
+		firstKey = gjson.GetBytes(first, "prompt_cache_key").String()
+		require.NotEmpty(t, firstKey)
+		require.NotEqual(t, "non-cyber-session-1", firstKey)
+	default:
+		t.Fatal("non-cyber first turn did not reach upstream")
+	}
 	select {
 	case second := <-secondUpstreamFrame:
-		require.JSONEq(t, secondPayload, string(second))
+		require.Equal(t, "response.create", gjson.GetBytes(second, "type").String())
+		require.Equal(t, "gpt-5.1", gjson.GetBytes(second, "model").String())
+		require.Equal(t, "follow-up", gjson.GetBytes(second, "input").String())
+		require.Equal(t, firstKey, gjson.GetBytes(second, "prompt_cache_key").String())
 	default:
 		t.Fatal("non-cyber follow-up did not reach upstream")
 	}
