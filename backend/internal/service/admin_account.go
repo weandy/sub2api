@@ -1266,6 +1266,17 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 			}
 		}
 	}
+	if err := ValidateCacheReadBillingMultiplierExtra(updates); err != nil {
+		return err
+	}
+	if rawModels, exists := updates[CacheReadBillingModelsExtraKey]; exists {
+		models, _ := parseAccountCacheReadBillingModels(rawModels)
+		if models == nil {
+			models = []string{}
+		}
+		updates = maps.Clone(updates)
+		updates[CacheReadBillingModelsExtraKey] = models
+	}
 	if len(updates) == 0 {
 		return nil
 	}

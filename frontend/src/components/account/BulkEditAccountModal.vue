@@ -993,21 +993,30 @@
         />
         <p class="input-hint">{{ t('admin.accounts.cacheReadBillingMultiplierHint') }}</p>
         <div class="mt-3">
-          <label
-            id="bulk-edit-cache-read-models-label"
-            class="input-label"
-            for="bulk-edit-cache-read-models"
-          >
-            {{ t('admin.accounts.cacheReadBillingModels') }}
-          </label>
+          <div class="mb-2 flex items-center justify-between">
+            <label
+              id="bulk-edit-cache-read-models-label"
+              class="input-label mb-0"
+              for="bulk-edit-cache-read-models-enabled"
+            >
+              {{ t('admin.accounts.cacheReadBillingModels') }}
+            </label>
+            <input
+              v-model="enableCacheReadBillingModels"
+              id="bulk-edit-cache-read-models-enabled"
+              type="checkbox"
+              aria-controls="bulk-edit-cache-read-models"
+              class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+            />
+          </div>
           <input
             v-model="cacheReadBillingModels"
             id="bulk-edit-cache-read-models"
             type="text"
-            :disabled="!enableCacheReadBillingMultiplier"
+            :disabled="!enableCacheReadBillingModels"
             :placeholder="t('admin.accounts.cacheReadBillingModelsPlaceholder')"
             class="input"
-            :class="!enableCacheReadBillingMultiplier && 'cursor-not-allowed opacity-50'"
+            :class="!enableCacheReadBillingModels && 'cursor-not-allowed opacity-50'"
             aria-labelledby="bulk-edit-cache-read-models-label"
           />
           <p class="input-hint">{{ t('admin.accounts.cacheReadBillingModelsHint') }}</p>
@@ -1893,6 +1902,7 @@ const enableLoadFactor = ref(false)
 const enablePriority = ref(false)
 const enableRateMultiplier = ref(false)
 const enableCacheReadBillingMultiplier = ref(false)
+const enableCacheReadBillingModels = ref(false)
 const enableStatus = ref(false)
 const enableGroups = ref(false)
 const enableOpenAIPassthrough = ref(false)
@@ -2233,8 +2243,11 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     const val = Number(cacheReadBillingMultiplier.value)
     if (Number.isFinite(val) && val > 0 && val <= 100) {
       ensureExtra().cache_read_billing_multiplier = val
-      ensureExtra().cache_read_billing_models = parseCacheReadBillingModelsInput(cacheReadBillingModels.value)
     }
+  }
+
+  if (enableCacheReadBillingModels.value) {
+    ensureExtra().cache_read_billing_models = parseCacheReadBillingModelsInput(cacheReadBillingModels.value)
   }
 
   if (enableStatus.value) {
@@ -2537,6 +2550,7 @@ const handleSubmit = async () => {
     enablePriority.value ||
     enableRateMultiplier.value ||
     enableCacheReadBillingMultiplier.value ||
+    enableCacheReadBillingModels.value ||
     enableStatus.value ||
     enableGroups.value ||
     enableOpenAIWSMode.value ||
@@ -2554,6 +2568,14 @@ const handleSubmit = async () => {
   if (!hasAnyFieldEnabled) {
     appStore.showError(t('admin.accounts.bulkEdit.noFieldsSelected'))
     return
+  }
+
+  if (enableCacheReadBillingMultiplier.value) {
+    const val = Number(cacheReadBillingMultiplier.value)
+    if (!Number.isFinite(val) || val <= 0 || val > 100) {
+      appStore.showError(t('admin.accounts.cacheReadBillingMultiplierHint'))
+      return
+    }
   }
 
   // base_url 现在也会作用于 Grok OAuth 订阅账号的转发端点；坏值会让请求期
@@ -2687,6 +2709,7 @@ watch(
       enablePriority.value = false
       enableRateMultiplier.value = false
       enableCacheReadBillingMultiplier.value = false
+      enableCacheReadBillingModels.value = false
       enableStatus.value = false
       enableGroups.value = false
       enableOpenAIPassthrough.value = false

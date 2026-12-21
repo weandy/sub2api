@@ -1356,4 +1356,56 @@ describe('BulkEditAccountModal', () => {
     })
     wrapper.unmount()
   })
+
+  it('批量编辑缓存读取扣费倍率与生效模型应独立勾选，且非法倍率显式拦截报错', async () => {
+    const wrapper = mountModal()
+
+    // 1. 只勾选倍率，不勾选生效模型：绝不附带 cache_read_billing_models，避免误清已有模型限制
+    vi.mocked(adminAPI.accounts.bulkUpdate).mockClear()
+    showError.mockClear()
+    await wrapper.get('#bulk-edit-cache-read-multiplier-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-cache-read-multiplier').setValue('1.5')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(showError).not.toHaveBeenCalled()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: {
+        cache_read_billing_multiplier: 1.5
+      }
+    })
+
+    // 2. 非法倍率（如 0）必须显式报错且阻断提交
+    vi.mocked(adminAPI.accounts.bulkUpdate).mockClear()
+    showError.mockClear()
+    await wrapper.get('#bulk-edit-cache-read-multiplier').setValue('0')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(showError).toHaveBeenCalledWith('admin.accounts.cacheReadBillingMultiplierHint')
+    expect(adminAPI.accounts.bulkUpdate).not.toHaveBeenCalled()
+
+    // 3. 取消勾选倍率，仅勾选生效模型：先设通配，再留空清空限制
+    vi.mocked(adminAPI.accounts.bulkUpdate).mockClear()
+    showError.mockClear()
+    await wrapper.get('#bulk-edit-cache-read-multiplier-enabled').setValue(false)
+    await wrapper.get('#bulk-edit-cache-read-models-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-cache-read-models').setValue(' GPT-6*, gpt-6*, claude-opus-4* ')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: {
+        cache_read_billing_models: ['gpt-6*', 'claude-opus-4*']
+      }
+    })
+
+    vi.mocked(adminAPI.accounts.bulkUpdate).mockClear()
+    await wrapper.get('#bulk-edit-cache-read-models').setValue('')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: {
+        cache_read_billing_models: []
+      }
+    })
+    wrapper.unmount()
+  })
 })
