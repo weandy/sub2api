@@ -116,7 +116,7 @@ jobs:
         id: patch
         env:
           UPSTREAM_TAG: ${{ needs.plan.outputs.tag }}
-          PATCH_BASE_SHA: 'bbdd6de93857a7c3c1a678488f9a963ba4406896'
+          PATCH_BASE_SHA: 'eb78a3370021d777dba47b3c5774e8165c49eea3'
         run: |
           set -euo pipefail
           git -C hotfix-repo diff --binary "${PATCH_BASE_SHA}" HEAD -- backend/ frontend/ > "$RUNNER_TEMP/gpt62-hotfix.patch"

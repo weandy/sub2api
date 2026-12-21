@@ -437,8 +437,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			terminal.ObserveDataLine(trimmedPayload)
 			if trimmedPayload != "[DONE]" {
 				data := []byte(payload)
-				kind := gjson.Get(payload, "type").Str
+				kind := strings.TrimSpace(gjson.Get(payload, "type").Str)
 				observer.ObserveOpenAI(data, kind)
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, data, requestID)
 				if errorEvent || !gjson.Valid(trimmedPayload) || kind == "error" || kind == "response.failed" || openAIResponsesCompletedHasError(data) {
 					markOpenAICyberPolicyEvent(c, data, http.StatusOK, &usage)
 					msg := s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", data, extractOpenAISSEErrorMessage(data))
@@ -654,6 +655,7 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 		observer = beginUpstreamResponseModelObservation(c)
 	}
 	observer.ObserveOpenAI(respBody, strings.TrimSpace(gjson.GetBytes(respBody, "type").String()))
+	MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, requestID)
 	if openAIResponseIsError(respBody) {
 		return nil, s.rejectOpenAIErrorBody(c, resp, account, respBody)
 	}

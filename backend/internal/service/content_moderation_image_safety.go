@@ -150,9 +150,9 @@ func (s *ContentModerationService) RecordImageSafetyEvent(ctx context.Context, i
 		Flagged:         true,
 		HighestCategory: ContentModerationActionImageSafety,
 		HighestScore:    1.0,
-		InputExcerpt:    trimRunes(redactContentModerationSecrets(prompt), maxModerationExcerptRunes),
+		InputExcerpt:    trimRunes(redactContentModerationSecrets(strings.TrimSpace(prompt)), maxFlaggedModerationExcerptRunes),
 		EncryptedInput:  s.encryptLogInput("image_prompt", prompt),
-		Error:           trimRunes(redactContentModerationSecrets(redactModerationCredentials(formatImageSafetyUpstreamDetail(in))), maxModerationExcerptRunes*4),
+		Error:           trimRunes(redactContentModerationSecrets(redactModerationCredentials(formatImageSafetyUpstreamDetail(in))), maxFlaggedModerationExcerptRunes),
 	}
 	if err := s.repo.CreateLog(ctx, log); err != nil {
 		slog.Warn("content_moderation.image_safety_create_log_failed", "user_id", in.UserID)
