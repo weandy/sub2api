@@ -2038,6 +2038,17 @@
           data-testid="account-cache-read-billing-multiplier"
         />
         <p class="input-hint">{{ t('admin.accounts.cacheReadBillingMultiplierHint') }}</p>
+        <div class="mt-3">
+          <label class="input-label">{{ t('admin.accounts.cacheReadBillingModels') }}</label>
+          <input
+            v-model="cacheReadBillingModelsInput"
+            type="text"
+            :placeholder="t('admin.accounts.cacheReadBillingModelsPlaceholder')"
+            class="input"
+            data-testid="account-cache-read-billing-models"
+          />
+          <p class="input-hint">{{ t('admin.accounts.cacheReadBillingModelsHint') }}</p>
+        </div>
       </div>
       <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <label class="input-label">{{ t('admin.accounts.expiresAt') }}</label>
@@ -4810,12 +4821,32 @@ const form = reactive({
 })
 
 const cacheReadBillingMultiplierInput = ref<string>('')
+const cacheReadBillingModelsInput = ref<string>('')
 const readCacheReadBillingMultiplier = (extra: Record<string, unknown> | null | undefined): string => {
   const raw = extra?.cache_read_billing_multiplier
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0 && raw !== 1) {
     return String(raw)
   }
   return ''
+}
+const parseCacheReadBillingModelsInput = (raw: string): string[] => {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const part of raw.split(/[,，;；\n]+/)) {
+    const trimmed = part.trim().toLowerCase()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  return out
+}
+const readCacheReadBillingModels = (extra: Record<string, unknown> | null | undefined): string => {
+  const raw = extra?.cache_read_billing_models
+  if (!Array.isArray(raw)) return ''
+  const normalized = parseCacheReadBillingModelsInput(
+    raw.filter((item): item is string => typeof item === 'string').join(',')
+  )
+  return normalized.join(', ')
 }
 
 const handleUpstreamBillingRateSyncChange = (enabled: boolean) => {
@@ -4942,6 +4973,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   form.priority = newAccount.priority
   form.rate_multiplier = newAccount.rate_multiplier ?? 1
   cacheReadBillingMultiplierInput.value = readCacheReadBillingMultiplier(newAccount.extra as Record<string, unknown> | undefined)
+  cacheReadBillingModelsInput.value = readCacheReadBillingModels(newAccount.extra as Record<string, unknown> | undefined)
   form.status = (newAccount.status === 'active' || newAccount.status === 'inactive' || newAccount.status === 'error')
     ? newAccount.status
     : 'active'
@@ -6889,24 +6921,39 @@ const handleSubmit = async () => {
       updatePayload.extra = newExtra
     }
 
-    // 账号级缓存读取扣费倍率：仅在改动时写回 extra，留空或填 1 清除键恢复默认 1x。
+    // 账号级缓存读取扣费倍率与生效模型：仅在改动时写回 extra，留空或填 1 清除键恢复默认 1x。
     const rawCacheMult = String(cacheReadBillingMultiplierInput.value ?? '').trim()
     const savedCacheMult = readCacheReadBillingMultiplier(props.account.extra as Record<string, unknown> | undefined)
-    if (rawCacheMult !== savedCacheMult) {
+    const parsedCacheModels = parseCacheReadBillingModelsInput(String(cacheReadBillingModelsInput.value ?? ''))
+    const savedCacheModels = parseCacheReadBillingModelsInput(
+      readCacheReadBillingModels(props.account.extra as Record<string, unknown> | undefined)
+    )
+    const cacheMultChanged = rawCacheMult !== savedCacheMult
+    const cacheModelsChanged = parsedCacheModels.join(',') !== savedCacheModels.join(',')
+    if (cacheMultChanged || cacheModelsChanged) {
       const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
       const newExtra: Record<string, unknown> = { ...currentExtra }
-      if (!rawCacheMult) {
-        delete newExtra.cache_read_billing_multiplier
-      } else {
-        const parsed = Number(rawCacheMult)
-        if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 100) {
-          appStore.showError(t('admin.accounts.cacheReadBillingMultiplierHint'))
-          return
-        }
-        if (parsed === 1) {
+      if (cacheMultChanged) {
+        if (!rawCacheMult) {
           delete newExtra.cache_read_billing_multiplier
         } else {
-          newExtra.cache_read_billing_multiplier = parsed
+          const parsed = Number(rawCacheMult)
+          if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 100) {
+            appStore.showError(t('admin.accounts.cacheReadBillingMultiplierHint'))
+            return
+          }
+          if (parsed === 1) {
+            delete newExtra.cache_read_billing_multiplier
+          } else {
+            newExtra.cache_read_billing_multiplier = parsed
+          }
+        }
+      }
+      if (cacheModelsChanged) {
+        if (parsedCacheModels.length === 0) {
+          delete newExtra.cache_read_billing_models
+        } else {
+          newExtra.cache_read_billing_models = parsedCacheModels
         }
       }
       updatePayload.extra = newExtra

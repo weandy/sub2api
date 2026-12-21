@@ -158,3 +158,103 @@ func TestBillingService_CacheReadMultiplier_LongContextTakesMaxNoDoubleStack(t *
 	require.NoError(t, err)
 	require.InDelta(t, lcOnly.CacheReadCost*1.5, lcAnd3x.CacheReadCost, 1e-12)
 }
+
+func TestAccountCacheReadBillingMultiplierForModel(t *testing.T) {
+	oauthAll := &Account{
+		Type: AccountTypeOAuth,
+		Extra: map[string]any{
+			CacheReadBillingMultiplierExtraKey: 2.0,
+		},
+	}
+	require.InDelta(t, 2.0, oauthAll.CacheReadBillingMultiplierForModel("gpt-6.3-astra"), 1e-9)
+	require.InDelta(t, 2.0, oauthAll.CacheReadBillingMultiplierForModel("gpt-5.6-sol"), 1e-9)
+
+	oauthGPT6Only := &Account{
+		Type: AccountTypeOAuth,
+		Extra: map[string]any{
+			CacheReadBillingMultiplierExtraKey: 2.0,
+			CacheReadBillingModelsExtraKey:     []any{"gpt-6*"},
+		},
+	}
+	for _, matched := range []string{
+		"gpt-6-astra",
+		"gpt-6-sol",
+		"gpt-6-luna",
+		"gpt-6.1-sol",
+		"gpt-6.2-sol",
+		"gpt-6.2-astra",
+		"gpt-6.3-astra",
+		"GPT-6.3-ASTRA",
+	} {
+		require.InDelta(t, 2.0, oauthGPT6Only.CacheReadBillingMultiplierForModel(matched), 1e-9, "expected 2x for %s", matched)
+	}
+	for _, unmatched := range []string{
+		"gpt-5.6-sol",
+		"gpt-5.6-luna",
+		"gpt-5.4",
+		"claude-sonnet-4-5",
+		"",
+	} {
+		require.InDelta(t, 1.0, oauthGPT6Only.CacheReadBillingMultiplierForModel(unmatched), 1e-9, "expected 1x for %s", unmatched)
+	}
+
+	// Empty slice clears model restriction and applies to all models (bulk-update compatibility).
+	oauthClearedModels := &Account{
+		Type: AccountTypeOAuth,
+		Extra: map[string]any{
+			CacheReadBillingMultiplierExtraKey: 2.0,
+			CacheReadBillingModelsExtraKey:     []string{},
+		},
+	}
+	require.InDelta(t, 2.0, oauthClearedModels.CacheReadBillingMultiplierForModel("gpt-5.6-sol"), 1e-9)
+
+	// Multiple patterns including exact and middle wildcard.
+	oauthMulti := &Account{
+		Type: AccountTypeOAuth,
+		Extra: map[string]any{
+			CacheReadBillingMultiplierExtraKey: 1.5,
+			CacheReadBillingModelsExtraKey:     "gpt-6*, claude-opus-4-6, *-astra",
+		},
+	}
+	require.InDelta(t, 1.5, oauthMulti.CacheReadBillingMultiplierForModel("gpt-6.2-sol"), 1e-9)
+	require.InDelta(t, 1.5, oauthMulti.CacheReadBillingMultiplierForModel("claude-opus-4-6"), 1e-9)
+	require.InDelta(t, 1.5, oauthMulti.CacheReadBillingMultiplierForModel("custom-astra"), 1e-9)
+	require.InDelta(t, 1.0, oauthMulti.CacheReadBillingMultiplierForModel("claude-sonnet-4-6"), 1e-9)
+}
+
+func TestNormalizeCacheReadBillingModelsExtra(t *testing.T) {
+	// Array input is trimmed, lowercased, deduplicated.
+	extra, err := normalizeCacheReadBillingMultiplierExtra(map[string]any{
+		CacheReadBillingMultiplierExtraKey: 2.0,
+		CacheReadBillingModelsExtraKey:     []any{" GPT-6* ", "gpt-6*", "gpt-6.3-astra", ""},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"gpt-6*", "gpt-6.3-astra"}, extra[CacheReadBillingModelsExtraKey])
+
+	// Comma/newline separated string input is also normalized to []string.
+	extra, err = normalizeCacheReadBillingMultiplierExtra(map[string]any{
+		CacheReadBillingMultiplierExtraKey: 2.0,
+		CacheReadBillingModelsExtraKey:     "gpt-6*,\n claude-opus-4*",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"gpt-6*", "claude-opus-4*"}, extra[CacheReadBillingModelsExtraKey])
+
+	// Empty array / empty string / nil removes the key to keep Extra clean.
+	for _, emptyVal := range []any{nil, "", " , ", []string{}, []any{"  "}} {
+		normalized, err := normalizeCacheReadBillingMultiplierExtra(map[string]any{
+			CacheReadBillingMultiplierExtraKey: 2.0,
+			CacheReadBillingModelsExtraKey:     emptyVal,
+		})
+		require.NoError(t, err)
+		_, exists := normalized[CacheReadBillingModelsExtraKey]
+		require.False(t, exists, "expected key removed for %#v", emptyVal)
+	}
+
+	// Invalid types rejected.
+	for _, bad := range []any{123, true, map[string]any{"a": 1}, []any{123}} {
+		_, err := normalizeCacheReadBillingMultiplierExtra(map[string]any{
+			CacheReadBillingModelsExtraKey: bad,
+		})
+		require.Error(t, err, "expected error for %#v", bad)
+	}
+}

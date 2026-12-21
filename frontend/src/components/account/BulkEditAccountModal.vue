@@ -992,6 +992,26 @@
           aria-labelledby="bulk-edit-cache-read-multiplier-label"
         />
         <p class="input-hint">{{ t('admin.accounts.cacheReadBillingMultiplierHint') }}</p>
+        <div class="mt-3">
+          <label
+            id="bulk-edit-cache-read-models-label"
+            class="input-label"
+            for="bulk-edit-cache-read-models"
+          >
+            {{ t('admin.accounts.cacheReadBillingModels') }}
+          </label>
+          <input
+            v-model="cacheReadBillingModels"
+            id="bulk-edit-cache-read-models"
+            type="text"
+            :disabled="!enableCacheReadBillingMultiplier"
+            :placeholder="t('admin.accounts.cacheReadBillingModelsPlaceholder')"
+            class="input"
+            :class="!enableCacheReadBillingMultiplier && 'cursor-not-allowed opacity-50'"
+            aria-labelledby="bulk-edit-cache-read-models-label"
+          />
+          <p class="input-hint">{{ t('admin.accounts.cacheReadBillingModelsHint') }}</p>
+        </div>
       </div>
 
       <!-- Status -->
@@ -1912,6 +1932,18 @@ const loadFactor = ref<number | null>(null)
 const priority = ref(1)
 const rateMultiplier = ref(1)
 const cacheReadBillingMultiplier = ref(1)
+const cacheReadBillingModels = ref('')
+const parseCacheReadBillingModelsInput = (raw: string): string[] => {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const part of raw.split(/[,，;；\n]+/)) {
+    const trimmed = part.trim().toLowerCase()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  return out
+}
 const status = ref<'active' | 'inactive'>('active')
 const groupIds = ref<number[]>([])
 const openaiPassthroughEnabled = ref(false)
@@ -2201,6 +2233,7 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     const val = Number(cacheReadBillingMultiplier.value)
     if (Number.isFinite(val) && val > 0 && val <= 100) {
       ensureExtra().cache_read_billing_multiplier = val
+      ensureExtra().cache_read_billing_models = parseCacheReadBillingModelsInput(cacheReadBillingModels.value)
     }
   }
 
@@ -2701,6 +2734,7 @@ watch(
       priority.value = 1
       rateMultiplier.value = 1
       cacheReadBillingMultiplier.value = 1
+      cacheReadBillingModels.value = ''
       status.value = 'active'
       groupIds.value = []
       openaiOAuthResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF

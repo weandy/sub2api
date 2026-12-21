@@ -85,6 +85,16 @@ const openAILongContextBillingEnabledKey = "openai_long_context_billing_enabled"
 // keeps the default catalog/channel cache-read price.
 const CacheReadBillingMultiplierExtraKey = "cache_read_billing_multiplier"
 
+// CacheReadBillingModelsExtraKey optionally restricts CacheReadBillingMultiplierExtraKey
+// to matching model patterns (case-insensitive, supports '*' wildcards such as "gpt-6*").
+// Empty/unset applies the multiplier to all models served by the account.
+const CacheReadBillingModelsExtraKey = "cache_read_billing_models"
+
+const (
+	maxCacheReadBillingModels             = 64
+	maxCacheReadBillingModelPatternLength = 128
+)
+
 // OpenAIIgnoreDefaultServiceTierDowngradeExtraKey opts an OpenAI API-key account
 // into treating terminal "default" response service_tier echoes as
 // non-authoritative (matching the private ChatGPT/Codex OAuth backend contract).
@@ -1633,6 +1643,129 @@ func (a *Account) CacheReadBillingMultiplier() float64 {
 		return 1.0
 	}
 	return mult
+}
+
+// CacheReadBillingModels returns the normalized list of model patterns that
+// CacheReadBillingMultiplier applies to. An empty slice means all models.
+func (a *Account) CacheReadBillingModels() []string {
+	if a == nil || a.Extra == nil {
+		return nil
+	}
+	raw, exists := a.Extra[CacheReadBillingModelsExtraKey]
+	if !exists || raw == nil {
+		return nil
+	}
+	models, ok := parseAccountCacheReadBillingModels(raw)
+	if !ok || len(models) == 0 {
+		return nil
+	}
+	return models
+}
+
+// CacheReadBillingMultiplierForModel returns the effective downstream cache-read
+// billing multiplier for the given billing model. When Extra[cache_read_billing_models]
+// is configured, the multiplier only applies if model matches at least one pattern;
+// otherwise it returns 1.0.
+func (a *Account) CacheReadBillingMultiplierForModel(model string) float64 {
+	mult := a.CacheReadBillingMultiplier()
+	if mult == 1.0 {
+		return 1.0
+	}
+	patterns := a.CacheReadBillingModels()
+	if len(patterns) == 0 {
+		return mult
+	}
+	cleanModel := strings.TrimSpace(model)
+	if cleanModel == "" {
+		return 1.0
+	}
+	for _, pattern := range patterns {
+		if matchCacheReadBillingModelPattern(pattern, cleanModel) {
+			return mult
+		}
+	}
+	return 1.0
+}
+
+func parseAccountCacheReadBillingModels(raw any) ([]string, bool) {
+	if raw == nil {
+		return nil, true
+	}
+	var items []string
+	switch v := raw.(type) {
+	case string:
+		items = strings.FieldsFunc(v, func(r rune) bool {
+			return r == ',' || r == ';' || r == '\n' || r == '\r'
+		})
+	case []string:
+		items = v
+	case []any:
+		items = make([]string, 0, len(v))
+		for _, elem := range v {
+			s, ok := elem.(string)
+			if !ok {
+				return nil, false
+			}
+			items = append(items, s)
+		}
+	default:
+		return nil, false
+	}
+	if len(items) == 0 {
+		return nil, true
+	}
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		norm := strings.ToLower(strings.TrimSpace(item))
+		if norm == "" {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	return out, true
+}
+
+func matchCacheReadBillingModelPattern(pattern, model string) bool {
+	p := strings.ToLower(strings.TrimSpace(pattern))
+	v := strings.ToLower(strings.TrimSpace(model))
+	if p == "" || v == "" {
+		return false
+	}
+	if p == "*" {
+		return true
+	}
+	if !strings.Contains(p, "*") {
+		return p == v
+	}
+	parts := strings.Split(p, "*")
+	if prefix := parts[0]; prefix != "" {
+		if !strings.HasPrefix(v, prefix) {
+			return false
+		}
+		v = v[len(prefix):]
+	}
+	if suffix := parts[len(parts)-1]; suffix != "" {
+		if !strings.HasSuffix(v, suffix) {
+			return false
+		}
+		v = v[:len(v)-len(suffix)]
+	}
+	for _, middle := range parts[1 : len(parts)-1] {
+		if middle == "" {
+			continue
+		}
+		idx := strings.Index(v, middle)
+		if idx < 0 {
+			return false
+		}
+		v = v[idx+len(middle):]
+	}
+	return true
 }
 
 func parseAccountCacheReadBillingMultiplier(raw any) (float64, bool) {

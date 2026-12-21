@@ -3431,6 +3431,17 @@
           data-testid="create-account-cache-read-billing-multiplier"
         />
         <p class="input-hint">{{ t('admin.accounts.cacheReadBillingMultiplierHint') }}</p>
+        <div class="mt-3">
+          <label class="input-label">{{ t('admin.accounts.cacheReadBillingModels') }}</label>
+          <input
+            v-model="cacheReadBillingModelsInput"
+            type="text"
+            :placeholder="t('admin.accounts.cacheReadBillingModelsPlaceholder')"
+            class="input"
+            data-testid="create-account-cache-read-billing-models"
+          />
+          <p class="input-hint">{{ t('admin.accounts.cacheReadBillingModelsHint') }}</p>
+        </div>
       </div>
       <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <label class="input-label">{{ t('admin.accounts.expiresAt') }}</label>
@@ -5412,6 +5423,18 @@ const form = reactive({
 })
 
 const cacheReadBillingMultiplierInput = ref<string>('')
+const cacheReadBillingModelsInput = ref<string>('')
+const parseCacheReadBillingModelsInput = (raw: string): string[] => {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const part of raw.split(/[,，;；\n]+/)) {
+    const trimmed = part.trim().toLowerCase()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  return out
+}
 
 // Helper to check if current type needs OAuth flow
 const isOAuthFlow = computed(() => {
@@ -5948,6 +5971,7 @@ const ensureAntigravityMixedChannelConfirmed = async (onConfirm: () => Promise<v
 }
 
 const submitCreateAccount = async (payload: CreateAccountRequest) => {
+  const cacheExtraPatch: Record<string, unknown> = {}
   const rawCacheMult = String(cacheReadBillingMultiplierInput.value ?? '').trim()
   if (rawCacheMult) {
     const parsed = Number(rawCacheMult)
@@ -5956,12 +5980,19 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
       return
     }
     if (parsed !== 1) {
-      payload = {
-        ...payload,
-        extra: {
-          ...(payload.extra || {}),
-          cache_read_billing_multiplier: parsed
-        }
+      cacheExtraPatch.cache_read_billing_multiplier = parsed
+    }
+  }
+  const parsedCacheModels = parseCacheReadBillingModelsInput(String(cacheReadBillingModelsInput.value ?? ''))
+  if (parsedCacheModels.length > 0) {
+    cacheExtraPatch.cache_read_billing_models = parsedCacheModels
+  }
+  if (Object.keys(cacheExtraPatch).length > 0) {
+    payload = {
+      ...payload,
+      extra: {
+        ...(payload.extra || {}),
+        ...cacheExtraPatch
       }
     }
   }
@@ -6032,6 +6063,7 @@ const resetForm = () => {
   form.priority = 1
   form.rate_multiplier = 1
   cacheReadBillingMultiplierInput.value = ''
+  cacheReadBillingModelsInput.value = ''
   form.group_ids = []
   form.expires_at = null
   accountCategory.value = 'oauth-based'

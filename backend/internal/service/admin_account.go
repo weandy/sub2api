@@ -431,21 +431,42 @@ func normalizeOpenAILongContextBillingUpdateExtra(account *Account, input *Updat
 }
 
 // ValidateCacheReadBillingMultiplierExtra validates the account-level cache-read
-// billing multiplier when present in Extra.
+// billing multiplier and optional model filter when present in Extra.
 func ValidateCacheReadBillingMultiplierExtra(extra map[string]any) error {
 	if extra == nil {
 		return nil
 	}
-	raw, exists := extra[CacheReadBillingMultiplierExtraKey]
-	if !exists || raw == nil {
-		return nil
+	if raw, exists := extra[CacheReadBillingMultiplierExtraKey]; exists && raw != nil {
+		mult, ok := parseAccountCacheReadBillingMultiplier(raw)
+		if !ok || mult <= 0 || mult > 100 {
+			return infraerrors.BadRequest(
+				"CACHE_READ_BILLING_MULTIPLIER_INVALID",
+				"cache_read_billing_multiplier must be a number greater than 0 and at most 100",
+			)
+		}
 	}
-	mult, ok := parseAccountCacheReadBillingMultiplier(raw)
-	if !ok || mult <= 0 || mult > 100 {
-		return infraerrors.BadRequest(
-			"CACHE_READ_BILLING_MULTIPLIER_INVALID",
-			"cache_read_billing_multiplier must be a number greater than 0 and at most 100",
-		)
+	if rawModels, exists := extra[CacheReadBillingModelsExtraKey]; exists && rawModels != nil {
+		models, ok := parseAccountCacheReadBillingModels(rawModels)
+		if !ok {
+			return infraerrors.BadRequest(
+				"CACHE_READ_BILLING_MODELS_INVALID",
+				"cache_read_billing_models must be a list of model pattern strings",
+			)
+		}
+		if len(models) > maxCacheReadBillingModels {
+			return infraerrors.BadRequest(
+				"CACHE_READ_BILLING_MODELS_INVALID",
+				fmt.Sprintf("cache_read_billing_models cannot exceed %d patterns", maxCacheReadBillingModels),
+			)
+		}
+		for _, pattern := range models {
+			if len(pattern) > maxCacheReadBillingModelPatternLength {
+				return infraerrors.BadRequest(
+					"CACHE_READ_BILLING_MODELS_INVALID",
+					fmt.Sprintf("cache_read_billing_models pattern length cannot exceed %d", maxCacheReadBillingModelPatternLength),
+				)
+			}
+		}
 	}
 	return nil
 }
@@ -457,21 +478,38 @@ func normalizeCacheReadBillingMultiplierExtra(extra map[string]any) (map[string]
 	if extra == nil {
 		return nil, nil
 	}
-	raw, exists := extra[CacheReadBillingMultiplierExtraKey]
-	if !exists {
+	_, hasMult := extra[CacheReadBillingMultiplierExtraKey]
+	_, hasModels := extra[CacheReadBillingModelsExtraKey]
+	if !hasMult && !hasModels {
 		return extra, nil
 	}
 	normalized := maps.Clone(extra)
-	if raw == nil {
-		delete(normalized, CacheReadBillingMultiplierExtraKey)
-		return normalized, nil
+	if hasMult {
+		raw := extra[CacheReadBillingMultiplierExtraKey]
+		if raw == nil {
+			delete(normalized, CacheReadBillingMultiplierExtraKey)
+		} else {
+			mult, _ := parseAccountCacheReadBillingMultiplier(raw)
+			if mult == 1 {
+				delete(normalized, CacheReadBillingMultiplierExtraKey)
+			} else {
+				normalized[CacheReadBillingMultiplierExtraKey] = mult
+			}
+		}
 	}
-	mult, _ := parseAccountCacheReadBillingMultiplier(raw)
-	if mult == 1 {
-		delete(normalized, CacheReadBillingMultiplierExtraKey)
-		return normalized, nil
+	if hasModels {
+		rawModels := extra[CacheReadBillingModelsExtraKey]
+		if rawModels == nil {
+			delete(normalized, CacheReadBillingModelsExtraKey)
+		} else {
+			models, _ := parseAccountCacheReadBillingModels(rawModels)
+			if len(models) == 0 {
+				delete(normalized, CacheReadBillingModelsExtraKey)
+			} else {
+				normalized[CacheReadBillingModelsExtraKey] = models
+			}
+		}
 	}
-	normalized[CacheReadBillingMultiplierExtraKey] = mult
 	return normalized, nil
 }
 
@@ -1288,6 +1326,16 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	}
 	if err := ValidateCacheReadBillingMultiplierExtra(input.Extra); err != nil {
 		return nil, err
+	}
+	if input.Extra != nil {
+		if rawModels, exists := input.Extra[CacheReadBillingModelsExtraKey]; exists {
+			models, _ := parseAccountCacheReadBillingModels(rawModels)
+			if models == nil {
+				models = []string{}
+			}
+			input.Extra = maps.Clone(input.Extra)
+			input.Extra[CacheReadBillingModelsExtraKey] = models
+		}
 	}
 
 	needMixedChannelCheck := input.GroupIDs != nil && !input.SkipMixedChannelCheck
