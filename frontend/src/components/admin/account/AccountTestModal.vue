@@ -92,14 +92,40 @@
       />
 
       <template v-if="!isPersistent">
-      <div v-if="supportsPromptInput" class="space-y-1.5">
+      <div v-if="supportsPromptInput" class="space-y-2">
+        <div v-if="supportsTextPromptPresets" class="space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium text-gray-600 dark:text-gray-300">
+              {{ t('admin.accounts.testPresetLabel') }}
+            </span>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button
+              v-for="option in textPromptPresetOptions"
+              :key="option.value"
+              type="button"
+              :data-test-preset="option.value"
+              :disabled="status === 'connecting'"
+              :class="[
+                'rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
+                textPromptPreset === option.value
+                  ? 'border-primary-500 bg-primary-50 text-primary-700 dark:border-primary-400 dark:bg-primary-500/20 dark:text-primary-300'
+                  : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50 dark:border-dark-500 dark:bg-dark-700 dark:text-gray-300 dark:hover:bg-dark-600',
+                status === 'connecting' ? 'cursor-not-allowed opacity-60' : ''
+              ]"
+              @click="selectTextPromptPreset(option.value)"
+            >
+              {{ option.label }}
+            </button>
+          </div>
+        </div>
         <TextArea
           v-model="testPrompt"
           :label="promptInputLabel"
           :placeholder="promptInputPlaceholder"
           :hint="promptInputHint"
           :disabled="status === 'connecting'"
-          rows="3"
+          :rows="textPromptPreset === 'custom' ? 3 : 4"
         />
       </div>
       <p
@@ -234,6 +260,132 @@
           <Icon name="link" size="sm" :stroke-width="2" />
         </button>
       </div>
+
+      <!-- Candy Auto-Grading Result -->
+      <div
+        v-if="candyGradeResult"
+        data-testid="candy-grade-result"
+        :class="[
+          'flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs font-medium',
+          candyGradeResult.passed
+            ? 'border-green-200 bg-green-50 text-green-800 dark:border-green-500/30 dark:bg-green-500/10 dark:text-green-300'
+            : 'border-red-200 bg-red-50 text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300'
+        ]"
+      >
+        <div class="flex items-center gap-2">
+          <Icon :name="candyGradeResult.passed ? 'check' : 'x'" size="sm" :stroke-width="2" />
+          <span>{{ t('admin.accounts.candyResultTitle') }}</span>
+        </div>
+        <span>
+          {{
+            candyGradeResult.passed
+              ? t('admin.accounts.candyResultPassed', { answer: candyGradeResult.extracted })
+              : candyGradeResult.extracted
+                ? t('admin.accounts.candyResultFailedExtracted', { answer: candyGradeResult.extracted })
+                : t('admin.accounts.candyResultFailed')
+          }}
+        </span>
+      </div>
+
+      <!-- Pelican Sandboxed HTML/SVG Preview -->
+      <div
+        v-if="pelicanPreview"
+        data-testid="pelican-preview-panel"
+        class="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-dark-500 dark:bg-dark-700"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 px-3 py-2 dark:border-dark-500">
+          <div class="text-xs font-medium text-gray-700 dark:text-gray-200">
+            {{ t('admin.accounts.pelicanPreviewTitle') }}
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="pelican-mode-preview"
+              :class="[
+                'rounded-md px-2 py-1 text-xs font-medium transition-colors',
+                pelicanViewMode === 'preview'
+                  ? 'bg-primary-500 text-white'
+                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-600 dark:text-gray-300 dark:hover:bg-dark-500'
+              ]"
+              @click="pelicanViewMode = 'preview'"
+            >
+              {{ t('admin.accounts.pelicanViewPreview') }}
+            </button>
+            <button
+              type="button"
+              data-testid="pelican-mode-source"
+              :class="[
+                'rounded-md px-2 py-1 text-xs font-medium transition-colors',
+                pelicanViewMode === 'source'
+                  ? 'bg-primary-500 text-white'
+                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-600 dark:text-gray-300 dark:hover:bg-dark-500'
+              ]"
+              @click="pelicanViewMode = 'source'"
+            >
+              {{ t('admin.accounts.pelicanViewSource') }}
+            </button>
+            <button
+              type="button"
+              class="rounded-md bg-gray-100 px-2 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-200 dark:bg-dark-600 dark:text-gray-300 dark:hover:bg-dark-500"
+              @click="copyPelicanSource"
+            >
+              {{ t('admin.accounts.pelicanCopySource') }}
+            </button>
+            <button
+              type="button"
+              class="rounded-md bg-gray-100 px-2 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-200 dark:bg-dark-600 dark:text-gray-300 dark:hover:bg-dark-500"
+              @click="pelicanExpanded = true"
+            >
+              {{ t('admin.accounts.pelicanExpandPreview') }}
+            </button>
+          </div>
+        </div>
+        <iframe
+          v-if="pelicanViewMode === 'preview'"
+          data-testid="pelican-sandbox-iframe"
+          :title="t('admin.accounts.pelicanPreviewTitle')"
+          sandbox="allow-scripts"
+          referrerpolicy="no-referrer"
+          :srcdoc="pelicanPreview.srcdoc"
+          class="h-[320px] w-full border-0 bg-white"
+        />
+        <pre
+          v-else
+          data-testid="pelican-source-code"
+          class="max-h-[320px] overflow-auto bg-gray-900 p-3 font-mono text-xs text-gray-100"
+        ><code>{{ pelicanPreview.html }}</code></pre>
+      </div>
+      <div
+        v-else-if="showPelicanMissingNotice"
+        class="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
+      >
+        {{ t('admin.accounts.pelicanPreviewMissing') }}
+      </div>
+
+      <!-- Pelican Lightbox -->
+      <Teleport to="body">
+        <Transition name="fade">
+          <div
+            v-if="pelicanExpanded && pelicanPreview"
+            class="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 p-4"
+            @click.self="pelicanExpanded = false"
+          >
+            <button
+              class="absolute right-4 top-4 rounded-full bg-black/50 p-2 text-white transition-colors hover:bg-black/70"
+              @click="pelicanExpanded = false"
+            >
+              <Icon name="x" size="lg" :stroke-width="2" />
+            </button>
+            <iframe
+              :title="t('admin.accounts.pelicanPreviewTitle')"
+              sandbox="allow-scripts"
+              referrerpolicy="no-referrer"
+              :srcdoc="pelicanPreview.srcdoc"
+              class="h-[82vh] w-[92vw] max-w-5xl rounded-xl border-0 bg-white shadow-2xl"
+            />
+          </div>
+        </Transition>
+      </Teleport>
 
       <div v-if="generatedImages.length > 0" class="space-y-2">
         <div class="text-xs font-medium text-gray-600 dark:text-gray-300">
@@ -390,6 +542,16 @@ import { buildApiUrl } from '@/api/client'
 import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
 import { adminAPI } from '@/api/admin'
 import type { Account, ClaudeModel } from '@/types'
+import {
+  CANDY_TEST_PROMPT,
+  PELICAN_TEST_PROMPT,
+  extractPelicanPreview,
+  getPresetPrompt,
+  gradeCandyAnswer,
+  isCandyPrompt,
+  isPelicanPrompt,
+  type AccountTestPromptPreset
+} from './accountTestPresets'
 
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
@@ -421,6 +583,13 @@ const errorMessage = ref('')
 const availableModels = ref<ClaudeModel[]>([])
 const selectedModelId = ref('')
 const testPrompt = ref('')
+const textPromptPreset = ref<AccountTestPromptPreset>('custom')
+const customPromptDraft = ref('')
+const activeRunPreset = ref<AccountTestPromptPreset>('custom')
+const activeRunPrompt = ref('')
+const rawResponseContent = ref('')
+const pelicanViewMode = ref<'preview' | 'source'>('preview')
+const pelicanExpanded = ref(false)
 const loadingModels = ref(false)
 let abortController: AbortController | null = null
 const generatedImages = ref<PreviewMedia[]>([])
@@ -524,7 +693,20 @@ const modelOptionsForMode = computed(() => {
   return []
 })
 
+const supportsTextPromptPresets = computed(() => {
+  if (isPersistent.value) return false
+  if (isOpenAIAccount.value && testMode.value === 'compact') return false
+  if (supportsImageTest.value) return false
+  if (isGrokAccount.value) {
+    return grokTestMode.value === 'text'
+  }
+  return true
+})
+
 const supportsPromptInput = computed(() => {
+  if (supportsTextPromptPresets.value) {
+    return true
+  }
   if (!isGrokAccount.value) {
     return supportsImageTest.value
   }
@@ -535,6 +717,62 @@ const supportsPromptInput = computed(() => {
     grokTestMode.value === 'tts'
   )
 })
+
+const textPromptPresetOptions = computed<Array<{ value: AccountTestPromptPreset; label: string }>>(() => [
+  { value: 'custom', label: t('admin.accounts.testPresetCustom') },
+  { value: 'candy', label: t('admin.accounts.testPresetCandy') },
+  { value: 'pelican', label: t('admin.accounts.testPresetPelican') }
+])
+
+const selectTextPromptPreset = (preset: AccountTestPromptPreset) => {
+  if (status.value === 'connecting') return
+  if (textPromptPreset.value === 'custom') {
+    customPromptDraft.value = testPrompt.value
+  }
+  textPromptPreset.value = preset
+  if (preset === 'custom') {
+    testPrompt.value = customPromptDraft.value
+  } else {
+    testPrompt.value = getPresetPrompt(preset)
+  }
+}
+
+watch(testPrompt, (val) => {
+  if (!supportsTextPromptPresets.value) return
+  if (textPromptPreset.value === 'candy' && val !== CANDY_TEST_PROMPT) {
+    textPromptPreset.value = 'custom'
+    customPromptDraft.value = val
+  } else if (textPromptPreset.value === 'pelican' && val !== PELICAN_TEST_PROMPT) {
+    textPromptPreset.value = 'custom'
+    customPromptDraft.value = val
+  } else if (textPromptPreset.value === 'custom') {
+    customPromptDraft.value = val
+  }
+})
+
+const candyGradeResult = computed(() => {
+  if (status.value !== 'success') return null
+  if (activeRunPreset.value !== 'candy' && !isCandyPrompt(activeRunPrompt.value)) return null
+  return gradeCandyAnswer(rawResponseContent.value)
+})
+
+const pelicanPreview = computed(() => {
+  if (status.value !== 'success') return null
+  const response = rawResponseContent.value
+  if (!response.trim()) return null
+  return extractPelicanPreview(response)
+})
+
+const showPelicanMissingNotice = computed(() => {
+  if (status.value !== 'success') return false
+  if (activeRunPreset.value !== 'pelican' && !isPelicanPrompt(activeRunPrompt.value)) return false
+  return !pelicanPreview.value
+})
+
+const copyPelicanSource = () => {
+  if (!pelicanPreview.value) return
+  copyToClipboard(pelicanPreview.value.html, t('admin.accounts.pelicanSourceCopied'))
+}
 
 const supportsImageUpload = computed(
   () => isGrokAccount.value && (grokTestMode.value === 'image' || grokTestMode.value === 'video')
@@ -637,6 +875,9 @@ const promptInputLabel = computed(() => {
   if (grokTestMode.value === 'tts') {
     return t('admin.accounts.grok.ttsTextLabel')
   }
+  if (supportsTextPromptPresets.value) {
+    return t('admin.accounts.textPromptLabel')
+  }
   return t('admin.accounts.imagePromptLabel')
 })
 
@@ -652,6 +893,9 @@ const promptInputPlaceholder = computed(() => {
   }
   if (grokTestMode.value === 'tts') {
     return t('admin.accounts.grok.ttsTextPlaceholder')
+  }
+  if (supportsTextPromptPresets.value) {
+    return t('admin.accounts.textPromptPlaceholder')
   }
   return ''
 })
@@ -675,6 +919,9 @@ const promptInputHint = computed(() => {
   if (grokTestMode.value === 'realtime') {
     return t('admin.accounts.grok.realtimeTestHint')
   }
+  if (supportsTextPromptPresets.value) {
+    return t('admin.accounts.textPromptHint')
+  }
   return ''
 })
 
@@ -694,10 +941,16 @@ const testModeSummary = computed(() => {
       case 'realtime':
         return t('admin.accounts.grok.realtimeTestMode')
       default:
-        return t('admin.accounts.grok.textTestMode')
+        break
     }
   }
   if (supportsImageTest.value) return t('admin.accounts.imageTestMode')
+  if (supportsTextPromptPresets.value) {
+    if (textPromptPreset.value === 'candy') return t('admin.accounts.testPromptCandy')
+    if (textPromptPreset.value === 'pelican') return t('admin.accounts.testPromptPelican')
+    if (testPrompt.value.trim()) return t('admin.accounts.testPromptCustom')
+  }
+  if (isGrokAccount.value) return t('admin.accounts.grok.textTestMode')
   return t('admin.accounts.testPrompt')
 })
 
@@ -768,6 +1021,8 @@ watch(
     abortStream()
     if (show && props.account) {
       testPrompt.value = ''
+      customPromptDraft.value = ''
+      textPromptPreset.value = 'custom'
       testMode.value = 'default'
       grokTestMode.value = 'text'
       resetState()
@@ -792,6 +1047,8 @@ onBeforeUnmount(() => {
 watch(grokTestMode, () => {
   if (!isGrokAccount.value) return
   testPrompt.value = ''
+  customPromptDraft.value = ''
+  textPromptPreset.value = 'custom'
   clearMediaUploads()
   pickDefaultModelForMode()
   applyDefaultPromptForMode()
@@ -835,11 +1092,14 @@ const resetState = () => {
   status.value = 'idle'
   outputLines.value = []
   streamingContent.value = ''
+  rawResponseContent.value = ''
   errorMessage.value = ''
   generatedImages.value = []
   generatedAudios.value = []
   generatedVideos.value = []
   previewImageUrl.value = ''
+  pelicanViewMode.value = 'preview'
+  pelicanExpanded.value = false
 }
 
 const handleClose = () => {
@@ -872,6 +1132,8 @@ const startTest = async () => {
   if (!props.account || !canStartTest.value) return
 
   resetState()
+  activeRunPreset.value = supportsTextPromptPresets.value ? textPromptPreset.value : 'custom'
+  activeRunPrompt.value = supportsPromptInput.value ? testPrompt.value.trim() : ''
   status.value = 'connecting'
   addLine(t('admin.accounts.startingTestForAccount', { name: props.account.name }), 'text-blue-400')
   addLine(t('admin.accounts.testAccountTypeLabel', { type: props.account.type }), 'text-gray-400')
@@ -998,6 +1260,18 @@ const handleEvent = (event: {
       if (event.model) {
         addLine(t('admin.accounts.usingModel', { model: event.model }), 'text-cyan-400')
       }
+      const textPromptMessage = (() => {
+        if (activeRunPreset.value === 'candy' || isCandyPrompt(activeRunPrompt.value)) {
+          return t('admin.accounts.sendingCandyTest')
+        }
+        if (activeRunPreset.value === 'pelican' || isPelicanPrompt(activeRunPrompt.value)) {
+          return t('admin.accounts.sendingPelicanTest')
+        }
+        if (activeRunPrompt.value) {
+          return t('admin.accounts.sendingCustomMessage', { length: activeRunPrompt.value.length })
+        }
+        return t('admin.accounts.sendingTestMessage')
+      })()
       addLine(
         isGrokAccount.value
           ? grokTestMode.value === 'video'
@@ -1012,10 +1286,10 @@ const handleEvent = (event: {
                     ? t('admin.accounts.grok.sendingSTTRequest')
                     : grokTestMode.value === 'realtime'
                       ? t('admin.accounts.grok.sendingRealtimeRequest')
-                      : t('admin.accounts.sendingTestMessage')
+                      : textPromptMessage
           : supportsImageTest.value
             ? t('admin.accounts.sendingImageRequest')
-            : t('admin.accounts.sendingTestMessage'),
+            : textPromptMessage,
         'text-gray-400'
       )
       addLine('', 'text-gray-300')
@@ -1025,6 +1299,7 @@ const handleEvent = (event: {
     case 'content':
       if (event.text) {
         streamingContent.value += event.text
+        rawResponseContent.value += event.text
         scrollToBottom()
       }
       break

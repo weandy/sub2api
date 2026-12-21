@@ -246,4 +246,99 @@ describe('AccountTestModal', () => {
       mode: 'compact'
     })
   })
+
+  it('文本账号默认展示自定义输入框，并支持糖果测试预设与自动判题', async () => {
+    getAvailableModels.mockResolvedValue([
+      { id: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra' }
+    ])
+    global.fetch = vi.fn().mockResolvedValue(
+      createStreamResponse([
+        'data: {"type":"test_start","model":"gpt-6.3-astra"}\n',
+        'data: {"type":"content","text":"21"}\n',
+        'data: {"type":"test_complete","success":true}\n'
+      ])
+    ) as any
+
+    const wrapper = mountModal({
+      id: 33,
+      name: 'OpenAI Relay',
+      platform: 'openai',
+      type: 'apikey',
+      status: 'active'
+    })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+
+    expect(wrapper.find('textarea.textarea-stub').exists()).toBe(true)
+
+    const candyBtn = wrapper.find('[data-test-preset="candy"]')
+    expect(candyBtn.exists()).toBe(true)
+    await candyBtn.trigger('click')
+    await flushPromises()
+
+    const startButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('admin.accounts.startTest'))
+    expect(startButton).toBeTruthy()
+    await startButton!.trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    const [, request] = (global.fetch as any).mock.calls[0]
+    const payload = JSON.parse(request.body)
+    expect(payload.model_id).toBe('gpt-6.3-astra')
+    expect(payload.prompt).toContain('苹果味')
+    expect(payload.prompt).toContain('请只输出最终整数答案。')
+
+    const gradeBanner = wrapper.find('[data-testid="candy-grade-result"]')
+    expect(gradeBanner.exists()).toBe(true)
+    expect(gradeBanner.text()).toContain('admin.accounts.candyResultPassed')
+  })
+
+  it('鹈鹕测试预设会将返回的 HTML 渲染在安全沙箱 iframe 中', async () => {
+    getAvailableModels.mockResolvedValue([
+      { id: 'claude-sonnet-4-6', display_name: 'Claude Sonnet 4.6' }
+    ])
+    const htmlReply = '```html\n<!DOCTYPE html><html><head></head><body><svg><circle cx="10" cy="10" r="5"/></svg></body></html>\n```'
+    global.fetch = vi.fn().mockResolvedValue(
+      createStreamResponse([
+        'data: {"type":"test_start","model":"claude-sonnet-4-6"}\n',
+        `data: ${JSON.stringify({ type: 'content', text: htmlReply })}\n`,
+        'data: {"type":"test_complete","success":true}\n'
+      ])
+    ) as any
+
+    const wrapper = mountModal({
+      id: 18,
+      name: 'Claude Account',
+      platform: 'anthropic',
+      type: 'apikey',
+      status: 'active'
+    })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+
+    const pelicanBtn = wrapper.find('[data-test-preset="pelican"]')
+    expect(pelicanBtn.exists()).toBe(true)
+    await pelicanBtn.trigger('click')
+    await flushPromises()
+
+    const startButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('admin.accounts.startTest'))
+    await startButton!.trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    const [, request] = (global.fetch as any).mock.calls[0]
+    const payload = JSON.parse(request.body)
+    expect(payload.prompt).toContain('鹈鹕骑自行车')
+
+    const iframe = wrapper.find('[data-testid="pelican-sandbox-iframe"]')
+    expect(iframe.exists()).toBe(true)
+    expect(iframe.attributes('sandbox')).toBe('allow-scripts')
+    expect(iframe.attributes('referrerpolicy')).toBe('no-referrer')
+    expect(iframe.attributes('srcdoc')).toContain('Content-Security-Policy')
+    expect(iframe.attributes('srcdoc')).toContain('<svg><circle cx="10" cy="10" r="5"/></svg>')
+  })
 })
