@@ -426,3 +426,28 @@ func (store *AdminNotificationStore) Resolve(ctx context.Context, id string) (No
 	}
 	return NotificationDestination{}, infraerrors.NotFound("not_configured", "通知渠道不存在")
 }
+
+// EnabledTelegramDestinations returns all enabled and usable Telegram notification
+// destinations so operational alerts can reuse the configured admin Telegram channels.
+func (store *AdminNotificationStore) EnabledTelegramDestinations(ctx context.Context) ([]NotificationDestination, error) {
+	if store == nil {
+		return nil, nil
+	}
+	read := store.reader(ctx)
+	saved, err := read.channels()
+	if err != nil {
+		return nil, err
+	}
+	var destinations []NotificationDestination
+	for _, channel := range saved.Channels {
+		if !channel.Enabled || channel.Type != "telegram" {
+			continue
+		}
+		dest, reason := store.destination(channel, notificationEmailSources{})
+		if reason != "" {
+			continue
+		}
+		destinations = append(destinations, dest)
+	}
+	return destinations, nil
+}

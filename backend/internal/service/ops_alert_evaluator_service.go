@@ -32,10 +32,11 @@ return 0
 `)
 
 type OpsAlertEvaluatorService struct {
-	opsService   *OpsService
-	opsRepo      OpsRepository
-	emailService *EmailService
-	proxyRepo    ProxyRepository
+	opsService       *OpsService
+	opsRepo          OpsRepository
+	emailService     *EmailService
+	proxyRepo        ProxyRepository
+	opsAlertNotifier func(ctx context.Context, text string) int
 
 	redisClient *redis.Client
 	cfg         *config.Config
@@ -81,6 +82,14 @@ func NewOpsAlertEvaluatorService(
 		ruleStates:   map[int64]*opsAlertRuleState{},
 		emailLimiter: newSlidingWindowLimiter(0, time.Hour),
 	}
+}
+
+// SetOpsAlertNotifier attaches an optional push notifier (e.g. Telegram channels) for ops alerts.
+func (s *OpsAlertEvaluatorService) SetOpsAlertNotifier(notifier func(ctx context.Context, text string) int) {
+	if s == nil {
+		return
+	}
+	s.opsAlertNotifier = notifier
 }
 
 func (s *OpsAlertEvaluatorService) Start() {
@@ -199,6 +208,7 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 	eventsCreated := 0
 	eventsResolved := 0
 	emailsSent := 0
+	telegramSent := 0
 
 	now := time.Now().UTC()
 	safeEnd := now.Truncate(time.Minute)
@@ -295,6 +305,7 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 				if s.maybeSendAlertEmail(ctx, runtimeCfg, rule, created) {
 					emailsSent++
 				}
+				telegramSent += s.maybeSendAlertTelegram(ctx, runtimeCfg, rule, created, false)
 			}
 			continue
 		}
@@ -306,11 +317,15 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 				logger.LegacyPrintf("service.ops_alert_evaluator", "[OpsAlertEvaluator] resolve event failed (event=%d): %v", activeEvent.ID, err)
 			} else {
 				eventsResolved++
+				resolvedEvent := *activeEvent
+				resolvedEvent.Status = OpsAlertStatusResolved
+				resolvedEvent.ResolvedAt = &resolvedAt
+				telegramSent += s.maybeSendAlertTelegram(ctx, runtimeCfg, rule, &resolvedEvent, true)
 			}
 		}
 	}
 
-	result := truncateString(fmt.Sprintf("rules=%d enabled=%d evaluated=%d created=%d resolved=%d emails_sent=%d", rulesTotal, rulesEnabled, rulesEvaluated, eventsCreated, eventsResolved, emailsSent), 2048)
+	result := truncateString(fmt.Sprintf("rules=%d enabled=%d evaluated=%d created=%d resolved=%d emails_sent=%d tg_sent=%d", rulesTotal, rulesEnabled, rulesEvaluated, eventsCreated, eventsResolved, emailsSent, telegramSent), 2048)
 	s.recordHeartbeatSuccess(runAt, time.Since(startedAt), result)
 }
 
@@ -745,6 +760,78 @@ func (s *OpsAlertEvaluatorService) maybeSendAlertEmail(ctx context.Context, runt
 		_ = s.opsRepo.UpdateAlertEventEmailSent(context.Background(), event.ID, true)
 	}
 	return anySent
+}
+
+var opsAlertCSTZone = time.FixedZone("CST", 8*3600)
+
+func (s *OpsAlertEvaluatorService) maybeSendAlertTelegram(ctx context.Context, runtimeCfg *OpsAlertRuntimeSettings, rule *OpsAlertRule, event *OpsAlertEvent, resolved bool) int {
+	if s == nil || s.opsAlertNotifier == nil || rule == nil || event == nil {
+		return 0
+	}
+	if s.opsService != nil {
+		if emailCfg, err := s.opsService.GetEmailNotificationConfig(ctx); err == nil && emailCfg != nil {
+			if !shouldSendOpsAlertEmailByMinSeverity(strings.TrimSpace(emailCfg.Alert.MinSeverity), strings.TrimSpace(rule.Severity)) {
+				return 0
+			}
+		}
+	}
+	if runtimeCfg != nil && runtimeCfg.Silencing.Enabled {
+		if isOpsAlertSilenced(time.Now().UTC(), rule, event, runtimeCfg.Silencing) {
+			return 0
+		}
+	}
+	text := buildOpsAlertTelegramText(rule, event, resolved)
+	if text == "" {
+		return 0
+	}
+	return s.opsAlertNotifier(ctx, text)
+}
+
+func buildOpsAlertTelegramText(rule *OpsAlertRule, event *OpsAlertEvent, resolved bool) string {
+	if rule == nil || event == nil {
+		return ""
+	}
+	severity := strings.ToUpper(strings.TrimSpace(rule.Severity))
+	if severity == "" {
+		severity = "INFO"
+	}
+	name := strings.TrimSpace(rule.Name)
+	if name == "" {
+		name = strings.TrimSpace(rule.MetricType)
+	}
+	header := fmt.Sprintf("[运维告警][%s] %s", severity, name)
+	statusText := "触发中"
+	eventTime := event.FiredAt
+	if resolved {
+		header = fmt.Sprintf("[告警恢复][%s] %s", severity, name)
+		statusText = "已恢复"
+		if event.ResolvedAt != nil && !event.ResolvedAt.IsZero() {
+			eventTime = *event.ResolvedAt
+		}
+	}
+	if eventTime.IsZero() {
+		eventTime = time.Now().UTC()
+	}
+
+	value := "-"
+	if event.MetricValue != nil {
+		value = fmt.Sprintf("%.2f", *event.MetricValue)
+	}
+	threshold := fmt.Sprintf("%.2f", rule.Threshold)
+	if event.ThresholdValue != nil {
+		threshold = fmt.Sprintf("%.2f", *event.ThresholdValue)
+	}
+
+	lines := []string{
+		header,
+		fmt.Sprintf("状态: %s", statusText),
+		fmt.Sprintf("指标: %s (%s %s %s)", strings.TrimSpace(rule.MetricType), value, strings.TrimSpace(rule.Operator), threshold),
+		fmt.Sprintf("时间: %s", eventTime.In(opsAlertCSTZone).Format("2006-01-02 15:04:05 CST")),
+	}
+	if desc := strings.TrimSpace(event.Description); desc != "" {
+		lines = append(lines, fmt.Sprintf("详情: %s", desc))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func opsAlertEmailVariables(rule *OpsAlertRule, event *OpsAlertEvent) map[string]string {

@@ -566,8 +566,12 @@ func ProvideOpsAlertEvaluatorService(
 	redisClient *redis.Client,
 	cfg *config.Config,
 	proxyRepo ProxyRepository,
+	adminNotificationService *AdminNotificationService,
 ) *OpsAlertEvaluatorService {
 	svc := NewOpsAlertEvaluatorService(opsService, opsRepo, emailService, redisClient, cfg, proxyRepo)
+	if adminNotificationService != nil {
+		svc.SetOpsAlertNotifier(adminNotificationService.NotifyOpsAlert)
+	}
 	svc.Start()
 	return svc
 }

@@ -22,6 +22,10 @@ type notificationRoutingStore interface {
 	Resolve(context.Context, string) (NotificationDestination, error)
 }
 
+type telegramDestinationsStore interface {
+	EnabledTelegramDestinations(context.Context) ([]NotificationDestination, error)
+}
+
 // Only IDs, revisions and the already minimized event may cross a queue.
 type notificationJob struct {
 	event               RiskAdminEvent
@@ -266,6 +270,44 @@ func (s *AdminNotificationService) TestChannel(ctx context.Context, id string, v
 	default:
 		return NotificationDeliveryResult{}, infraerrors.BadRequest("INVALID_CHANNEL", "Unsupported notification channel")
 	}
+}
+
+// NotifyOpsAlert sends an operational alert message to all enabled Telegram channels.
+func (s *AdminNotificationService) NotifyOpsAlert(ctx context.Context, text string) int {
+	if s == nil || s.store == nil || s.telegram == nil {
+		return 0
+	}
+	msg := strings.TrimSpace(text)
+	if msg == "" {
+		return 0
+	}
+	lister, ok := s.store.(telegramDestinationsStore)
+	if !ok {
+		return 0
+	}
+	destinations, err := lister.EnabledTelegramDestinations(ctx)
+	if err != nil {
+		slog.Warn("admin notification telegram destinations unavailable")
+		return 0
+	}
+	accepted := 0
+	for _, dest := range destinations {
+		if ctx.Err() != nil {
+			break
+		}
+		sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		result := s.telegram.send(sendCtx, dest, msg, "")
+		cancel()
+		if s.results != nil {
+			rememberCtx := s.ctx
+			if rememberCtx == nil {
+				rememberCtx = context.Background()
+			}
+			s.remember(rememberCtx, dest.ID, dest.Version, result)
+		}
+		accepted += result.Accepted
+	}
+	return accepted
 }
 
 func sendNotificationEmails(ctx context.Context, recipients []string, send func(string) error, stillCurrent func() bool) NotificationDeliveryResult {
