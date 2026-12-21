@@ -176,6 +176,7 @@ func openAIHasAcceptanceEvidence(body []byte) bool {
 type openAIOutputMeter struct {
 	deltas, items, snapshot openAITextCount
 	usage                   OpenAIUsage
+	terminalEvent           string
 }
 
 func (m *openAIOutputMeter) visibleBytes() int {
@@ -195,6 +196,10 @@ func (m *openAIOutputMeter) observeSnapshot(n openAITextCount) {
 func (m *openAIOutputMeter) observe(data []byte, event string) {
 	if event == "" {
 		event = gjson.GetBytes(data, "type").String()
+	}
+	trimmedEvent := strings.TrimSpace(event)
+	if trimmedEvent == "error" || isUpstreamResponseModelTerminalEvent(trimmedEvent) {
+		m.terminalEvent = trimmedEvent
 	}
 	if bytes.Contains(data, []byte(`"usage"`)) {
 		if usage, ok := extractOpenAIUsageFromJSONBytes(data); ok && openAIUsageHasTokens(&usage) {
@@ -332,6 +337,22 @@ func (s *OpenAIGatewayService) finishOpenAIPurchase(ctx context.Context, p *open
 			return result, err
 		}
 		success := err == nil && result.SucceededForScheduling() && !result.ClientDisconnect
+		if p.tokenBilled && !success && p.meter.visibleBytes() > 0 && isOpenAIUpstreamTerminalFailure(p, result) {
+			terminalEvent := p.meter.terminalEvent
+			if terminalEvent == "" {
+				terminalEvent = result.UpstreamTerminalEvent
+			}
+			logger.L().Info("openai.stream_failed_without_usage_waived",
+				zap.Int64("account_id", p.account.ID),
+				zap.String("request_id", p.requestID),
+				zap.String("terminal_event", terminalEvent),
+				zap.Int("visible_output_tokens", p.meter.visibleTokens()),
+			)
+			if failover != nil || errors.Is(err, errOpenAIPurchaseInterrupted) {
+				return nil, err
+			}
+			return result, err
+		}
 		if p.tokenBilled && (success || p.meter.visibleBytes() > 0) &&
 			!requiresBillableGrokChatUsage(p.account, p.requested, p.sent, result.Model, result.UpstreamModel) {
 			result.Usage = OpenAIUsage{InputTokens: max(1, p.inputTokens), OutputTokens: p.meter.visibleTokens()}
@@ -408,6 +429,13 @@ func validOpenAIUnmeteredResponse(body []byte) bool {
 
 func newOpenAIWSPurchase(c *gin.Context, account *Account, requested, sent string, payload []byte) *openAIPurchase {
 	return &openAIPurchase{state: openAIUnknown, ws: true, c: c, account: account, requested: requested, sent: sent, tokenBilled: true, inputTokens: estimateOpenAIInputTokensConservative(payload)}
+}
+
+func isOpenAIUpstreamTerminalFailure(p *openAIPurchase, result *OpenAIForwardResult) bool {
+	if p != nil && (p.meter.terminalEvent == "response.failed" || p.meter.terminalEvent == "error") {
+		return true
+	}
+	return result != nil && (result.UpstreamTerminalEvent == "response.failed" || result.UpstreamTerminalEvent == "error")
 }
 
 // Some transports flatten net.OpError before returning it to the gateway.

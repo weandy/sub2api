@@ -237,3 +237,85 @@ func TestOpenAIPurchaseMissingUsageStreakResets(t *testing.T) {
 		require.Empty(t, repo.tempUnschedCalls)
 	})
 }
+
+func TestOpenAIPurchaseStreamFailedAfterOutputWithoutUsageSkipsEstimation(t *testing.T) {
+	for _, passthrough := range []bool{false, true} {
+		for _, metered := range []bool{false, true} {
+			t.Run(fmt.Sprintf("passthrough=%t/usage=%t", passthrough, metered), func(t *testing.T) {
+				usageJSON := "null"
+				if metered {
+					usageJSON = `{"input_tokens":19,"output_tokens":3,"total_tokens":22}`
+				}
+				stream := strings.Join([]string{
+					`data: {"type":"response.created","response":{"id":"resp_midfail","model":"gpt-6.2-sol","status":"in_progress"}}`,
+					"",
+					`data: {"type":"response.output_text.delta","delta":"partial answer"}`,
+					"",
+					`event: response.failed`,
+					fmt.Sprintf(`data: {"type":"response.failed","response":{"id":"resp_midfail","model":"gpt-6.2-sol","status":"failed","error":{"code":"smart_route_stream_commit_failure","message":"upstream stream interrupted"},"usage":%s}}`, usageJSON),
+					"",
+				}, "\n")
+				upstream := &openAIResetRetryUpstream{
+					responses: []*http.Response{
+						openAIResetRetryStreamResponse("midfail", io.NopCloser(strings.NewReader(stream))),
+					},
+				}
+				c, _, body, svc := newOpenAIResetRetryForward(t, upstream, nil)
+				account := newOpenAIResetRetryAccount()
+				account.Type = AccountTypeAPIKey
+				account.Credentials = map[string]any{"api_key": "test"}
+				account.Extra = map[string]any{"openai_passthrough": passthrough}
+
+				res, err := svc.Forward(c.Request.Context(), c, account, body)
+				require.Error(t, err)
+				require.Len(t, upstream.requests, 1)
+				require.NotNil(t, res)
+				require.False(t, res.UsageEstimated)
+
+				if metered {
+					require.True(t, res.HasBillableUsage())
+					require.Equal(t, 19, res.Usage.InputTokens)
+					require.Equal(t, 3, res.Usage.OutputTokens)
+				} else {
+					require.False(t, res.HasBillableUsage())
+					require.Zero(t, res.Usage.InputTokens)
+					require.Zero(t, res.Usage.OutputTokens)
+					if raw, ok := c.Get(OpsUpstreamErrorsKey); ok {
+						for _, ev := range raw.([]*OpsUpstreamErrorEvent) {
+							require.NotEqual(t, "missing_usage", ev.Kind)
+						}
+					}
+				}
+			})
+		}
+	}
+
+	t.Run("bare_error_after_output_without_usage", func(t *testing.T) {
+		stream := strings.Join([]string{
+			`data: {"type":"response.created","response":{"id":"resp_bare","model":"gpt-6.2-sol","status":"in_progress"}}`,
+			"",
+			`data: {"type":"response.output_text.delta","delta":"partial answer"}`,
+			"",
+			`event: error`,
+			`data: {"type":"error","error":{"code":"server_error","message":"upstream crashed"}}`,
+			"",
+		}, "\n")
+		upstream := &openAIResetRetryUpstream{
+			responses: []*http.Response{
+				openAIResetRetryStreamResponse("bare", io.NopCloser(strings.NewReader(stream))),
+			},
+		}
+		c, _, body, svc := newOpenAIResetRetryForward(t, upstream, nil)
+		account := newOpenAIResetRetryAccount()
+		account.Type = AccountTypeAPIKey
+		account.Credentials = map[string]any{"api_key": "test"}
+
+		res, err := svc.Forward(c.Request.Context(), c, account, body)
+		require.Error(t, err)
+		require.NotNil(t, res)
+		require.False(t, res.UsageEstimated)
+		require.False(t, res.HasBillableUsage())
+		require.Zero(t, res.Usage.InputTokens)
+		require.Zero(t, res.Usage.OutputTokens)
+	})
+}
