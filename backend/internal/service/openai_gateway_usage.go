@@ -363,6 +363,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 	longContextBillingGate := openAILongContextBillingGate(billingAccount)
 	modelLongContextExempt := openAISubscriptionLongContextExempt(billingAccount, result)
+	cacheReadMultiplier := billingAccount.CacheReadBillingMultiplier()
 	cost, err = s.calculateOpenAIRecordUsageCost(
 		ctx,
 		result,
@@ -376,6 +377,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		serviceTier,
 		longContextBillingGate,
 		modelLongContextExempt,
+		cacheReadMultiplier,
 		pricingAt,
 	)
 	if err != nil {
@@ -401,7 +403,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			responseModels := s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, usageBillingModelCandidates(responseModel))
 			responseCost, responseErr := s.calculateOpenAIRecordUsageCost(
 				ctx, result, apiKey, responseModels, multiplier, imageMultiplier,
-				videoMultiplier, baseMultiplier, tokens, serviceTier, longContextBillingGate, modelLongContextExempt, pricingAt,
+				videoMultiplier, baseMultiplier, tokens, serviceTier, longContextBillingGate, modelLongContextExempt, cacheReadMultiplier, pricingAt,
 			)
 			// 基线定价源以 baselineBillingModel 为准：它正是 calculateOpenAIRecordUsageCost
 			// 内部做渠道定价判断时使用的模型，且"首候选有渠道价"必然意味着首候选就是实际
@@ -438,6 +440,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			"",
 			longContextBillingGate,
 			modelLongContextExempt,
+			cacheReadMultiplier,
 			pricingAt,
 		)
 		if standardErr != nil {
@@ -711,6 +714,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 	serviceTier string,
 	longContextBillingGate *bool,
 	modelLongContextExempt bool,
+	cacheReadMultiplier float64,
 	pricingAt time.Time,
 ) (*CostBreakdown, error) {
 	billingModel := firstUsageBillingModel(billingModels)
@@ -773,6 +777,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 				optionalStringValue(result.ReasoningEffort),
 				longContextBillingGate,
 				modelLongContextExempt,
+				cacheReadMultiplier,
 			)
 			if err == nil {
 				tokenCost = cost
@@ -867,6 +872,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 	reasoningEffort string,
 	longContextBillingGate *bool,
 	modelLongContextExempt bool,
+	cacheReadMultiplier float64,
 ) (*CostBreakdown, error) {
 	if result == nil || len(result.TurnUsages) == 0 {
 		return s.calculateOpenAIRecordUsageTokenCost(
@@ -880,6 +886,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 			reasoningEffort,
 			longContextBillingGate,
 			modelLongContextExempt,
+			cacheReadMultiplier,
 		)
 	}
 	capFastToStandard := capOpenAIFastTurnTierToStandardFromContext(ctx)
@@ -898,6 +905,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 			reasoningEffort,
 			longContextBillingGate,
 			modelLongContextExempt,
+			cacheReadMultiplier,
 		)
 		if err != nil {
 			return nil, err
@@ -915,6 +923,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 				reasoningEffort,
 				longContextBillingGate,
 				modelLongContextExempt,
+				cacheReadMultiplier,
 			)
 		}
 		if i == 0 {
@@ -1045,11 +1054,13 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCost(
 	reasoningEffort string,
 	longContextBillingGate *bool,
 	modelLongContextExempt bool,
+	cacheReadMultiplier float64,
 ) (*CostBreakdown, error) {
 	input := CostInput{
 		Ctx: ctx, Model: billingModel, Tokens: tokens, RequestCount: 1, RateMultiplier: multiplier,
 		PricingAt: pricingAt, ServiceTier: serviceTier, LongContextBillingEnabled: longContextBillingGate,
 		DisableModelLongContextPricing: modelLongContextExempt,
+		CacheReadMultiplier:            cacheReadMultiplier,
 	}
 	if s.resolver != nil && apiKey.Group != nil {
 		input.GroupID = &apiKey.Group.ID

@@ -1385,6 +1385,8 @@ export default {
       priorityHint: '优先级越小的账号优先使用',
       billingRateMultiplier: '账号计费倍率',
       billingRateMultiplierHint: '0 表示不计费，仅影响账号计费',
+      cacheReadBillingMultiplier: '缓存读取扣费倍率',
+      cacheReadBillingMultiplierHint: '留空或填 1 表示按默认缓存价计费；填 2 表示对下游按 2 倍缓存读取价扣费（适用于 OAuth 等账号）',
       expiresAt: '过期时间',
       expiresAtHint: '留空表示不过期',
       expiresAtTimezoneHint: '输入按浏览器本地时区（{timezone}）解释。',

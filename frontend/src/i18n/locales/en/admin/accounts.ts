@@ -1272,6 +1272,8 @@ export default {
       priorityHint: 'Lower value accounts are used first',
       billingRateMultiplier: 'Billing Rate Multiplier',
       billingRateMultiplierHint: '0 = free, affects account billing only',
+      cacheReadBillingMultiplier: 'Cache Read Billing Multiplier',
+      cacheReadBillingMultiplierHint: 'Leave empty or 1 for default cache-read pricing; e.g. 2 charges downstream 2x on cache reads (useful for OAuth accounts)',
       expiresAt: 'Expires At',
       expiresAtHint: 'Leave empty for no expiration',
       expiresAtTimezoneHint: 'Input is interpreted in your browser time zone ({timezone}).',

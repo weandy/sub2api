@@ -3419,6 +3419,20 @@
         </div>
       </div>
       <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
+        <label class="input-label">{{ t('admin.accounts.cacheReadBillingMultiplier') }}</label>
+        <input
+          v-model="cacheReadBillingMultiplierInput"
+          type="number"
+          min="0.001"
+          max="100"
+          step="0.1"
+          placeholder="1"
+          class="input"
+          data-testid="create-account-cache-read-billing-multiplier"
+        />
+        <p class="input-hint">{{ t('admin.accounts.cacheReadBillingMultiplierHint') }}</p>
+      </div>
+      <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <label class="input-label">{{ t('admin.accounts.expiresAt') }}</label>
         <input v-model="expiresAtInput" type="datetime-local" class="input" />
         <div class="mt-2 flex gap-2">
@@ -5397,6 +5411,8 @@ const form = reactive({
   expires_at: null as number | null
 })
 
+const cacheReadBillingMultiplierInput = ref<string>('')
+
 // Helper to check if current type needs OAuth flow
 const isOAuthFlow = computed(() => {
   // Antigravity upstream 类型不需要 OAuth 流程
@@ -5932,6 +5948,23 @@ const ensureAntigravityMixedChannelConfirmed = async (onConfirm: () => Promise<v
 }
 
 const submitCreateAccount = async (payload: CreateAccountRequest) => {
+  const rawCacheMult = String(cacheReadBillingMultiplierInput.value ?? '').trim()
+  if (rawCacheMult) {
+    const parsed = Number(rawCacheMult)
+    if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 100) {
+      appStore.showError(t('admin.accounts.cacheReadBillingMultiplierHint'))
+      return
+    }
+    if (parsed !== 1) {
+      payload = {
+        ...payload,
+        extra: {
+          ...(payload.extra || {}),
+          cache_read_billing_multiplier: parsed
+        }
+      }
+    }
+  }
   submitting.value = true
   try {
     const account = await adminAPI.accounts.create(withAntigravityConfirmFlag(payload))
@@ -5998,6 +6031,7 @@ const resetForm = () => {
   form.load_factor = null
   form.priority = 1
   form.rate_multiplier = 1
+  cacheReadBillingMultiplierInput.value = ''
   form.group_ids = []
   form.expires_at = null
   accountCategory.value = 'oauth-based'

@@ -2026,6 +2026,20 @@
         </div>
       </div>
       <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
+        <label class="input-label">{{ t('admin.accounts.cacheReadBillingMultiplier') }}</label>
+        <input
+          v-model="cacheReadBillingMultiplierInput"
+          type="number"
+          min="0.001"
+          max="100"
+          step="0.1"
+          placeholder="1"
+          class="input"
+          data-testid="account-cache-read-billing-multiplier"
+        />
+        <p class="input-hint">{{ t('admin.accounts.cacheReadBillingMultiplierHint') }}</p>
+      </div>
+      <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <label class="input-label">{{ t('admin.accounts.expiresAt') }}</label>
         <input v-model="expiresAtInput" type="datetime-local" class="input" />
         <div class="mt-2 flex gap-2">
@@ -4795,6 +4809,15 @@ const form = reactive({
   expires_at: null as number | null
 })
 
+const cacheReadBillingMultiplierInput = ref<string>('')
+const readCacheReadBillingMultiplier = (extra: Record<string, unknown> | null | undefined): string => {
+  const raw = extra?.cache_read_billing_multiplier
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0 && raw !== 1) {
+    return String(raw)
+  }
+  return ''
+}
+
 const handleUpstreamBillingRateSyncChange = (enabled: boolean) => {
   upstreamBillingRateSyncEnabled.value = enabled
   if (enabled) {
@@ -4918,6 +4941,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   form.load_factor = newAccount.load_factor ?? null
   form.priority = newAccount.priority
   form.rate_multiplier = newAccount.rate_multiplier ?? 1
+  cacheReadBillingMultiplierInput.value = readCacheReadBillingMultiplier(newAccount.extra as Record<string, unknown> | undefined)
   form.status = (newAccount.status === 'active' || newAccount.status === 'inactive' || newAccount.status === 'error')
     ? newAccount.status
     : 'active'
@@ -6861,6 +6885,29 @@ const handleSubmit = async () => {
         newExtra.upstream_request_id_header = nextUpstreamRequestIdHeader
       } else {
         delete newExtra.upstream_request_id_header
+      }
+      updatePayload.extra = newExtra
+    }
+
+    // 账号级缓存读取扣费倍率：仅在改动时写回 extra，留空或填 1 清除键恢复默认 1x。
+    const rawCacheMult = String(cacheReadBillingMultiplierInput.value ?? '').trim()
+    const savedCacheMult = readCacheReadBillingMultiplier(props.account.extra as Record<string, unknown> | undefined)
+    if (rawCacheMult !== savedCacheMult) {
+      const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
+      const newExtra: Record<string, unknown> = { ...currentExtra }
+      if (!rawCacheMult) {
+        delete newExtra.cache_read_billing_multiplier
+      } else {
+        const parsed = Number(rawCacheMult)
+        if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 100) {
+          appStore.showError(t('admin.accounts.cacheReadBillingMultiplierHint'))
+          return
+        }
+        if (parsed === 1) {
+          delete newExtra.cache_read_billing_multiplier
+        } else {
+          newExtra.cache_read_billing_multiplier = parsed
+        }
       }
       updatePayload.extra = newExtra
     }

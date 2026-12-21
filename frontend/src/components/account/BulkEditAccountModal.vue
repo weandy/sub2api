@@ -961,6 +961,39 @@
         </div>
       </div>
 
+      <!-- Cache Read Billing Multiplier -->
+      <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
+        <div class="mb-3 flex items-center justify-between">
+          <label
+            id="bulk-edit-cache-read-multiplier-label"
+            class="input-label mb-0"
+            for="bulk-edit-cache-read-multiplier-enabled"
+          >
+            {{ t('admin.accounts.cacheReadBillingMultiplier') }}
+          </label>
+          <input
+            v-model="enableCacheReadBillingMultiplier"
+            id="bulk-edit-cache-read-multiplier-enabled"
+            type="checkbox"
+            aria-controls="bulk-edit-cache-read-multiplier"
+            class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+          />
+        </div>
+        <input
+          v-model.number="cacheReadBillingMultiplier"
+          id="bulk-edit-cache-read-multiplier"
+          type="number"
+          min="0.001"
+          max="100"
+          step="0.1"
+          :disabled="!enableCacheReadBillingMultiplier"
+          class="input"
+          :class="!enableCacheReadBillingMultiplier && 'cursor-not-allowed opacity-50'"
+          aria-labelledby="bulk-edit-cache-read-multiplier-label"
+        />
+        <p class="input-hint">{{ t('admin.accounts.cacheReadBillingMultiplierHint') }}</p>
+      </div>
+
       <!-- Status -->
       <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div class="mb-3 flex items-center justify-between">
@@ -1839,6 +1872,7 @@ const enableConcurrency = ref(false)
 const enableLoadFactor = ref(false)
 const enablePriority = ref(false)
 const enableRateMultiplier = ref(false)
+const enableCacheReadBillingMultiplier = ref(false)
 const enableStatus = ref(false)
 const enableGroups = ref(false)
 const enableOpenAIPassthrough = ref(false)
@@ -1877,6 +1911,7 @@ const concurrency = ref(1)
 const loadFactor = ref<number | null>(null)
 const priority = ref(1)
 const rateMultiplier = ref(1)
+const cacheReadBillingMultiplier = ref(1)
 const status = ref<'active' | 'inactive'>('active')
 const groupIds = ref<number[]>([])
 const openaiPassthroughEnabled = ref(false)
@@ -2160,6 +2195,13 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
 
   if (enableRateMultiplier.value) {
     updates.rate_multiplier = rateMultiplier.value
+  }
+
+  if (enableCacheReadBillingMultiplier.value) {
+    const val = Number(cacheReadBillingMultiplier.value)
+    if (Number.isFinite(val) && val > 0 && val <= 100) {
+      ensureExtra().cache_read_billing_multiplier = val
+    }
   }
 
   if (enableStatus.value) {
@@ -2461,6 +2503,7 @@ const handleSubmit = async () => {
     enableLoadFactor.value ||
     enablePriority.value ||
     enableRateMultiplier.value ||
+    enableCacheReadBillingMultiplier.value ||
     enableStatus.value ||
     enableGroups.value ||
     enableOpenAIWSMode.value ||
@@ -2610,6 +2653,7 @@ watch(
       enableLoadFactor.value = false
       enablePriority.value = false
       enableRateMultiplier.value = false
+      enableCacheReadBillingMultiplier.value = false
       enableStatus.value = false
       enableGroups.value = false
       enableOpenAIPassthrough.value = false
@@ -2656,6 +2700,7 @@ watch(
       loadFactor.value = null
       priority.value = 1
       rateMultiplier.value = 1
+      cacheReadBillingMultiplier.value = 1
       status.value = 'active'
       groupIds.value = []
       openaiOAuthResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF

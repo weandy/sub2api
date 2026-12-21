@@ -326,6 +326,10 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 	if err != nil {
 		return nil, fmt.Errorf("normalize duplicate account extra: %w", err)
 	}
+	accountExtra, err = normalizeCacheReadBillingMultiplierExtra(accountExtra)
+	if err != nil {
+		return nil, fmt.Errorf("normalize duplicate account extra: %w", err)
+	}
 	if err := NormalizeHeaderOverrideCredentials(input.Credentials); err != nil {
 		return nil, err
 	}
@@ -423,6 +427,51 @@ func normalizeOpenAILongContextBillingUpdateExtra(account *Account, input *Updat
 			normalized[openAILongContextBillingEnabledKey] = current
 		}
 	}
+	return normalized, nil
+}
+
+// ValidateCacheReadBillingMultiplierExtra validates the account-level cache-read
+// billing multiplier when present in Extra.
+func ValidateCacheReadBillingMultiplierExtra(extra map[string]any) error {
+	if extra == nil {
+		return nil
+	}
+	raw, exists := extra[CacheReadBillingMultiplierExtraKey]
+	if !exists || raw == nil {
+		return nil
+	}
+	mult, ok := parseAccountCacheReadBillingMultiplier(raw)
+	if !ok || mult <= 0 || mult > 100 {
+		return infraerrors.BadRequest(
+			"CACHE_READ_BILLING_MULTIPLIER_INVALID",
+			"cache_read_billing_multiplier must be a number greater than 0 and at most 100",
+		)
+	}
+	return nil
+}
+
+func normalizeCacheReadBillingMultiplierExtra(extra map[string]any) (map[string]any, error) {
+	if err := ValidateCacheReadBillingMultiplierExtra(extra); err != nil {
+		return nil, err
+	}
+	if extra == nil {
+		return nil, nil
+	}
+	raw, exists := extra[CacheReadBillingMultiplierExtraKey]
+	if !exists {
+		return extra, nil
+	}
+	normalized := maps.Clone(extra)
+	if raw == nil {
+		delete(normalized, CacheReadBillingMultiplierExtraKey)
+		return normalized, nil
+	}
+	mult, _ := parseAccountCacheReadBillingMultiplier(raw)
+	if mult == 1 {
+		delete(normalized, CacheReadBillingMultiplierExtraKey)
+		return normalized, nil
+	}
+	normalized[CacheReadBillingMultiplierExtraKey] = mult
 	return normalized, nil
 }
 
@@ -595,6 +644,10 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := ValidateUpstreamRequestIDHeaderExtra(accountExtra); err != nil {
 		return nil, err
 	}
+	accountExtra, err = normalizeCacheReadBillingMultiplierExtra(accountExtra)
+	if err != nil {
+		return nil, err
+	}
 
 	// 绑定分组
 	groupIDs := input.GroupIDs
@@ -723,6 +776,10 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			return nil, err
 		}
 		if err := ValidateUpstreamRequestIDHeaderExtra(normalizedExtra); err != nil {
+			return nil, err
+		}
+		normalizedExtra, err = normalizeCacheReadBillingMultiplierExtra(normalizedExtra)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -1227,6 +1284,9 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	}
 	openAISettings, err := normalizeBulkOpenAISettings(input)
 	if err != nil {
+		return nil, err
+	}
+	if err := ValidateCacheReadBillingMultiplierExtra(input.Extra); err != nil {
 		return nil, err
 	}
 

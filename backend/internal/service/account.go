@@ -80,6 +80,11 @@ type OpenAIEndpointCapability string
 
 const openAILongContextBillingEnabledKey = "openai_long_context_billing_enabled"
 
+// CacheReadBillingMultiplierExtraKey configures an account-level multiplier applied
+// to downstream cache-read token billing (e.g., 2.0 for OAuth accounts). Empty/1.0
+// keeps the default catalog/channel cache-read price.
+const CacheReadBillingMultiplierExtraKey = "cache_read_billing_multiplier"
+
 // OpenAIIgnoreDefaultServiceTierDowngradeExtraKey opts an OpenAI API-key account
 // into treating terminal "default" response service_tier echoes as
 // non-authoritative (matching the private ChatGPT/Codex OAuth backend contract).
@@ -1610,6 +1615,52 @@ func (a *Account) IgnoresOpenAIDefaultServiceTierDowngrade() bool {
 		return false
 	}
 	return a.IsOpenAIOAuthLike() || a.IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled()
+}
+
+// CacheReadBillingMultiplier returns the account-level downstream cache-read
+// billing multiplier configured in Extra[cache_read_billing_multiplier].
+// Defaults to 1.0 when unset or invalid.
+func (a *Account) CacheReadBillingMultiplier() float64 {
+	if a == nil || a.Extra == nil {
+		return 1.0
+	}
+	raw, exists := a.Extra[CacheReadBillingMultiplierExtraKey]
+	if !exists || raw == nil {
+		return 1.0
+	}
+	mult, ok := parseAccountCacheReadBillingMultiplier(raw)
+	if !ok || mult <= 0 {
+		return 1.0
+	}
+	return mult
+}
+
+func parseAccountCacheReadBillingMultiplier(raw any) (float64, bool) {
+	switch v := raw.(type) {
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, false
+		}
+		return v, true
+	case float32:
+		f := float64(v)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return f, true
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	case json.Number:
+		f, err := v.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return f, true
+	default:
+		return 0, false
+	}
 }
 
 func (a *Account) IsAnthropic() bool {
