@@ -320,7 +320,7 @@
             <AccountGroupsCell :groups="accountGroupsForRow(row)" :max-display="4" />
           </template>
           <template #cell-models="{ row }">
-            <AccountModelsCell :account="row" :max-display="2" />
+            <AccountModelsCell :account="row" :max-display="9" />
           </template>
           <template #header-usage="{ column }">
             <div class="flex items-center">

@@ -1,19 +1,20 @@
 <template>
-  <div class="relative max-w-56">
-    <div class="flex flex-wrap items-center gap-1">
+  <div class="relative inline-flex max-w-[408px]">
+    <div
+      data-testid="account-models-tray"
+      class="inline-flex flex-wrap items-center gap-1 rounded-lg border border-gray-200/80 bg-gray-50/90 px-1.5 py-1 dark:border-dark-600/80 dark:bg-dark-800/70"
+    >
       <template v-if="entries.length > 0">
         <span
           v-for="entry in displayEntries"
           :key="entry.key"
           :title="entry.fullLabel"
-          class="inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-medium whitespace-nowrap"
-          :class="
-            entry.isMapped
-              ? 'bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-200 dark:bg-indigo-900/30 dark:text-indigo-300 dark:ring-indigo-800/60'
-              : 'bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-200 dark:bg-sky-900/30 dark:text-sky-300 dark:ring-sky-800/60'
-          "
+          :data-model-tone="entry.tone"
+          class="inline-flex max-w-full items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-snug"
+          :class="[toneBadgeClass(entry.tone), entry.isMapped ? 'border border-dashed' : '']"
         >
-          <span class="truncate max-w-[150px]">{{ entry.shortLabel }}</span>
+          <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="toneDotClass(entry.tone)" />
+          <span class="max-w-[160px] truncate">{{ entry.shortLabel }}</span>
         </span>
         <button
           v-if="hiddenCount > 0"
@@ -22,7 +23,7 @@
           :title="fullSummaryTooltip"
           data-testid="account-models-more"
           @click.stop="showPopover = !showPopover"
-          class="inline-flex cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-md bg-gray-100 px-1.5 py-0.5 text-[11px] font-medium text-gray-600 transition-colors hover:bg-gray-200 dark:bg-dark-600 dark:text-gray-300 dark:hover:bg-dark-500"
+          class="inline-flex cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-md border border-gray-200 bg-white px-1.5 py-0.5 font-mono text-[11px] font-semibold text-gray-600 transition-colors hover:bg-gray-100 dark:border-dark-500 dark:bg-dark-700 dark:text-gray-300 dark:hover:bg-dark-600"
         >
           <span>+{{ hiddenCount }}</span>
         </button>
@@ -30,19 +31,18 @@
       <span
         v-else
         data-testid="account-models-all"
-        class="inline-flex items-center rounded-md bg-gray-100 px-1.5 py-0.5 text-[11px] font-medium text-gray-600 dark:bg-dark-700 dark:text-gray-300"
+        class="inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-medium text-gray-600 dark:text-gray-300"
       >
         {{ t('admin.accounts.modelsCell.allModels') }}
       </span>
-    </div>
 
-    <div v-if="cacheMultiplierBadge" class="mt-1 flex flex-wrap items-center gap-1">
       <span
+        v-if="cacheMultiplierBadge"
         data-testid="account-models-cache-badge"
         :title="cacheMultiplierBadge.tooltip"
-        class="inline-flex max-w-full items-center rounded-md bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200 dark:bg-amber-900/30 dark:text-amber-300 dark:ring-amber-800/60"
+        class="inline-flex max-w-full items-center whitespace-nowrap rounded-md bg-amber-50 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold leading-snug text-amber-700 ring-1 ring-inset ring-amber-300/70 dark:bg-amber-900/30 dark:text-amber-300 dark:ring-amber-700/60"
       >
-        <span class="truncate max-w-[190px]">{{ cacheMultiplierBadge.label }}</span>
+        <span class="max-w-[180px] truncate">{{ cacheMultiplierBadge.label }}</span>
       </span>
     </div>
 
@@ -59,7 +59,7 @@
           v-if="showPopover"
           ref="popoverRef"
           data-testid="account-models-popover"
-          class="fixed z-50 min-w-52 max-w-96 rounded-lg border border-gray-200 bg-white p-3 shadow-lg dark:border-dark-600 dark:bg-dark-800"
+          class="fixed z-50 min-w-56 max-w-md rounded-lg border border-gray-200 bg-white p-3 shadow-lg dark:border-dark-600 dark:bg-dark-800"
           :style="popoverStyle"
         >
           <div class="mb-2 flex items-center justify-between gap-2">
@@ -80,14 +80,12 @@
             <span
               v-for="entry in entries"
               :key="entry.key"
-              class="inline-flex items-center rounded-md px-1.5 py-0.5 font-mono text-xs font-medium"
-              :class="
-                entry.isMapped
-                  ? 'bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-200 dark:bg-indigo-900/30 dark:text-indigo-300 dark:ring-indigo-800/60'
-                  : 'bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-200 dark:bg-sky-900/30 dark:text-sky-300 dark:ring-sky-800/60'
-              "
+              :data-model-tone="entry.tone"
+              class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-xs font-semibold"
+              :class="[toneBadgeClass(entry.tone), entry.isMapped ? 'border border-dashed' : '']"
             >
-              {{ entry.fullLabel }}
+              <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="toneDotClass(entry.tone)" />
+              <span>{{ entry.fullLabel }}</span>
             </span>
           </div>
         </div>
@@ -106,15 +104,11 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AccountListItem } from '@/types'
-
-interface ModelDisplayEntry {
-  key: string
-  from: string
-  to: string
-  isMapped: boolean
-  shortLabel: string
-  fullLabel: string
-}
+import {
+  buildModelDisplayEntries,
+  type ModelDisplayEntry,
+  type ModelSeriesTone
+} from './accountModelDisplay'
 
 interface Props {
   account: Pick<AccountListItem, 'credentials' | 'extra'>
@@ -122,7 +116,7 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {
-  maxDisplay: 2
+  maxDisplay: 9
 })
 
 const { t } = useI18n()
@@ -131,70 +125,49 @@ const moreButtonRef = ref<HTMLElement | null>(null)
 const popoverRef = ref<HTMLElement | null>(null)
 const showPopover = ref(false)
 
+const TONE_BADGE_CLASSES: Record<ModelSeriesTone, string> = {
+  flagship:
+    'bg-violet-50 text-violet-700 ring-1 ring-inset ring-violet-200/90 dark:bg-violet-900/30 dark:text-violet-300 dark:ring-violet-700/60',
+  mainstream:
+    'bg-teal-50 text-teal-700 ring-1 ring-inset ring-teal-200/90 dark:bg-teal-900/30 dark:text-teal-300 dark:ring-teal-700/60',
+  light:
+    'bg-blue-50 text-blue-700 ring-1 ring-inset ring-blue-200/90 dark:bg-blue-900/30 dark:text-blue-300 dark:ring-blue-700/60',
+  image:
+    'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200/90 dark:bg-rose-900/30 dark:text-rose-300 dark:ring-rose-700/60',
+  legacy:
+    'bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-200/90 dark:bg-slate-800/80 dark:text-slate-300 dark:ring-slate-700/70'
+}
+
+const TONE_DOT_CLASSES: Record<ModelSeriesTone, string> = {
+  flagship: 'bg-violet-500 dark:bg-violet-400',
+  mainstream: 'bg-teal-500 dark:bg-teal-400',
+  light: 'bg-blue-500 dark:bg-blue-400',
+  image: 'bg-rose-500 dark:bg-rose-400',
+  legacy: 'bg-slate-400 dark:bg-slate-400'
+}
+
+const toneBadgeClass = (tone: ModelSeriesTone): string => TONE_BADGE_CLASSES[tone]
+const toneDotClass = (tone: ModelSeriesTone): string => TONE_DOT_CLASSES[tone]
+
 const entries = computed<ModelDisplayEntry[]>(() => {
   const creds = props.account?.credentials as Record<string, unknown> | undefined
-  const rawMapping = creds?.model_mapping
-  const list: ModelDisplayEntry[] = []
-
-  if (rawMapping && typeof rawMapping === 'object' && !Array.isArray(rawMapping)) {
-    const pairs = Object.entries(rawMapping as Record<string, unknown>)
-      .map(([k, v]) => [k.trim(), typeof v === 'string' ? v.trim() : ''] as const)
-      .filter(([k]) => k.length > 0)
-      .sort(([a], [b]) => a.localeCompare(b))
-
-    for (const [from, to] of pairs) {
-      const isMapped = to.length > 0 && to !== from
-      const fullLabel = isMapped ? `${from} -> ${to}` : from
-      list.push({
-        key: `${from}=>${to}`,
-        from,
-        to: to || from,
-        isMapped,
-        shortLabel: isMapped ? `${from} -> ${to}` : from,
-        fullLabel
-      })
-    }
-  }
-
-  if (list.length === 0) {
-    const extra = props.account?.extra as Record<string, unknown> | undefined
-    const allowed = extra?.allowed_models
-    if (Array.isArray(allowed)) {
-      const seen = new Set<string>()
-      const models = allowed
-        .filter((item): item is string => typeof item === 'string')
-        .map((item) => item.trim())
-        .filter((item) => item.length > 0)
-        .sort((a, b) => a.localeCompare(b))
-
-      for (const model of models) {
-        if (seen.has(model)) continue
-        seen.add(model)
-        list.push({
-          key: model,
-          from: model,
-          to: model,
-          isMapped: false,
-          shortLabel: model,
-          fullLabel: model
-        })
-      }
-    }
-  }
-
-  return list
+  const extra = props.account?.extra as Record<string, unknown> | undefined
+  return buildModelDisplayEntries(creds, extra)
 })
 
 const displayEntries = computed(() => {
-  if (entries.value.length <= props.maxDisplay) {
+  const limit = Math.max(1, props.maxDisplay)
+  if (entries.value.length <= limit) {
     return entries.value
   }
-  return entries.value.slice(0, props.maxDisplay)
+  // Reserve 1 slot in the 3x3 budget for the +N badge so the tray stays compact
+  return entries.value.slice(0, Math.max(1, limit - 1))
 })
 
 const hiddenCount = computed(() => {
-  if (entries.value.length <= props.maxDisplay) return 0
-  return entries.value.length - props.maxDisplay
+  const limit = Math.max(1, props.maxDisplay)
+  if (entries.value.length <= limit) return 0
+  return entries.value.length - Math.max(1, limit - 1)
 })
 
 const fullSummaryTooltip = computed(() =>
@@ -245,7 +218,7 @@ const popoverStyle = computed(() => {
   const rect = moreButtonRef.value.getBoundingClientRect()
   const viewportWidth = window.innerWidth
   const viewportHeight = window.innerHeight
-  const popoverWidth = 320
+  const popoverWidth = 360
   const popoverMaxHeight = 280
 
   let left = rect.left
