@@ -130,7 +130,7 @@ func openAIRelayErrorFields(body []byte) (typ, code, param, message string) {
 }
 
 var openAIRelayChannelMarker = regexp.MustCompile(`\b(no_available_channel|channel_not_found|channel_unavailable|service_unavailable)\b|无可用渠道|当前分组上游负载|渠道不可用`)
-var openAIRelayOperationMarker = regexp.MustCompile(`\b(new_api_error|one_api_error|insufficient_user_quota|distributor|upstream_error)\b|余额不足|额度不足|配额不足|令牌额度`)
+var openAIRelayOperationMarker = regexp.MustCompile(`\b(new_api_error|one_api_error|insufficient_user_quota|distributor|upstream_error|codex_session_identity_conflict)\b|\bbad response status code 400\b|余额不足|额度不足|配额不足|令牌额度|会话标识、来源或请求类型字段存在冲突`)
 var openAIClientRejectionMarker = regexp.MustCompile(`context_length_exceeded|context_too_large|content[ _-]?(policy|filter)|safety|moderation|cyber_policy|misalignment_policy|new_sensitive|` +
 	`invalid_(prompt|image|json|function|tool|encrypted)|thinking_signature_invalid|previous_response_not_found|string_too_long|array_above_max_length|` +
 	`(?:invalid|unsupported|unknown|missing|required|unrecognized)[ _-](?:required[ _-])?(?:parameter|argument|value|type|field)|参数错误|无效参数|内容安全`)

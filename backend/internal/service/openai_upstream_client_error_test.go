@@ -293,15 +293,57 @@ func TestOpenAIRelayOperational400Classification(t *testing.T) {
 	for _, body := range []string{
 		`{"error":{"type":"new_api_error","message":"余额不足"}}`,
 		`{"error":{"code":"no_available_channel"}}`,
+		`{"error":{"code":"invalid_request","message":"本次请求未能完成。如需帮助，请联系客服。 request_id: 202612211645032094821288268d9d6c42f4tNh 上游说明：bad response status code 400","param":"","type":"invalid_request"}}`,
+		`{"error":{"code":"codex_session_identity_conflict","message":"会话标识、来源或请求类型字段存在冲突，请检查会话元数据后重试。","type":"invalid_request_error"}}`,
 	} {
-		require.True(t, isOpenAIRelayOperational400(http.StatusBadRequest, []byte(body)))
+		require.True(t, isOpenAIRelayOperational400(http.StatusBadRequest, []byte(body)), "should classify as relay operational 400: %s", body)
 	}
 	for _, body := range []string{
 		`{"error":{"code":"context_length_exceeded"}}`,
 		`{"error":{"code":"invalid_parameter"}}`,
 		`{"error":{"type":"content_policy_violation"}}`,
+		`{"error":{"code":"invalid_parameter","message":"bad response status code 400"}}`,
+		`{"error":{"code":"invalid_request","param":"input","message":"bad response status code 400"}}`,
 	} {
-		require.False(t, isOpenAIRelayOperational400(http.StatusBadRequest, []byte(body)))
+		require.False(t, isOpenAIRelayOperational400(http.StatusBadRequest, []byte(body)), "should not classify as relay operational 400: %s", body)
+	}
+}
+
+func TestOpenAIRelayOperational400_FailoverSkipsSameAccountRetry(t *testing.T) {
+	svc := &OpenAIGatewayService{}
+	relayAcc := &Account{
+		ID:       37,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"base_url":              "https://a6api666.top",
+			"pool_mode":             true,
+			"pool_mode_retry_count": 4,
+		},
+	}
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "relay_generic_bad_status_400",
+			body: `{"error":{"code":"invalid_request","message":"本次请求未能完成。 上游说明：bad response status code 400","param":"","type":"invalid_request"}}`,
+		},
+		{
+			name: "relay_codex_session_identity_conflict",
+			body: `{"error":{"code":"codex_session_identity_conflict","message":"会话标识、来源或请求类型字段存在冲突，请检查会话元数据后重试。","type":"invalid_request_error"}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(tc.body)
+			require.True(t, svc.shouldFailoverOpenAIUpstreamResponse(relayAcc, http.StatusBadRequest, "", raw))
+			fe := svc.newOpenAIAccountFailoverError(relayAcc, http.StatusBadRequest, nil, raw, "", false, true)
+			require.NotNil(t, fe)
+			require.Equal(t, OpenAIRelayOperationalReason, fe.Reason)
+			require.Equal(t, NextAccountRetry, fe.NextAccountAction)
+			require.False(t, fe.RetryableOnSameAccount, "relay operational 400 must switch accounts immediately instead of consuming pool_mode_retry_count")
+		})
 	}
 }
 
