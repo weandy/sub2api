@@ -2032,7 +2032,7 @@
           type="number"
           min="0.001"
           max="100"
-          step="0.1"
+          step="any"
           placeholder="1"
           class="input"
           data-testid="account-cache-read-billing-multiplier"

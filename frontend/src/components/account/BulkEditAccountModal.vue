@@ -985,7 +985,7 @@
           type="number"
           min="0.001"
           max="100"
-          step="0.1"
+          step="any"
           :disabled="!enableCacheReadBillingMultiplier"
           class="input"
           :class="!enableCacheReadBillingMultiplier && 'cursor-not-allowed opacity-50'"
