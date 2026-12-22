@@ -136,13 +136,6 @@ func TestNonStreamingSSEToJSON_NonRetryableFailedEventWritesDeterministicClientE
 			wantMsg:   openAIUpstreamClientErrorFallbackMessage,
 		},
 		{
-			name:      "context_window",
-			eventType: "response.failed",
-			data:      `{"type":"response.failed","response":{"id":"resp_failed","status":"failed","output":[],"error":{"code":"upstream_error","message":"input exceeds the context window"}}}`,
-			wantCode:  "context_length_exceeded",
-			wantMsg:   openAIContextMessage,
-		},
-		{
 			name:      "content_policy",
 			eventType: "response.failed",
 			data:      `{"type":"response.failed","error":{"type":"content_policy_violation","message":"blocked by our content policy"}}`,
@@ -483,9 +476,9 @@ func TestNonStreamingSSEToJSON_MatchesStreamingClassifierVerdict(t *testing.T) {
 	for _, data := range payloads {
 		t.Run(data[:min(len(data), 60)], func(t *testing.T) {
 			payload := []byte(data)
-			want := openAIStreamFailedEventShouldFailover(payload, extractOpenAISSEErrorMessage(payload))
-
 			c, _ := newNonStreamingFailoverContext(t)
+			want := openAIStreamEventShouldFailover(c, newNonStreamingFailoverAccount(), "response.failed", payload, extractOpenAISSEErrorMessage(payload))
+
 			svc := newNonStreamingFailoverService()
 			_, err := svc.handleSSEToJSON(newNonStreamingSSEResponse(), c,
 				newNonStreamingFailoverAccount(), sseTerminalBody("response.failed", data), "model", "model")

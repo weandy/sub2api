@@ -51,12 +51,23 @@ func beginOpenAIPurchase(ctx context.Context, c *gin.Context, account *Account, 
 		p.serviceTier = extractOpenAIServiceTierFromBody(body)
 		p.stream = gjson.GetBytes(body, "stream").Bool()
 	}
+	if c != nil {
+		c.Set(openAICompactionInputContextKey, tokenBilled && OpenAIInputCarriesCompaction(body))
+	}
 	return context.WithValue(ctx, openAIPurchaseKey{}, p), p
 }
 
 func openAIPurchaseFromContext(ctx context.Context) *openAIPurchase {
 	p, _ := ctx.Value(openAIPurchaseKey{}).(*openAIPurchase)
 	return p
+}
+
+func (p *openAIPurchase) ran() bool {
+	if p.meter.ran() {
+		return true
+	}
+	observer := upstreamResponseModelObserverFromContext(p.c)
+	return !p.ws && observer != nil && observer.meter.ran()
 }
 
 func (p *openAIPurchase) canReplay() bool {
@@ -134,6 +145,11 @@ func (s *OpenAIGatewayService) observeOpenAIHTTPPurchase(p *openAIPurchase, resp
 		forEachOpenAISSEFrame(string(body), func(event string, data []byte) {
 			p.meter.observe(data, event)
 		})
+		// Some relays put the refusing stream behind an error status.
+		if complete && !p.meter.ran() && resp.StatusCode != http.StatusGatewayTimeout && resp.StatusCode != 524 &&
+			openAIRejectionReason(p.account, resp.StatusCode, body) != "" {
+			p.state = openAIRejected
+		}
 		return
 	}
 	if len(body) > 0 {
@@ -150,12 +166,13 @@ func (s *OpenAIGatewayService) observeOpenAIHTTPPurchase(p *openAIPurchase, resp
 		return
 	}
 	switch resp.StatusCode {
-	case http.StatusBadGateway:
-		if p.account != nil && p.account.isOpenAIRelay() && isOpenAIRelayChannelRejection(body) {
-			p.state = openAIRejected
-		}
+	case http.StatusGatewayTimeout, 524:
 	case 400, 401, 402, 403, 404, 405, 407, 413, 415, 422, 429, http.StatusServiceUnavailable:
 		p.state = openAIRejected
+	default:
+		if openAIRejectionReason(p.account, resp.StatusCode, body) != "" {
+			p.state = openAIRejected
+		}
 	}
 }
 
@@ -177,6 +194,24 @@ type openAIOutputMeter struct {
 	deltas, items, snapshot openAITextCount
 	usage                   OpenAIUsage
 	terminalEvent           string
+	outputEvent             bool
+}
+
+// ran reports whether the upstream did any work on this turn.
+func (m *openAIOutputMeter) ran() bool {
+	return m.outputEvent || m.visibleBytes() > 0 || openAIUsageHasTokens(&m.usage)
+}
+
+// observeOutputEvent marks events that exist only once a turn is running,
+// including output items that carry no countable text.
+func (m *openAIOutputMeter) observeOutputEvent(data []byte, event string) {
+	switch {
+	case event == "" || event == "error" || openAIStreamEventIsMetadata(event):
+	case event == "response.failed":
+		m.outputEvent = m.outputEvent || len(gjson.GetBytes(data, "response.output").Array()) > 0
+	case strings.HasPrefix(event, "response.") || strings.HasPrefix(event, "content_block"):
+		m.outputEvent = true
+	}
 }
 
 func (m *openAIOutputMeter) visibleBytes() int {
@@ -201,6 +236,7 @@ func (m *openAIOutputMeter) observe(data []byte, event string) {
 	if trimmedEvent == "error" || isUpstreamResponseModelTerminalEvent(trimmedEvent) {
 		m.terminalEvent = trimmedEvent
 	}
+	m.observeOutputEvent(data, trimmedEvent)
 	if bytes.Contains(data, []byte(`"usage"`)) {
 		if usage, ok := extractOpenAIUsageFromJSONBytes(data); ok && openAIUsageHasTokens(&usage) {
 			if isUpstreamResponseModelTerminalEvent(event) {
@@ -238,6 +274,9 @@ func (m *openAIOutputMeter) observe(data []byte, event string) {
 	}
 	var n openAITextCount
 	for _, choice := range root.Get("choices").Array() {
+		if choice.Get("delta.tool_calls").Exists() || choice.Get("message").Exists() {
+			m.outputEvent = true
+		}
 		m.deltas.addFields(choice.Get("delta"))
 		n.addFields(choice.Get("message"))
 		n.add(choice.Get("text").String())
@@ -288,6 +327,13 @@ func (s *OpenAIGatewayService) finishOpenAIPurchase(ctx context.Context, p *open
 	if p.canReplay() {
 		return result, err
 	}
+	// A stream can still open with a refusal. It is then no different from the
+	// same error returned as an HTTP status.
+	var rejected *UpstreamFailoverError
+	if (p.ws || p.status >= 200 && p.status < 300) && errors.As(err, &rejected) && isOpenAIRejectionReason(rejected.Reason) && !p.ran() {
+		p.state = openAIRejected
+		return nil, err
+	}
 	if signal, ok := asOpenAICompactFallbackSignal(err); ok {
 		s.recordOpenAIStreamUpstreamError(p.c, p.account, p.c != nil && p.c.GetBool("openai_passthrough"), p.requestID, "http_error", signal.payload, signal.message)
 		err = errOpenAIPurchaseInterrupted
@@ -299,6 +345,10 @@ func (s *OpenAIGatewayService) finishOpenAIPurchase(ctx context.Context, p *open
 		failover.NextAccountAction = NextAccountStop
 		failover.RetryableOnSameAccount = false
 		failover.SafeToFailoverAfterWrite = false
+		if failover.IsOpenAIContextExceeded() {
+			// The client must still learn that the prompt is too long.
+			return nil, err
+		}
 		if failover.ConnectionResetBeforeOutput || failover.StatusCode == 524 || failover.StatusCode == http.StatusGatewayTimeout ||
 			(p.state == openAIUnknown && p.status == 0) {
 			err = errOpenAIPurchaseInterrupted
@@ -428,6 +478,9 @@ func validOpenAIUnmeteredResponse(body []byte) bool {
 }
 
 func newOpenAIWSPurchase(c *gin.Context, account *Account, requested, sent string, payload []byte) *openAIPurchase {
+	if c != nil {
+		c.Set(openAICompactionInputContextKey, OpenAIInputCarriesCompaction(payload))
+	}
 	return &openAIPurchase{state: openAIUnknown, ws: true, c: c, account: account, requested: requested, sent: sent, tokenBilled: true, inputTokens: estimateOpenAIInputTokensConservative(payload)}
 }
 

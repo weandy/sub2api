@@ -1212,6 +1212,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		firstTurnStartedAt = hooks.InitialTurnStartedAt
 	}
 	failureAccountSideEffectsApplied := false
+	var firstTurnRejection *UpstreamFailoverError
 	relayResult, relayExit := openaiwsv2.RunEntry(openaiwsv2.EntryInput{
 		Ctx:                ctx,
 		ClientConn:         policyClientConn,
@@ -1347,6 +1348,15 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				case "response.incomplete":
 					MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, payload, "")
 				}
+				if (eventType == "error" || eventType == "response.failed") && !wroteDownstream && completedTurns.Load() == 0 {
+					if purchase := activePurchase.Load(); purchase != nil && !purchase.meter.ran() && openAIStreamRejectionReason(c, account, payload) != "" {
+						purchase.state = openAIRejected
+						firstTurnRejection = s.newOpenAIStreamFailoverErrorWithModel(
+							c, account, true, responseID, payload, extractOpenAISSEErrorMessage(payload), capturedSessionModel, handshakeHeaders,
+						)
+						return firstTurnRejection
+					}
+				}
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(payload)
 				isPreOutputRateLimit := eventType == "error" && !wroteDownstream && isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw)
 				if (eventType == "error" || eventType == "response.failed") && !failureAccountSideEffectsApplied && !isPreOutputRateLimit {
@@ -1386,6 +1396,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	// The relay result aggregates all completed turns. Only the current
 	// unfinished turn can be settled here, including a disconnect during drain.
 	unfinished := activePurchase.Swap(nil)
+	if firstTurnRejection != nil && context.Cause(ctx) == nil {
+		if hooks != nil && hooks.AfterTurn != nil {
+			hooks.AfterTurn(1, nil, firstTurnRejection)
+		}
+		return firstTurnRejection
+	}
 	if purchase := unfinished; purchase != nil {
 		partial := &OpenAIForwardResult{RequestID: purchase.requestID, Model: purchase.requested, UpstreamModel: purchase.sent,
 			ServiceTier: usageMeta.serviceTier.Load(), ReasoningEffort: usageMeta.reasoningEffort.Load(), Stream: true, OpenAIWSMode: true}

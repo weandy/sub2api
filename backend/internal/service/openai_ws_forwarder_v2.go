@@ -683,6 +683,17 @@ readLoop:
 			MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
 		}
 
+		if (eventType == "error" || eventType == "response.failed") && !wroteDownstream && !clientDisconnected &&
+			!responseModelObserver.meter.ran() && openAIStreamRejectionReason(c, account, message) != "" {
+			lease.MarkBroken()
+			if purchase != nil {
+				purchase.state = openAIRejected
+			}
+			return nil, s.newOpenAIStreamFailoverErrorWithModel(
+				c, account, false, responseID, message, extractOpenAISSEErrorMessage(message), mappedModel, lease.HandshakeHeaders(),
+			)
+		}
+
 		if eventType == "error" {
 			s.handleOpenAIWSErrorEventTransientFailure(ctx, account, mappedModel, lease.HandshakeHeaders(), message)
 			errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(message)

@@ -441,7 +441,13 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				observer.ObserveOpenAI(data, kind)
 				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, data, requestID)
 				if errorEvent || !gjson.Valid(trimmedPayload) || kind == "error" || kind == "response.failed" || openAIResponsesCompletedHasError(data) {
-					markOpenAICyberPolicyEvent(c, data, http.StatusOK, &usage)
+					cyberHit := markOpenAICyberPolicyEvent(c, data, http.StatusOK, &usage)
+					if !cyberHit && !clientOutputStarted && !clientDisconnected {
+						if failoverErr := s.openAIErrorBodyFailover(c, resp, account, data); failoverErr != nil {
+							upstreamError = failoverErr
+							return upstreamError
+						}
+					}
 					msg := s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", data, extractOpenAISSEErrorMessage(data))
 					upstreamError = fmt.Errorf("chat stream error: %s", msg)
 					if !clientDisconnected {
@@ -657,7 +663,7 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 	observer.ObserveOpenAI(respBody, strings.TrimSpace(gjson.GetBytes(respBody, "type").String()))
 	MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, requestID)
 	if openAIResponseIsError(respBody) {
-		return nil, s.rejectOpenAIErrorBody(c, resp, account, respBody)
+		return nil, s.failOverOrRejectOpenAIErrorBody(c, resp, account, respBody)
 	}
 	respBody = restoreOpenAIResponsesInstructionsEchoInResponse(c, respBody)
 

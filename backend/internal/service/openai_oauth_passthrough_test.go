@@ -1299,15 +1299,6 @@ func TestOpenAIGatewayService_APIKeyPassthrough_RebuildsUpstreamErrors(t *testin
 		wantMessage  string
 	}{
 		{
-			name:         "upstream forbidden is reported as gateway failure",
-			statusCode:   http.StatusForbidden,
-			contentType:  "text/html; charset=UTF-8",
-			responseBody: `<!DOCTYPE html><title>secret-upstream.example denied the request</title>`,
-			retryAfter:   "17",
-			wantStatus:   http.StatusBadGateway,
-			wantMessage:  "Upstream request failed",
-		},
-		{
 			name:         "upstream unauthorized is reported as gateway failure",
 			statusCode:   http.StatusUnauthorized,
 			contentType:  "application/json",
@@ -1437,25 +1428,29 @@ func TestOpenAIGatewayService_APIKeyPassthrough_RebuildsUpstreamErrors(t *testin
 func TestWriteOpenAIPassthroughErrorHeaders_StrictRetryAfter(t *testing.T) {
 	now := time.Now().UTC()
 	tests := []struct {
-		name string
-		raw  string
+		name   string
+		status int
+		raw    string
+		want   string
 	}{
-		{name: "positive delay seconds", raw: "17"},
-		{name: "fractional delay", raw: "1.5"},
-		{name: "scientific notation", raw: "1e3"},
-		{name: "explicit plus sign", raw: "+17"},
-		{name: "zero", raw: "0"},
-		{name: "negative delay", raw: "-1"},
-		{name: "uint64 overflow", raw: "18446744073709551616"},
-		{name: "future http date", raw: now.Add(time.Hour).Format(http.TimeFormat)},
-		{name: "past http date", raw: now.Add(-time.Hour).Format(http.TimeFormat)},
+		{name: "rate limit", status: http.StatusTooManyRequests, raw: "17", want: "17"},
+		{name: "unavailable", status: http.StatusServiceUnavailable, raw: "17", want: "17"},
+		{name: "rounded up", status: http.StatusTooManyRequests, raw: "1.5", want: "2"},
+		{name: "capped", status: http.StatusTooManyRequests, raw: "86400", want: "300"},
+		{name: "future http date is capped", status: http.StatusTooManyRequests, raw: now.Add(time.Hour).Format(http.TimeFormat), want: "300"},
+		{name: "past http date", status: http.StatusTooManyRequests, raw: now.Add(-time.Hour).Format(http.TimeFormat)},
+		{name: "zero", status: http.StatusTooManyRequests, raw: "0"},
+		{name: "negative delay", status: http.StatusTooManyRequests, raw: "-1"},
+		{name: "text", status: http.StatusTooManyRequests, raw: "relay.example"},
+		{name: "client error", status: http.StatusBadRequest, raw: "17"},
+		{name: "gateway error", status: http.StatusBadGateway, raw: "17"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dst := http.Header{"Retry-After": []string{"stale"}}
-			writeOpenAIPassthroughErrorHeaders(dst, http.Header{"Retry-After": []string{tt.raw}})
-			require.Empty(t, dst.Get("Retry-After"))
+			writeOpenAIPassthroughErrorHeaders(dst, tt.status, http.Header{"Retry-After": []string{tt.raw}})
+			require.Equal(t, tt.want, dst.Get("Retry-After"))
 		})
 	}
 }
@@ -1796,7 +1791,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_Transient5xxStopsReplay(t *testi
 	}
 }
 
-func TestOpenAIGatewayService_APIKeyPassthrough_ContextWindow502DoesNotFailover(t *testing.T) {
+func TestOpenAIGatewayService_APIKeyPassthrough_ContextWindow502FailsOver(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
@@ -1823,10 +1818,11 @@ func TestOpenAIGatewayService_APIKeyPassthrough_ContextWindow502DoesNotFailover(
 	require.Nil(t, result)
 	require.Error(t, err)
 	var failoverErr *UpstreamFailoverError
-	require.False(t, errors.As(err, &failoverErr), "context-window errors are deterministic request failures")
-	require.True(t, c.Writer.Written())
-	require.Equal(t, http.StatusBadGateway, rec.Code)
-	require.Contains(t, rec.Body.String(), "exceeds the context window")
+	require.ErrorAs(t, err, &failoverErr)
+	require.True(t, failoverErr.IsOpenAIContextExceeded())
+	require.Equal(t, http.StatusBadRequest, failoverErr.ClientStatusCode)
+	require.JSONEq(t, upstreamBody, string(failoverErr.ResponseBody))
+	require.False(t, c.Writer.Written())
 	require.True(t, body.closed)
 }
 

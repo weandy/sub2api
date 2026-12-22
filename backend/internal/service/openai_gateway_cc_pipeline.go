@@ -119,8 +119,8 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 	upstreamMsg string,
 	upstreamModel string,
 ) *UpstreamFailoverError {
-	if isOpenAIHistoryOwnerConflict(resp.StatusCode, respBody) {
-		return nil
+	if rejected := s.rejectedOpenAIRequestFailover(c, account, resp, respBody, false); rejected != nil {
+		return rejected
 	}
 	if hit, _, _ := detectOpenAICyberPolicy(respBody); hit {
 		return nil
@@ -167,7 +167,7 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 	if account.Platform != PlatformGrok && !tempUnscheduled {
 		shouldDisable = s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, upstreamModel)
 	}
-	return s.newOpenAIAccountFailoverError(
+	failoverErr := s.newOpenAIAccountFailoverError(
 		account,
 		resp.StatusCode,
 		resp.Header,
@@ -176,6 +176,8 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 		shouldDisable,
 		!shouldDisable && account.IsPoolMode() && (account.IsPoolModeRetryableStatus(resp.StatusCode) || isOpenAITransientProcessingError(resp.StatusCode, upstreamMsg, respBody)),
 	)
+	markOpenAIChannelUnavailable(failoverErr, openAIRejectionReason(account, resp.StatusCode, respBody))
+	return failoverErr
 }
 
 // openAIChatCompletionsTargetURL 解析账号的（非 Grok）Chat Completions 上游端点。
@@ -392,6 +394,11 @@ func (s *OpenAIGatewayService) scanCCStream(
 		if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
 			observer.ObserveOpenAI([]byte(payload), "")
 		}
+		if GatewayResponseIsError([]byte(payload)) && !openAIStreamClientOutputStarted(c, false) {
+			if failoverErr := s.openAIErrorBodyFailover(c, resp, account, []byte(payload)); failoverErr != nil {
+				return failoverErr
+			}
+		}
 		MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(payload), requestID)
 
 		if usage := extractCCStreamUsage(payload); usage != nil {
@@ -467,8 +474,16 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 
 	if openAIResponseIsError(respBody) {
 		markOpenAICyberPolicyEvent(c, respBody, resp.StatusCode, nil)
+		if failoverErr := s.openAIErrorBodyFailover(c, resp, account, respBody); failoverErr != nil {
+			return nil, OpenAIUsage{}, failoverErr
+		}
 		s.recordOpenAIStreamUpstreamError(c, account, false, resp.Header.Get("x-request-id"), "http_error", respBody, extractOpenAISSEErrorMessage(respBody))
-		writeError(c, http.StatusBadGateway, "api_error", publicOpenAIError(respBody, http.StatusBadGateway).Message)
+		public := publicOpenAIError(respBody, http.StatusBadGateway)
+		status, errType := http.StatusBadGateway, "api_error"
+		if public.Code == "context_length_exceeded" {
+			status, errType = http.StatusBadRequest, public.Type
+		}
+		writeError(c, status, errType, public.Message)
 		return nil, OpenAIUsage{}, errors.New("error in HTTP 200 chat response")
 	}
 

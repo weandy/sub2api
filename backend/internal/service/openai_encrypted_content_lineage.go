@@ -32,13 +32,9 @@ func openAIEncryptedContentDigest(encrypted string) string {
 // openAIEncryptedLineageItemType 限定 lineage 覆盖的项类型，与剥离端
 // sanitizeEncryptedReasoningInputItem 能处理的类型对称；其他类型即使携带
 // encrypted_content 也不收摘要，避免记入永远剥不掉的摘要后每轮空转解码。
+// compaction 项代表整段历史，不得被预剥离，因此不记录。
 func openAIEncryptedLineageItemType(itemType string) bool {
-	switch strings.TrimSpace(itemType) {
-	case "reasoning", "compaction", "compaction_summary":
-		return true
-	default:
-		return false
-	}
+	return strings.TrimSpace(itemType) == "reasoning"
 }
 
 // collectOpenAIEncryptedContentDigestsRaw 收集 input 中 lineage 覆盖类型所携

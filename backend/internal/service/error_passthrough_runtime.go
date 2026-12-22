@@ -63,7 +63,7 @@ func applyErrorPassthroughRuleWithRule(
 	errMsg = defaultErrMsg
 
 	svc := getBoundErrorPassthroughService(c)
-	if svc == nil || (domain.UsesOpenAIGateway(platform) && isOpenAIHistoryOwnerConflict(upstreamStatus, responseBody)) {
+	if svc == nil || (domain.UsesOpenAIGateway(platform) && (isOpenAIHistoryOwnerConflict(upstreamStatus, responseBody) || (platform == PlatformOpenAI && isOpenAIContextRejection(upstreamStatus, responseBody)))) {
 		return status, errType, errMsg, nil, false
 	}
 

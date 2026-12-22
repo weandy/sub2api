@@ -1098,7 +1098,7 @@ func TestForwardAsChatCompletions_ClientDisconnectDrainsUpstreamUsage(t *testing
 	require.Equal(t, 4, result.Usage.CacheReadInputTokens)
 }
 
-func TestForwardAsChatCompletions_BufferedContextWindowResponseFailedReturnsErrorWithoutFailover(t *testing.T) {
+func TestForwardAsChatCompletions_BufferedContextWindowResponseFailedFailsOver(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	rec := httptest.NewRecorder()
@@ -1135,15 +1135,15 @@ func TestForwardAsChatCompletions_BufferedContextWindowResponseFailedReturnsErro
 	require.Error(t, err)
 	require.Nil(t, result)
 	var failoverErr *UpstreamFailoverError
-	require.False(t, errors.As(err, &failoverErr))
-	require.True(t, c.Writer.Written())
-	require.Equal(t, http.StatusBadRequest, rec.Code)
-	require.True(t, IsOpsRequestScopedError(c))
-	require.Contains(t, rec.Body.String(), "invalid_request_error")
-	require.Contains(t, rec.Body.String(), "input exceeds the context window")
+	require.ErrorAs(t, err, &failoverErr)
+	require.True(t, failoverErr.IsOpenAIContextExceeded())
+	require.True(t, failoverErr.ShouldRetryNextAccount())
+	require.Equal(t, http.StatusBadRequest, failoverErr.ClientStatusCode)
+	require.False(t, c.Writer.Written())
+	require.False(t, IsOpsRequestScopedError(c))
 }
 
-func TestForwardAsChatCompletions_StreamContextWindowResponseFailedReturnsErrorWithoutFailover(t *testing.T) {
+func TestForwardAsChatCompletions_StreamContextWindowResponseFailedFailsOver(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	rec := httptest.NewRecorder()
@@ -1180,16 +1180,14 @@ func TestForwardAsChatCompletions_StreamContextWindowResponseFailedReturnsErrorW
 
 	result, err := svc.ForwardAsChatCompletions(context.Background(), c, account, body, "", "gpt-5.5")
 	require.Error(t, err)
-	require.NotNil(t, result)
+	require.Nil(t, result)
 	var failoverErr *UpstreamFailoverError
-	require.False(t, errors.As(err, &failoverErr))
-	require.True(t, c.Writer.Written())
-	require.Equal(t, http.StatusBadRequest, rec.Code)
-	require.True(t, IsOpsRequestScopedError(c))
-	require.Contains(t, rec.Header().Get("Content-Type"), "application/json")
-	require.Contains(t, rec.Body.String(), "invalid_request_error")
-	require.Contains(t, rec.Body.String(), "input exceeds the context window")
-	require.NotContains(t, rec.Body.String(), "[DONE]")
+	require.ErrorAs(t, err, &failoverErr)
+	require.True(t, failoverErr.IsOpenAIContextExceeded())
+	require.True(t, failoverErr.ShouldRetryNextAccount())
+	require.Equal(t, http.StatusBadRequest, failoverErr.ClientStatusCode)
+	require.False(t, c.Writer.Written())
+	require.False(t, IsOpsRequestScopedError(c))
 }
 
 func TestForwardAsChatCompletions_StreamBareErrorAfterOutputDoesNotFailOver(t *testing.T) {
