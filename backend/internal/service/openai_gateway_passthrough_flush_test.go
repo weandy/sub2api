@@ -229,7 +229,7 @@ func TestOpenAIStreamingPassthroughBareErrorDrainsAuthoritativeFailedUsage(t *te
 	body := recorder.Body.String()
 	require.NotContains(t, body, `"type":"error"`)
 	require.Equal(t, 1, strings.Count(body, `"type":"response.failed"`))
-	require.Contains(t, body, `"id":"resp_failed"`)
+	require.NotContains(t, body, "resp_failed")
 	require.NotContains(t, body, "[DONE]")
 	require.Equal(t, []int{len(body)}, writer.flushBodyLengths)
 	require.Equal(t, 9, result.usage.InputTokens)

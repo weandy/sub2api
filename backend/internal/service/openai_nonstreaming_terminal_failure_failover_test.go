@@ -121,50 +121,45 @@ func TestNonStreamingSSEToJSON_NonRetryableFailedEventWritesDeterministicClientE
 			name:      "json_object_missing_word_bare_error",
 			eventType: "error",
 			data:      `{"type":"error","error":{"type":"invalid_request_error","message":"Response input messages must contain the word 'json' in some form to use 'text.format' of type 'json_object'."}}`,
-			wantMsg:   "Response input messages must contain the word 'json' in some form to use 'text.format' of type 'json_object'.",
+			wantMsg:   openAIUpstreamClientErrorFallbackMessage,
 		},
 		{
 			name:      "json_object_missing_word_response_failed",
 			eventType: "response.failed",
 			data:      `{"type":"response.failed","response":{"id":"resp_failed","status":"failed","output":[],"error":{"type":"invalid_request_error","code":"invalid_prompt","param":"input","message":"Response input messages must contain the word 'json' in some form to use 'text.format' of type 'json_object'."}}}`,
-			wantCode:  "invalid_prompt",
-			wantParam: "input",
-			wantMsg:   "Response input messages must contain the word 'json' in some form to use 'text.format' of type 'json_object'.",
+			wantMsg:   openAIUpstreamClientErrorFallbackMessage,
 		},
 		{
 			name:      "invalid_request",
 			eventType: "response.failed",
 			data:      `{"type":"response.failed","error":{"type":"invalid_request_error","code":"invalid_request","message":"unknown parameter foo"}}`,
-			wantCode:  "invalid_request",
-			wantMsg:   "unknown parameter foo",
+			wantMsg:   openAIUpstreamClientErrorFallbackMessage,
 		},
 		{
 			name:      "context_window",
 			eventType: "response.failed",
 			data:      `{"type":"response.failed","response":{"id":"resp_failed","status":"failed","output":[],"error":{"code":"upstream_error","message":"input exceeds the context window"}}}`,
 			wantCode:  "context_length_exceeded",
-			wantMsg:   "input exceeds the context window",
+			wantMsg:   openAIContextMessage,
 		},
 		{
 			name:      "content_policy",
 			eventType: "response.failed",
 			data:      `{"type":"response.failed","error":{"type":"content_policy_violation","message":"blocked by our content policy"}}`,
 			wantCode:  "content_policy_violation",
-			wantMsg:   "blocked by our content policy",
+			wantMsg:   openAIPolicyMessage,
 		},
 		{
 			name:      "flat_bare_error_with_code_and_param",
 			eventType: "error",
 			data:      `{"type":"error","code":"invalid_json_schema","param":"text.format","message":"Invalid schema for response_format"}`,
-			wantCode:  "invalid_json_schema",
-			wantParam: "text.format",
-			wantMsg:   "Invalid schema for response_format",
+			wantMsg:   openAIUpstreamClientErrorFallbackMessage,
 		},
 		{
 			name:      "explicit_400_status_without_type_or_code",
 			eventType: "error",
 			data:      `{"type":"error","status":400,"error":{"message":"missing required field input"}}`,
-			wantMsg:   "missing required field input",
+			wantMsg:   openAIUpstreamClientErrorFallbackMessage,
 		},
 	}
 
@@ -290,12 +285,13 @@ func TestNonStreamingSSEToJSON_DeterministicClientErrorAfterCompactKeepaliveComm
 	require.True(t, streamErr.RequestScoped)
 	require.Equal(t, http.StatusBadRequest, streamErr.IntendedStatus)
 	require.Equal(t, "invalid_request_error", streamErr.ErrType)
-	require.Equal(t, "invalid_prompt", streamErr.Code)
+	require.Equal(t, openAIUpstreamClientErrorFallbackType, streamErr.Code)
 
 	body := rec.Body.String()
 	require.Contains(t, body, "event: response.failed")
-	require.Contains(t, body, `"code":"invalid_prompt"`)
-	require.Contains(t, body, "json_object")
+	require.Contains(t, body, `"code":"invalid_request_error"`)
+	require.NotContains(t, body, "json_object")
+	require.Contains(t, body, openAIUpstreamClientErrorFallbackMessage)
 }
 
 func TestIsOpenAIStreamDeterministicClientError_GuardsProviderAndTransientErrors(t *testing.T) {
@@ -601,7 +597,8 @@ func TestOpenAICompatNonStreaming_DeterministicClientFailedResponseReturns400(t 
 				require.Equal(t, http.StatusBadRequest, rec.Code)
 				require.True(t, IsOpsRequestScopedError(c))
 				require.Equal(t, "invalid_request_error", gjson.Get(rec.Body.String(), "error.type").String())
-				require.Contains(t, gjson.Get(rec.Body.String(), "error.message").String(), "json_object")
+				require.NotContains(t, rec.Body.String(), "json_object")
+				require.Contains(t, []string{openAIPolicyMessage, openAIUpstreamClientErrorFallbackMessage}, gjson.Get(rec.Body.String(), "error.message").String())
 			})
 
 			t.Run("anthropic_messages/"+pc.name+"/"+mode, func(t *testing.T) {
@@ -630,7 +627,8 @@ func TestOpenAICompatNonStreaming_DeterministicClientFailedResponseReturns400(t 
 				require.Equal(t, http.StatusBadRequest, rec.Code)
 				require.True(t, IsOpsRequestScopedError(c))
 				require.Equal(t, "invalid_request_error", gjson.Get(rec.Body.String(), "error.type").String())
-				require.Contains(t, gjson.Get(rec.Body.String(), "error.message").String(), "json_object")
+				require.NotContains(t, rec.Body.String(), "json_object")
+				require.Contains(t, []string{openAIPolicyMessage, openAIUpstreamClientErrorFallbackMessage}, gjson.Get(rec.Body.String(), "error.message").String())
 			})
 		}
 	}

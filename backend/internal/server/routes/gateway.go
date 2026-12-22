@@ -50,7 +50,7 @@ func RegisterGatewayRoutes(
 		bodyLimit(c)
 	}
 	clientRequestID := middleware.ClientRequestID()
-	opsErrorLogger := handler.OpsErrorLoggerMiddleware(opsService)
+	opsErrorLogger := handler.GatewayClientErrors(handler.OpsErrorLoggerMiddleware(opsService))
 	endpointNorm := handler.InboundEndpointMiddleware()
 	var videoReadEnabled func(context.Context, *service.APIKey) bool
 	if h != nil && h.OpenAIGateway != nil {

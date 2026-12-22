@@ -16,6 +16,8 @@ const (
 	openAIContextMessage                     = "Your input exceeds the context window of this model. Please adjust your input and try again."
 	openAIServiceErrorMessage                = "Service temporarily unavailable. Please try again later."
 	openAIHistoryOwnerConflictCode           = "encrypted_agent_recovery_owner_conflict"
+	openAIClientHistoryConflictCode          = "conversation_conflict"
+	openAIClientHistoryConflictMessage       = "This conversation cannot continue safely. Start a new conversation with a summary and keep completed results. Do not repeat completed actions."
 )
 
 // Public errors are built from protocol constants. Free-form upstream text is
@@ -49,17 +51,27 @@ func isOpenAIHistoryOwnerConflict(status int, body []byte) bool {
 func markOpenAIHistoryOwnerConflict(c *gin.Context) {
 	MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
 	if c != nil && !StopOpenAICompactSSEKeepaliveCommitted(c) && !c.Writer.Written() {
+		c.Set(openAIClientHistoryConflictCode, true)
 		c.Header("Retry-After", "")
 		c.Header("X-Should-Retry", "false")
 	}
+}
+
+func PublicGatewayError(c *gin.Context, status int, body []byte) openAIPublicError {
+	if status == http.StatusConflict && c.GetBool(openAIClientHistoryConflictCode) {
+		return openAIPublicError{Type: openAIUpstreamClientErrorFallbackType, Code: openAIClientHistoryConflictCode, Message: openAIClientHistoryConflictMessage}
+	}
+	public := publicOpenAIError(body, status)
+	public.Param = ""
+	return public
 }
 
 func publicOpenAIError(body []byte, status int) openAIPublicError {
 	if isOpenAIHistoryOwnerConflict(status, body) {
 		return openAIPublicError{
 			Type:    openAIUpstreamClientErrorFallbackType,
-			Code:    openAIHistoryOwnerConflictCode,
-			Message: "The gateway could not verify the tool history for this task. Preserve the original conversation and completed results. If the problem persists, start a new conversation with a summary of the work. Do not replay tools.",
+			Code:    openAIClientHistoryConflictCode,
+			Message: openAIClientHistoryConflictMessage,
 		}
 	}
 	fallback := openAIPublicError{Type: "server_error", Code: "server_error", Message: openAIServiceErrorMessage}
@@ -409,25 +421,4 @@ func isOpenAIStreamDeterministicClientError(payload []byte, message string) bool
 	}
 	explicitStatus, hasExplicit := openAIStreamExplicitErrorStatus(payload)
 	return hasExplicit && explicitStatus == http.StatusBadRequest && lowerType == "" && lowerCode == ""
-}
-
-func openAINonStreamingClientErrorPayload(account *Account, payload []byte, message string) (errType, code, param, clientMsg string) {
-	clientMsg = sanitizeOpenAIPassthroughClientErrorText(account, message)
-	if clientMsg == "" {
-		clientMsg = openAIUpstreamClientErrorFallbackMessage
-	}
-	rawType, rawCode, rawParam := extractOpenAISSETerminalErrorFields(account, payload)
-	errType = openAIUpstreamClientErrorFallbackType
-	code = rawCode
-	param = rawParam
-	if code == "" && rawType != "" && !strings.EqualFold(rawType, openAIUpstreamClientErrorFallbackType) {
-		code = rawType
-	}
-	if isOpenAIContextWindowError(clientMsg, payload) &&
-		(code == "" || strings.EqualFold(code, "upstream_error") || strings.EqualFold(code, "server_error")) {
-		code = "context_length_exceeded"
-	} else if strings.EqualFold(code, "upstream_error") || strings.EqualFold(code, "server_error") {
-		code = ""
-	}
-	return errType, code, param, clientMsg
 }

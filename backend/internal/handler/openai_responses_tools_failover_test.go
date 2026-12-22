@@ -158,11 +158,15 @@ func solToolsTestAccounts(supported ...bool) []service.Account {
 }
 
 func newSolToolsFailoverHandler(t *testing.T, accounts []service.Account, upstream service.HTTPUpstream) (*OpenAIGatewayHandler, *grokCredentialHandlerRepo) {
+	return newSolToolsHandlerWithCache(t, accounts, upstream, nil)
+}
+
+func newSolToolsHandlerWithCache(t *testing.T, accounts []service.Account, upstream service.HTTPUpstream, cache service.GatewayCache) (*OpenAIGatewayHandler, *grokCredentialHandlerRepo) {
 	t.Helper()
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	repo := &grokCredentialHandlerRepo{accounts: accounts}
 	gateway := service.NewOpenAIGatewayService(
-		repo, nil, nil, nil, nil, nil, nil, cfg,
+		repo, nil, nil, nil, nil, nil, cache, cfg,
 		nil, nil, nil, nil, nil, upstream, nil, nil, nil, nil, nil, nil, nil, nil,
 	)
 	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
@@ -174,4 +178,56 @@ func newSolToolsFailoverHandler(t *testing.T, accounts []service.Account, upstre
 	)
 	h.maxAccountSwitches = 10
 	return h, repo
+}
+
+func TestResponsesSolLunaSolStickySuccessOnly(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const sol = "gpt-6.2-sol"
+	const luna = "gpt-6-luna"
+	accounts := solToolsTestAccounts(true, true, true)
+	for index, model := range []string{sol, sol, luna} {
+		accounts[index].Credentials["model_mapping"] = map[string]any{model: model}
+	}
+	response := func(status int, body string) *http.Response {
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
+	}
+	success := func(model string) *http.Response {
+		return response(200, strings.ReplaceAll(solToolsTestResponse, "gpt-6.1-sol", model))
+	}
+	conflict := response(409, `{"error":{"code":"encrypted_agent_recovery_owner_conflict","message":"private detail"}}`)
+	upstream := newAstraProCapturedUpstream(conflict, success(sol), success(luna), success(sol), astra403(), success(sol), success(sol))
+	cache := &goOverflowSticky{bindings: make(map[string]int64)}
+	modelBindings := func() []int64 {
+		var ids []int64
+		for key, id := range cache.bindings {
+			if strings.HasPrefix(key, "openai:model:") {
+				ids = append(ids, id)
+			}
+		}
+		return ids
+	}
+	handler, repo := newSolToolsHandlerWithCache(t, accounts, upstream, cache)
+	request := func(model string, status int) {
+		t.Helper()
+		body := fmt.Sprintf(`{"model":%q,"input":"hello","stream":false,"prompt_cache_key":"test-cache"}`, model)
+		ctx, recorder := newAstraProFailoverContext(t, body)
+		ctx.Request.Header.Set("session-id", "test-thread")
+		handler.Responses(ctx)
+		require.Equal(t, status, recorder.Code, recorder.Body.String())
+		require.NotContains(t, recorder.Body.String(), "private")
+		require.NotContains(t, recorder.Body.String(), "encrypted_agent_recovery_owner_conflict")
+	}
+	request(sol, 409)
+	require.Empty(t, modelBindings())
+	request(sol, 200)
+	repo.accounts[0].Priority = 5
+	request(luna, 200)
+	request(sol, 200)
+	request(sol, 200)
+	request(sol, 200)
+	_, ids, bodies := upstream.snapshot()
+	require.Equal(t, []int64{1, 1, 3, 1, 1, 2, 1}, ids)
+	require.ElementsMatch(t, []int64{1, 3}, modelBindings())
+	require.NotEmpty(t, gjson.GetBytes(bodies[1], "prompt_cache_key").Str)
+	require.Equal(t, gjson.GetBytes(bodies[1], "prompt_cache_key").Str, gjson.GetBytes(bodies[3], "prompt_cache_key").Str)
 }

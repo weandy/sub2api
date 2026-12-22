@@ -1856,12 +1856,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		}
 	}
 
-	// For OAuth accounts, also fall back to a body-content heuristic because
-	// the upstream may omit the Content-Type header while still sending SSE.
-	// This heuristic is NOT applied to API-key accounts to avoid false
-	// positives on JSON responses that coincidentally contain "data:" or
-	// "event:" in their text content.
-	if account.Type == AccountTypeOAuth && bodyLooksLikeSSE {
+	if bodyLooksLikeSSE {
 		return s.handleSSEToJSON(resp, c, account, body, originalModel, mappedModel)
 	}
 	if account != nil && account.IsGrok() && isOpenAIResponsesCompactPath(c) {
@@ -2150,14 +2145,13 @@ func stripOpenAISafetyReviewDetailsFromFailedResponseForClient(payload []byte) [
 func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string, _ bool) ([]byte, bool) {
 	eventType = strings.TrimSpace(eventType)
 	if eventType != "response.failed" && eventType != "error" {
-		if (!bytes.Contains(payload, []byte(`"error"`)) && !JSONMayEscapePlainASCII(payload)) || !openAIResponsesCompletedHasError(payload) {
+		if !GatewayResponseIsError(payload) {
 			return payload, false
 		}
 		eventType = "error"
 	}
 	if eventType == "response.failed" {
-		response := gjson.GetBytes(payload, "response")
-		clean := buildOpenAIWSHTTPBridgeFailedEvent(response.Get("id").Str, response.Get("model").Str, response.Get("created_at").Int(), payload, "")
+		clean := buildOpenAIWSHTTPBridgeFailedEvent("", "", 0, payload, "")
 		clean, _ = sjson.DeleteBytes(clean, "response.output")
 		return clean, true
 	}
@@ -2192,6 +2186,13 @@ func openAIResponseIsError(body []byte) bool {
 	return openAIResponsesCompletedHasError(body)
 }
 
+func GatewayResponseIsError(body []byte) bool {
+	if !bytes.Contains(body, []byte("error")) && !bytes.Contains(body, []byte("failed")) && !JSONMayEscapePlainASCII(body) {
+		return false
+	}
+	return openAIResponseIsError(body) || gjson.GetBytes(body, "status").Str == "failed" || gjson.GetBytes(body, "response.status").Str == "failed"
+}
+
 func (s *OpenAIGatewayService) rejectOpenAIErrorBody(c *gin.Context, resp *http.Response, account *Account, body []byte) error {
 	markOpenAICyberPolicyEvent(c, body, resp.StatusCode, nil)
 	s.recordOpenAIStreamUpstreamError(c, account, c.GetBool("openai_passthrough"), resp.Header.Get("x-request-id"), "http_error", body, extractOpenAISSEErrorMessage(body))
@@ -2214,9 +2215,10 @@ func (s *OpenAIGatewayService) writeOpenAINonStreamingProtocolError(resp *http.R
 		}
 	}
 	if isOpenAIStreamDeterministicClientError(payload, message) {
-		errType, code, param, clientMsg := openAINonStreamingClientErrorPayload(account, payload, message)
+		public := publicOpenAIError(payload, http.StatusBadRequest)
+		errType, code, clientMsg := public.Type, public.Code, public.Message
 		MarkOpsRequestScopedError(c, errType)
-		setOpsUpstreamError(c, http.StatusBadRequest, clientMsg, "")
+		setOpsUpstreamError(c, http.StatusBadRequest, sanitizeUpstreamErrorMessage(message), "")
 		if openAICompactClientWantsStream(c) && StopOpenAICompactSSEKeepaliveCommitted(c) {
 			sseCode := code
 			if sseCode == "" {
@@ -2226,21 +2228,7 @@ func (s *OpenAIGatewayService) writeOpenAINonStreamingProtocolError(resp *http.R
 			return fmt.Errorf("non-streaming openai protocol error: %s", clientMsg)
 		}
 		MarkResponseCommitted(c)
-		if resp != nil {
-			responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-		}
-		c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
-		errorBody := gin.H{
-			"type":    errType,
-			"message": clientMsg,
-		}
-		if code != "" {
-			errorBody["code"] = code
-		}
-		if param != "" {
-			errorBody["param"] = param
-		}
-		c.JSON(http.StatusBadRequest, gin.H{"error": errorBody})
+		c.JSON(http.StatusBadRequest, gin.H{"error": public})
 		return fmt.Errorf("non-streaming openai protocol error: %s", clientMsg)
 	}
 	message = sanitizeOpenAIPassthroughClientErrorText(account, message)
@@ -2254,10 +2242,6 @@ func (s *OpenAIGatewayService) writeOpenAINonStreamingProtocolError(resp *http.R
 		writeOpenAICompactSSEFailureMessage(c, http.StatusBadGateway, "upstream_error", openAIServiceErrorMessage)
 		return fmt.Errorf("non-streaming openai protocol error: %s", message)
 	}
-	if resp != nil {
-		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-	}
-	c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 	c.JSON(http.StatusBadGateway, gin.H{
 		"error": gin.H{
 			"type":    "upstream_error",
@@ -2720,7 +2704,7 @@ func (s *OpenAIGatewayService) replaceModelInSSEBody(body, fromModel, toModel st
 	lines := strings.Split(body, "\n")
 	for i, line := range lines {
 		lines[i] = publicOpenAISSELine(line)
-		if data, ok := extractOpenAISSEDataLine(line); ok {
+		if data, ok := extractOpenAISSEDataLine(lines[i]); ok {
 			payload := []byte(data)
 			if clean, changed := sanitizeOpenAIResponseFailedEventForClient(payload, gjson.GetBytes(payload, "type").Str, true); changed {
 				lines[i] = "data: " + string(clean)

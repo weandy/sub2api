@@ -174,6 +174,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		sessionHash = h.gatewayService.GenerateSessionHash(c, body)
 	}
 	promptCacheKey := h.gatewayService.ExtractSessionID(c, body)
+	c.Request = c.Request.WithContext(service.WithOpenAIModelStickySession(c.Request.Context(), requestPlatform, sessionHash, reqModel))
 
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
@@ -521,6 +522,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				submitChatUsage(result)
 				return
 			}
+		}
+		if bindErr := h.gatewayService.ConfirmOpenAIModelStickySession(c.Request.Context(), apiKey.GroupID, account.ID, result, err, switchCount); bindErr != nil {
+			reqLog.Warn("openai_chat_completions.confirm_sticky_session_failed", zap.Error(bindErr))
 		}
 		if result != nil {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, result), true, result.FirstTokenMs)

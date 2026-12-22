@@ -842,9 +842,9 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 			return nil, fmt.Errorf("upstream response failed (passthrough): %s", errMsg)
 		}
 		if isOpenAIStreamDeterministicClientError(payload, message) {
-			clientMsg := s.sanitizeOpenAICompatClientErrorMessage(c, account, message)
+			clientMsg := publicOpenAIError(payload, http.StatusBadRequest).Message
 			MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
-			setOpsUpstreamError(c, http.StatusBadRequest, clientMsg, "")
+			setOpsUpstreamError(c, http.StatusBadRequest, sanitizeUpstreamErrorMessage(message), "")
 			MarkResponseCommitted(c)
 			writeChatCompletionsError(c, http.StatusBadRequest, openAIUpstreamClientErrorFallbackType, clientMsg)
 			return nil, fmt.Errorf("upstream response failed: %s", clientMsg)
@@ -1113,10 +1113,10 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				defaultStatus, defaultErrType = status, errType
 				MarkResponseCommitted(c)
 			} else if isOpenAIStreamDeterministicClientError(payloadBytes, message) {
-				defaultMsg = s.sanitizeOpenAICompatClientErrorMessage(c, account, message)
+				defaultMsg = publicOpenAIError(payloadBytes, http.StatusBadRequest).Message
 				defaultStatus, defaultErrType = http.StatusBadRequest, openAIUpstreamClientErrorFallbackType
 				MarkOpsRequestScopedError(c, defaultErrType)
-				setOpsUpstreamError(c, http.StatusBadRequest, defaultMsg, "")
+				setOpsUpstreamError(c, http.StatusBadRequest, sanitizeUpstreamErrorMessage(message), "")
 			} else {
 				_ = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payloadBytes, message)
 				defaultMsg = publicOpenAIError(payloadBytes, http.StatusBadGateway).Message

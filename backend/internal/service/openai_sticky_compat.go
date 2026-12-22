@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -14,6 +15,62 @@ import (
 )
 
 type openAILegacySessionHashContextKey struct{}
+
+type openAIModelStickyKey struct{}
+
+type openAIModelStickySession struct {
+	sessionHash string
+	cacheKey    string
+}
+
+func WithOpenAIModelStickySession(ctx context.Context, platform, sessionHash, model string) context.Context {
+	model = strings.TrimSpace(model)
+	if platform != PlatformOpenAI || sessionHash == "" || model == "" || preserveOpenAIGuardianParentBinding(ctx, sessionHash) {
+		return ctx
+	}
+	return context.WithValue(ctx, openAIModelStickyKey{}, openAIModelStickySession{
+		sessionHash: sessionHash,
+		cacheKey:    fmt.Sprintf("openai:model:%016x:%s", xxhash.Sum64String(model), sessionHash),
+	})
+}
+
+func modelStickyCacheKey(ctx context.Context, sessionHash string) string {
+	if ctx != nil {
+		if scope, ok := ctx.Value(openAIModelStickyKey{}).(openAIModelStickySession); ok && scope.sessionHash == sessionHash {
+			return scope.cacheKey
+		}
+	}
+	return ""
+}
+
+func (s *OpenAIGatewayService) ConfirmOpenAIModelStickySession(ctx context.Context, groupID *int64, accountID int64, result *OpenAIForwardResult, forwardErr error, switches int) error {
+	if s == nil || s.cache == nil || accountID <= 0 || forwardErr != nil || switches != 0 || result == nil || result.ClientDisconnect || ctx.Err() != nil {
+		return nil
+	}
+	scope, ok := ctx.Value(openAIModelStickyKey{}).(openAIModelStickySession)
+	if !ok || preserveOpenAIGuardianParentBinding(ctx, scope.sessionHash) {
+		return nil
+	}
+	switch result.UpstreamTerminalEvent {
+	case "", "response.completed", "response.done":
+	default:
+		return nil
+	}
+	group := derefGroupID(groupID)
+	ttl := s.openAIWSSessionStickyTTL()
+	if cache, ok := s.cache.(GatewayStickySessionCompareCache); ok {
+		_, err := cache.CompareAndBindSessionAccountID(ctx, group, scope.cacheKey, accountID, nil, ttl)
+		return err
+	}
+	current, err := s.cache.GetSessionAccountID(ctx, group, scope.cacheKey)
+	if err != nil && !errors.Is(err, ErrStickySessionNotFound) {
+		return err
+	}
+	if current > 0 && current != accountID {
+		return nil
+	}
+	return s.cache.SetSessionAccountID(ctx, group, scope.cacheKey, accountID, ttl)
+}
 
 var openAILegacySessionHashKey = openAILegacySessionHashContextKey{}
 
@@ -123,6 +180,12 @@ func (s *OpenAIGatewayService) getStickySessionAccountID(ctx context.Context, gr
 	if s == nil || s.cache == nil {
 		return 0, nil
 	}
+	if key := modelStickyCacheKey(ctx, sessionHash); key != "" {
+		accountID, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), key)
+		if accountID > 0 || (err != nil && !errors.Is(err, ErrStickySessionNotFound)) {
+			return accountID, err
+		}
+	}
 
 	primaryKey := s.openAISessionCacheKey(sessionHash)
 	if primaryKey == "" {
@@ -152,7 +215,7 @@ func (s *OpenAIGatewayService) getStickySessionAccountID(ctx context.Context, gr
 }
 
 func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string, accountID int64, ttl time.Duration) error {
-	if s == nil || s.cache == nil || accountID <= 0 {
+	if s == nil || s.cache == nil || accountID <= 0 || modelStickyCacheKey(ctx, sessionHash) != "" {
 		return nil
 	}
 	primaryKey := s.openAISessionCacheKey(sessionHash)
@@ -179,7 +242,7 @@ func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, gr
 }
 
 func (s *OpenAIGatewayService) refreshStickySessionTTL(ctx context.Context, groupID *int64, sessionHash string, ttl time.Duration) error {
-	if s == nil || s.cache == nil {
+	if s == nil || s.cache == nil || modelStickyCacheKey(ctx, sessionHash) != "" {
 		return nil
 	}
 	primaryKey := s.openAISessionCacheKey(sessionHash)
@@ -200,7 +263,7 @@ func (s *OpenAIGatewayService) refreshStickySessionTTL(ctx context.Context, grou
 }
 
 func (s *OpenAIGatewayService) deleteStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string) error {
-	if s == nil || s.cache == nil {
+	if s == nil || s.cache == nil || modelStickyCacheKey(ctx, sessionHash) != "" {
 		return nil
 	}
 	primaryKey := s.openAISessionCacheKey(sessionHash)

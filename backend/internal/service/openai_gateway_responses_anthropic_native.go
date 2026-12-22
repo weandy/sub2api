@@ -150,7 +150,7 @@ func (s *OpenAIGatewayService) forwardResponsesViaNativeAnthropic(
 			(GetOpsCyberPolicy(c) != nil || GetOpsOpenAISafety(c) != nil) {
 			errCode = "invalid_request_error"
 		}
-		writeResponsesError(c, statusCode, errCode, upstreamMsg)
+		writeResponsesError(c, statusCode, errCode, publicOpenAIError(respBody, statusCode).Message)
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 	}
 
@@ -291,7 +291,7 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropic(
 		if streamStatus.upstreamErrPayload != "" && (GetOpsCyberPolicy(c) != nil || GetOpsOpenAISafety(c) != nil) {
 			statusCode, errCode = http.StatusBadRequest, "invalid_request_error"
 		}
-		writeResponsesError(c, statusCode, errCode, failure.message)
+		writeResponsesError(c, statusCode, errCode, openAIServiceErrorMessage)
 		return &OpenAIForwardResult{
 			RequestID: requestID, UpstreamHeaders: resp.Header, Usage: claudeUsageToOpenAIUsage(&usage),
 			Model: originalModel, BillingModel: billingModel, UpstreamModel: upstreamModel,

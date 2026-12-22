@@ -297,6 +297,9 @@ func TestOpenAIHistoryOwnerConflict(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx, recorder := newOpenAIUpstreamErrorTestContext(t)
 			resp := newOpenAIUpstreamErrorResponse(http.StatusConflict, upstream)
+			rules := &ErrorPassthroughService{}
+			rules.setLocalCache([]*model.ErrorPassthroughRule{newNonFailoverPassthroughRule(http.StatusConflict, "relay.invalid", http.StatusBadGateway, "retry")})
+			BindErrorPassthroughService(ctx, rules)
 			resp.Header.Set("Retry-After", "60")
 			resp.Header.Set("X-Request-Id", "incident")
 			var err error
@@ -318,11 +321,12 @@ func TestOpenAIHistoryOwnerConflict(t *testing.T) {
 			require.Empty(t, recorder.Result().Header.Get("Retry-After"))
 			response := recorder.Body.String()
 			require.Equal(t, "invalid_request_error", gjson.Get(response, "error.type").String())
-			require.Contains(t, response, "Do not replay tools")
+			require.Contains(t, response, openAIClientHistoryConflictMessage)
+			require.NotContains(t, response, openAIHistoryOwnerConflictCode)
 			require.NotContains(t, response, "relay.invalid")
 			require.NotContains(t, response, "sensitive")
 			if mode != "chat" {
-				require.Equal(t, "encrypted_agent_recovery_owner_conflict", gjson.Get(response, "error.code").String())
+				require.Equal(t, openAIClientHistoryConflictCode, gjson.Get(response, "error.code").String())
 			}
 			events := ctx.MustGet(OpsUpstreamErrorsKey).([]*OpsUpstreamErrorEvent)
 			require.Len(t, events, 1)
@@ -366,7 +370,8 @@ func TestOpenAIHistoryOwnerConflictForwardStream(t *testing.T) {
 			require.Len(t, upstream.bodies, 1)
 			require.Equal(t, http.StatusConflict, recorder.Code)
 			require.Equal(t, "false", recorder.Result().Header.Get("X-Should-Retry"))
-			require.Equal(t, openAIHistoryOwnerConflictCode, gjson.Get(recorder.Body.String(), "error.code").String())
+			require.Equal(t, openAIClientHistoryConflictCode, gjson.Get(recorder.Body.String(), "error.code").String())
+			require.NotContains(t, recorder.Body.String(), openAIHistoryOwnerConflictCode)
 			events := ctx.MustGet(OpsUpstreamErrorsKey).([]*OpsUpstreamErrorEvent)
 			require.Len(t, events, 1)
 			require.Equal(t, mode == "passthrough", events[0].Passthrough)

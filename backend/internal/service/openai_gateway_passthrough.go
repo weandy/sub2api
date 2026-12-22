@@ -489,6 +489,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	}
 
 	forwardResult := &OpenAIForwardResult{
+		UpstreamTerminalEvent:         observedOpenAITerminalEvent(c),
 		RequestID:                     resp.Header.Get("x-request-id"),
 		UpstreamHeaders:               resp.Header,
 		ResponseID:                    responseID,
@@ -2663,7 +2664,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 		if _, usageOK := extractOpenAIUsageFromJSONBytes(body); !usageOK && !validOpenAIUnmeteredResponse(body) {
 			return s.handlePassthroughSSEToJSON(resp, c, account, body, originalModel, mappedModel)
 		}
-	} else if account != nil && account.Type == AccountTypeOAuth && bodyLooksLikeSSE {
+	} else if bodyLooksLikeSSE {
 		return s.handlePassthroughSSEToJSON(resp, c, account, body, originalModel, mappedModel)
 	}
 
