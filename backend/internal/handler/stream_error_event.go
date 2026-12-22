@@ -64,7 +64,22 @@ func writeResponsesFailedSSE(c *gin.Context, errType, code, message string) bool
 		return false
 	}
 
-	payload, err := json.Marshal(responsesFailedEvent{
+	payload, err := marshalResponsesFailedEvent(c, errType, code, message)
+	if err != nil {
+		_ = c.Error(err)
+		return true
+	}
+
+	if _, err := fmt.Fprintf(c.Writer, "event: response.failed\ndata: %s\n\n", payload); err != nil {
+		_ = c.Error(err)
+		return true
+	}
+	flusher.Flush()
+	return true
+}
+
+func marshalResponsesFailedEvent(c *gin.Context, errType, code, message string) ([]byte, error) {
+	return json.Marshal(responsesFailedEvent{
 		Type: "response.failed",
 		Response: responsesFailedBody{
 			ID:        synthesizeResponseID(c),
@@ -79,17 +94,6 @@ func writeResponsesFailedSSE(c *gin.Context, errType, code, message string) bool
 			},
 		},
 	})
-	if err != nil {
-		_ = c.Error(err)
-		return true
-	}
-
-	if _, err := fmt.Fprintf(c.Writer, "event: response.failed\ndata: %s\n\n", payload); err != nil {
-		_ = c.Error(err)
-		return true
-	}
-	flusher.Flush()
-	return true
 }
 
 // inboundIsResponses 判断当前请求是否落在任意 Responses 路由上

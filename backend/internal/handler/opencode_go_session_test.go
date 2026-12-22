@@ -10,6 +10,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 )
 
 func TestOpenCodeGoSessionIngress(t *testing.T) {
@@ -44,7 +45,7 @@ func TestOpenCodeGoCapacitySwitchBudget(t *testing.T) {
 	excluded := map[int64]struct{}{}
 	count := 0
 	handler := &OpenAIGatewayHandler{gatewayService: &service.OpenAIGatewayService{}}
-	require.NotNil(t, handler.checkOpenCodeRetry(&pending, selection, excluded, &count, 0))
+	require.NotNil(t, handler.checkOpenCodeRetry(&pending, selection, excluded, &count, 0, newOpenAIChannelSwitch(handler.gatewayService, nil, zap.NewNop())))
 	require.Equal(t, 1, released)
 	require.Contains(t, excluded, int64(1))
 	require.Nil(t, pending.failure)

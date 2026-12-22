@@ -174,7 +174,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		sessionHash = h.gatewayService.GenerateSessionHash(c, body)
 	}
 	promptCacheKey := h.gatewayService.ExtractSessionID(c, body)
-	c.Request = c.Request.WithContext(service.WithOpenAIModelStickySession(c.Request.Context(), requestPlatform, sessionHash, reqModel))
+	c.Request = c.Request.WithContext(withOpenAISessionRoute(c.Request.Context(), requestPlatform, sessionHash, reqModel, "", body))
 
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
@@ -182,7 +182,8 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
 	var pendingRetry pendingOpenCodeRetry
-	var lastFailoverErr *service.UpstreamFailoverError
+	switches := newOpenAIChannelSwitch(h.gatewayService, apiKey.GroupID, reqLog)
+	defer func() { switches.finish(false, nil) }()
 	var oauth429FailoverState service.OpenAIOAuth429FailoverState
 
 	// 分组利润控制：chat completions 文本入口请求级装门并固定 pricingAt。
@@ -233,8 +234,8 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 				return
 			} else {
-				if lastFailoverErr != nil {
-					h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+				if switches.clientError() != nil {
+					h.handleFailoverExhausted(c, switches.clientError(), streamStarted)
 				} else if lastPolicyFailure.denied() {
 					respondCompositePoolAttemptPolicyFailure(c, lastPolicyFailure, func(cc *gin.Context, status int, code, message string) {
 						h.handleStreamingAwareError(cc, status, code, message, streamStarted)
@@ -254,7 +255,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			return
 		}
 		account := selection.Account
-		if failure := h.checkOpenCodeRetry(&pendingRetry, selection, failedAccountIDs, &switchCount, maxAccountSwitches); failure != nil {
+		if failure := h.checkOpenCodeRetry(&pendingRetry, selection, failedAccountIDs, &switchCount, maxAccountSwitches, switches); failure != nil {
 			h.handleFailoverExhausted(c, failure, streamStarted)
 			return
 		}
@@ -444,6 +445,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					}
 					if !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) {
 						h.gatewayService.ObserveOpenAIAccountHealthFailure(c.Request.Context(), account, err)
+						switches.fail(c, c.Request.Context(), account, failoverErr)
 						h.handleFailoverExhausted(c, failoverErr, true)
 						return
 					}
@@ -454,7 +456,8 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, nil), false, nil, err)
 					}
 					if !failoverErr.ShouldRetryNextAccount() {
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						switches.fail(c, c.Request.Context(), account, failoverErr)
+						h.handleFailoverExhausted(c, switches.clientError(), streamStarted)
 						return
 					}
 					// Pool mode: retry on the same account
@@ -483,14 +486,14 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
-					lastFailoverErr = failoverErr
-					if switchCount >= maxAccountSwitches {
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+					contextRetried := switches.fail(c, c.Request.Context(), account, failoverErr)
+					if contextRetried || switchCount >= maxAccountSwitches {
+						h.handleFailoverExhausted(c, switches.clientError(), streamStarted)
 						return
 					}
 					switchCount++
 					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						h.handleFailoverExhausted(c, switches.clientError(), streamStarted)
 						return
 					}
 					switchFields := appendUpstreamRetryAfterField([]zap.Field{
@@ -500,6 +503,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 						zap.Int("max_switches", maxAccountSwitches),
 					}, failoverErr)
 					reqLog.Warn("openai_chat_completions.upstream_failover_switching", switchFields...)
+					switches.switched(account.ID, failoverErr)
 					continue
 				}
 				if shouldReportOpenAIHTTPAccountFailure(c, err) {
@@ -507,7 +511,10 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				}
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
 				wroteFallback := false
-				if !upstreamErrorAlreadyCommunicated {
+				if failure := switches.unansweredContextFailure(c, writerSizeBeforeForward); failure != nil {
+					h.handleFailoverExhausted(c, failure, streamStarted || c.Writer.Written())
+					wroteFallback = true
+				} else if !upstreamErrorAlreadyCommunicated {
 					wroteFallback = h.ensureOpenAIStreamReadErrorResponse(c, err, streamStarted)
 					if !wroteFallback {
 						wroteFallback = h.ensureForwardErrorResponse(c, streamStarted)
@@ -523,7 +530,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				return
 			}
 		}
-		if bindErr := h.gatewayService.ConfirmOpenAIModelStickySession(c.Request.Context(), apiKey.GroupID, account.ID, result, err, switchCount); bindErr != nil {
+		if bindErr := h.gatewayService.ConfirmOpenAISessionRoute(c.Request.Context(), apiKey.GroupID, account, result, err); bindErr != nil {
 			reqLog.Warn("openai_chat_completions.confirm_sticky_session_failed", zap.Error(bindErr))
 		}
 		if result != nil {
@@ -533,6 +540,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 
 		submitChatUsage(result)
+		if err == nil && openAIForwardSucceededForScheduling(result) {
+			switches.succeed(account, result)
+		}
 		reqLog.Debug("openai_chat_completions.request_completed",
 			zap.Int64("account_id", account.ID),
 			zap.Int("switch_count", switchCount),

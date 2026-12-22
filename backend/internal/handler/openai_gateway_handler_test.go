@@ -2737,7 +2737,7 @@ func TestOpenAIResponses_APIKeyPassthroughSSERateLimitStopsAfterAcceptance(t *te
 
 	require.Equal(t, []int64{9912}, upstream.calls())
 	require.Equal(t, http.StatusTooManyRequests, rec.Code)
-	require.Empty(t, rec.Header().Get("Retry-After"))
+	require.Equal(t, "1", rec.Header().Get("Retry-After"))
 	require.Equal(t, "rate_limit_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
 	require.Equal(t, "Upstream rate limit exceeded, please retry later", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
 }

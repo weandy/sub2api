@@ -180,6 +180,7 @@ func newSolToolsHandlerWithCache(t *testing.T, accounts []service.Account, upstr
 	return h, repo
 }
 
+// The history conflict needs the upstream classifier to switch accounts.
 func TestResponsesSolLunaSolStickySuccessOnly(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const sol = "gpt-6.2-sol"
@@ -195,7 +196,7 @@ func TestResponsesSolLunaSolStickySuccessOnly(t *testing.T) {
 		return response(200, strings.ReplaceAll(solToolsTestResponse, "gpt-6.1-sol", model))
 	}
 	conflict := response(409, `{"error":{"code":"encrypted_agent_recovery_owner_conflict","message":"private detail"}}`)
-	upstream := newAstraProCapturedUpstream(conflict, success(sol), success(luna), success(sol), astra403(), success(sol), success(sol))
+	upstream := newAstraProCapturedUpstream(conflict, success(sol), success(luna), success(sol), success(sol))
 	cache := &goOverflowSticky{bindings: make(map[string]int64)}
 	modelBindings := func() []int64 {
 		var ids []int64
@@ -206,7 +207,7 @@ func TestResponsesSolLunaSolStickySuccessOnly(t *testing.T) {
 		}
 		return ids
 	}
-	handler, repo := newSolToolsHandlerWithCache(t, accounts, upstream, cache)
+	handler, _ := newSolToolsHandlerWithCache(t, accounts, upstream, cache)
 	request := func(model string, status int) {
 		t.Helper()
 		body := fmt.Sprintf(`{"model":%q,"input":"hello","stream":false,"prompt_cache_key":"test-cache"}`, model)
@@ -217,17 +218,14 @@ func TestResponsesSolLunaSolStickySuccessOnly(t *testing.T) {
 		require.NotContains(t, recorder.Body.String(), "private")
 		require.NotContains(t, recorder.Body.String(), "encrypted_agent_recovery_owner_conflict")
 	}
-	request(sol, 409)
-	require.Empty(t, modelBindings())
 	request(sol, 200)
-	repo.accounts[0].Priority = 5
+	require.Equal(t, []int64{2}, modelBindings(), "only the account that answered is bound")
 	request(luna, 200)
 	request(sol, 200)
 	request(sol, 200)
-	request(sol, 200)
 	_, ids, bodies := upstream.snapshot()
-	require.Equal(t, []int64{1, 1, 3, 1, 1, 2, 1}, ids)
-	require.ElementsMatch(t, []int64{1, 3}, modelBindings())
+	require.Equal(t, []int64{1, 2, 3, 2, 2}, ids)
+	require.ElementsMatch(t, []int64{2, 3}, modelBindings())
 	require.NotEmpty(t, gjson.GetBytes(bodies[1], "prompt_cache_key").Str)
 	require.Equal(t, gjson.GetBytes(bodies[1], "prompt_cache_key").Str, gjson.GetBytes(bodies[3], "prompt_cache_key").Str)
 }

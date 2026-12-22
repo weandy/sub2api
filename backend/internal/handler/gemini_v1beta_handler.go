@@ -1026,6 +1026,9 @@ func writeUpstreamResponse(c *gin.Context, res *service.UpstreamHTTPResult) {
 		googleError(c, http.StatusBadGateway, "Empty upstream response")
 		return
 	}
+	if res.StatusCode >= http.StatusBadRequest {
+		service.SetOpsUpstreamError(c, res.StatusCode, "", "")
+	}
 	for k, vv := range res.Headers {
 		// Avoid overriding content-length and hop-by-hop headers.
 		if strings.EqualFold(k, "Content-Length") || strings.EqualFold(k, "Transfer-Encoding") || strings.EqualFold(k, "Connection") {
