@@ -2,11 +2,8 @@ name: Hotfix GPT-6.2 Image
 
 on:
   push:
-    branches:
-      - hotfix/gpt62-cache
-  schedule:
-    # Check Wei-Shaw/sub2api every 6 hours for new official release tags.
-    - cron: '17 */6 * * *'
+    tags:
+      - 'v*-gpt62'
   workflow_dispatch:
     inputs:
       upstream_tag:
@@ -17,7 +14,7 @@ on:
       force:
         description: 'Rebuild even if the patched GHCR tag already exists'
         required: false
-        default: false
+        default: true
         type: boolean
       platforms:
         description: 'Docker target platforms'
