@@ -682,11 +682,15 @@ func TestAnthropicCacheOnlyBufferedSSEUsage(t *testing.T) {
 					if terminal == "eof" {
 						require.EqualError(t, err, "stream usage incomplete: missing terminal event")
 						require.Equal(t, http.StatusBadGateway, recorder.Code)
+						message := "upstream stream ended without a terminal event"
+						if adapter == "native responses" {
+							message = openAIServiceErrorMessage
+						}
 						errorField := "code"
 						if strings.HasSuffix(adapter, "chat") {
 							errorField = "type"
 						}
-						require.JSONEq(t, fmt.Sprintf(`{"error":{%q:"server_error","message":"upstream stream ended without a terminal event"}}`, errorField), recorder.Body.String())
+						require.JSONEq(t, fmt.Sprintf(`{"error":{%q:"server_error","message":%q}}`, errorField, message), recorder.Body.String())
 						return
 					}
 					require.NoError(t, err)

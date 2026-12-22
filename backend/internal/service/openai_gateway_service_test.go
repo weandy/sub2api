@@ -2152,7 +2152,7 @@ func TestOpenAIStreamingResponseFailedAfterOutputSanitizesVerboseResponseForClie
 	require.NotContains(t, body, `"usage"`)
 }
 
-func TestOpenAIStreamingContextWindowResponseFailedBeforeOutputPassesThrough(t *testing.T) {
+func TestOpenAIStreamingContextWindowResponseFailedBeforeOutputFailsOver(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cfg := &config.Config{
 		Gateway: config.GatewayConfig{
@@ -2183,14 +2183,14 @@ func TestOpenAIStreamingContextWindowResponseFailedBeforeOutputPassesThrough(t *
 	_, err := svc.handleStreamingResponse(c.Request.Context(), resp, c, &Account{ID: 1, Platform: PlatformOpenAI, Name: "acc"}, time.Now(), "model", "model")
 	require.Error(t, err)
 	var failoverErr *UpstreamFailoverError
-	require.False(t, errors.As(err, &failoverErr))
-	require.True(t, c.Writer.Written())
-	require.Contains(t, rec.Body.String(), "response.failed")
-	require.Contains(t, rec.Body.String(), `"type":"invalid_request_error"`)
-	require.Contains(t, rec.Body.String(), "Your input exceeds the context window")
+	require.ErrorAs(t, err, &failoverErr)
+	require.True(t, failoverErr.IsOpenAIContextExceeded())
+	require.Equal(t, http.StatusBadRequest, failoverErr.ClientStatusCode)
+	require.False(t, c.Writer.Written())
+	require.Empty(t, rec.Body.String())
 }
 
-func TestOpenAIStreamingContextWindowResponseFailedBeforeOutputAppliesPassthroughRule(t *testing.T) {
+func TestOpenAIStreamingContextWindowResponseFailedBeforeOutputIgnoresPassthroughRule(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cfg := &config.Config{
 		Gateway: config.GatewayConfig{
@@ -2229,17 +2229,12 @@ func TestOpenAIStreamingContextWindowResponseFailedBeforeOutputAppliesPassthroug
 	_, err := svc.handleStreamingResponse(c.Request.Context(), resp, c, &Account{ID: 1, Platform: PlatformOpenAI, Name: "acc"}, time.Now(), "model", "model")
 	require.Error(t, err)
 	var failoverErr *UpstreamFailoverError
-	require.False(t, errors.As(err, &failoverErr))
-	require.True(t, IsResponseCommitted(c))
-	require.Equal(t, http.StatusBadRequest, rec.Code)
-	body := rec.Body.String()
-	require.Equal(t, "upstream_error", gjson.Get(body, "error.type").String())
-	require.Equal(t, upstreamMessage, gjson.Get(body, "error.message").String())
-	require.NotContains(t, body, "response.failed")
-	require.NotContains(t, body, "Upstream request failed")
-	// 命中透传规则也应记录 ops 上游错误事件（对齐 CC/Messages 与 antigravity 先例）。
+	require.ErrorAs(t, err, &failoverErr)
+	require.True(t, failoverErr.IsOpenAIContextExceeded())
+	require.Equal(t, http.StatusBadRequest, failoverErr.ClientStatusCode)
+	require.False(t, c.Writer.Written())
 	opsVal, opsRecorded := c.Get(OpsUpstreamErrorsKey)
-	require.True(t, opsRecorded, "passthrough hit should record an ops upstream error event")
+	require.True(t, opsRecorded, "the failed attempt should record an ops upstream error event")
 	opsEvents, _ := opsVal.([]*OpsUpstreamErrorEvent)
 	require.NotEmpty(t, opsEvents)
 }
@@ -2625,7 +2620,7 @@ func TestOpenAIStreamingPassthroughResponseFailedBeforeOutputReturnsFailover(t *
 	require.Empty(t, rec.Body.String())
 }
 
-func TestOpenAIStreamingPassthroughContextWindowResponseFailedBeforeOutputAppliesPassthroughRule(t *testing.T) {
+func TestOpenAIStreamingPassthroughContextWindowResponseFailedBeforeOutputIgnoresPassthroughRule(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cfg := &config.Config{
 		Gateway: config.GatewayConfig{
@@ -2662,22 +2657,17 @@ func TestOpenAIStreamingPassthroughContextWindowResponseFailedBeforeOutputApplie
 	_, err := svc.handleStreamingResponsePassthrough(c.Request.Context(), resp, c, &Account{ID: 1, Platform: PlatformOpenAI, Name: "acc"}, time.Now(), "", "")
 	require.Error(t, err)
 	var failoverErr *UpstreamFailoverError
-	require.False(t, errors.As(err, &failoverErr))
-	require.True(t, IsResponseCommitted(c))
-	require.Equal(t, http.StatusBadRequest, rec.Code)
-	body := rec.Body.String()
-	require.Equal(t, "upstream_error", gjson.Get(body, "error.type").String())
-	require.Equal(t, upstreamMessage, gjson.Get(body, "error.message").String())
-	require.NotContains(t, body, "response.failed")
-	require.NotContains(t, body, "Upstream request failed")
-	// 命中透传规则也应记录 ops 上游错误事件（对齐 CC/Messages 与 antigravity 先例）。
+	require.ErrorAs(t, err, &failoverErr)
+	require.True(t, failoverErr.IsOpenAIContextExceeded())
+	require.Equal(t, http.StatusBadRequest, failoverErr.ClientStatusCode)
+	require.False(t, c.Writer.Written())
 	opsVal, opsRecorded := c.Get(OpsUpstreamErrorsKey)
-	require.True(t, opsRecorded, "passthrough hit should record an ops upstream error event")
+	require.True(t, opsRecorded, "the failed attempt should record an ops upstream error event")
 	opsEvents, _ := opsVal.([]*OpsUpstreamErrorEvent)
 	require.NotEmpty(t, opsEvents)
 }
 
-func TestOpenAIStreamingPassthroughContextWindowResponseFailedBeforeOutputWithoutRulePassesThrough(t *testing.T) {
+func TestOpenAIStreamingPassthroughContextWindowResponseFailedBeforeOutputWithoutRuleFailsOver(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cfg := &config.Config{
 		Gateway: config.GatewayConfig{
@@ -2706,11 +2696,11 @@ func TestOpenAIStreamingPassthroughContextWindowResponseFailedBeforeOutputWithou
 	_, err := svc.handleStreamingResponsePassthrough(c.Request.Context(), resp, c, &Account{ID: 1, Platform: PlatformOpenAI, Name: "acc"}, time.Now(), "", "")
 	require.Error(t, err)
 	var failoverErr *UpstreamFailoverError
-	require.False(t, errors.As(err, &failoverErr))
-	body := rec.Body.String()
-	require.Contains(t, body, "event: response.failed")
-	require.Contains(t, body, "context_length_exceeded")
-	require.Contains(t, body, "Your input exceeds the context window")
+	require.ErrorAs(t, err, &failoverErr)
+	require.True(t, failoverErr.IsOpenAIContextExceeded())
+	require.Equal(t, http.StatusBadRequest, failoverErr.ClientStatusCode)
+	require.False(t, c.Writer.Written())
+	require.Empty(t, rec.Body.String())
 }
 
 func TestOpenAIStreamingPassthroughResponseFailedAfterOutputSanitizesVerboseResponseForClient(t *testing.T) {

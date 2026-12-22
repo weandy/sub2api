@@ -599,7 +599,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					})
 				}
 				outputStarted := openAIStreamClientOutputStarted(c, clientOutputStarted)
-				if !outputStarted && !cyberHit {
+				if !outputStarted && !cyberHit && openAIStreamRejectionReason(c, account, dataBytes) == "" {
 					if compactErr := newOpenAICompactFallbackSignal(c, dataBytes, failedMessage); compactErr != nil {
 						sawFailedEvent = true
 						streamEarlyErr = compactErr
@@ -626,11 +626,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				if !outputStarted {
 					shouldFailover := false
 					if !cyberHit {
-						if eventType == "error" {
-							shouldFailover = openAIStreamErrorEventShouldFailover(dataBytes, failedMessage)
-						} else {
-							shouldFailover = openAIStreamFailedEventShouldFailover(dataBytes, failedMessage)
-						}
+						shouldFailover = openAIStreamEventShouldFailover(c, account, eventType, dataBytes, failedMessage)
 					}
 					if shouldFailover {
 						sawFailedEvent = true
@@ -1828,7 +1824,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	} else {
 		observer.ObserveOpenAI(body, strings.TrimSpace(gjson.GetBytes(body, "type").String()))
 		if openAIResponseIsError(body) {
-			return nil, s.rejectOpenAIErrorBody(c, resp, account, body)
+			return nil, s.failOverOrRejectOpenAIErrorBody(c, resp, account, body)
 		}
 	}
 
@@ -1959,8 +1955,10 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 		if msg == "" {
 			msg = "Upstream compact response failed"
 		}
-		if compactErr := newOpenAICompactFallbackSignal(c, terminalPayload, msg); compactErr != nil {
-			return nil, compactErr
+		if openAIStreamRejectionReason(c, account, terminalPayload) == "" {
+			if compactErr := newOpenAICompactFallbackSignal(c, terminalPayload, msg); compactErr != nil {
+				return nil, compactErr
+			}
 		}
 		if failoverErr := s.nonStreamingTerminalFailureFailover(c, resp, account, false, terminalType, terminalPayload, msg, mappedModel); failoverErr != nil {
 			return nil, failoverErr
@@ -1978,7 +1976,7 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 	usage := s.parseSSEUsageFromBody(bodyText)
 	if ok {
 		if openAIResponseIsError(finalResponse) {
-			return nil, s.rejectOpenAIErrorBody(c, resp, account, finalResponse)
+			return nil, s.failOverOrRejectOpenAIErrorBody(c, resp, account, finalResponse)
 		}
 		if parsedUsage, parsed := extractOpenAIUsageFromJSONBytes(finalResponse); parsed {
 			*usage = parsedUsage

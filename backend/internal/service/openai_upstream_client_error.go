@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"net/http"
 	"regexp"
 	"strings"
@@ -14,10 +15,12 @@ const (
 	openAIUpstreamClientErrorFallbackMessage = "Invalid request."
 	openAIPolicyMessage                      = "Request blocked by content policy."
 	openAIContextMessage                     = "Your input exceeds the context window of this model. Please adjust your input and try again."
-	openAIServiceErrorMessage                = "Service temporarily unavailable. Please try again later."
-	openAIHistoryOwnerConflictCode           = "encrypted_agent_recovery_owner_conflict"
-	openAIClientHistoryConflictCode          = "conversation_conflict"
-	openAIClientHistoryConflictMessage       = "This conversation cannot continue safely. Start a new conversation with a summary and keep completed results. Do not repeat completed actions."
+	// Anthropic clients recognize an oversized prompt only by this wording.
+	anthropicContextMessage            = "prompt is too long: " + openAIContextMessage
+	openAIServiceErrorMessage          = "Service temporarily unavailable. Please try again later."
+	openAIHistoryOwnerConflictCode     = "encrypted_agent_recovery_owner_conflict"
+	openAIClientHistoryConflictCode    = "conversation_conflict"
+	openAIClientHistoryConflictMessage = "This conversation cannot continue safely. Start a new conversation with a summary and keep completed results. Do not repeat completed actions."
 )
 
 // Public errors are built from protocol constants. Free-form upstream text is
@@ -62,17 +65,27 @@ func PublicGatewayError(c *gin.Context, status int, body []byte) openAIPublicErr
 		return openAIPublicError{Type: openAIUpstreamClientErrorFallbackType, Code: openAIClientHistoryConflictCode, Message: openAIClientHistoryConflictMessage}
 	}
 	public := publicOpenAIError(body, status)
-	public.Param = ""
+	if public.Code == "context_length_exceeded" && c.Request != nil && strings.Contains(c.Request.URL.Path, "/messages") {
+		public.Message = anthropicContextMessage
+	}
 	return public
 }
 
 func publicOpenAIError(body []byte, status int) openAIPublicError {
-	if isOpenAIHistoryOwnerConflict(status, body) {
+	_, errorCode, _, _ := openAIRelayErrorFields(body)
+	if errorCode == openAIClientHistoryConflictCode || isOpenAIHistoryOwnerConflict(status, body) {
 		return openAIPublicError{
 			Type:    openAIUpstreamClientErrorFallbackType,
 			Code:    openAIClientHistoryConflictCode,
 			Message: openAIClientHistoryConflictMessage,
 		}
+	}
+	if isOpenAIContextRejection(status, body) {
+		_, _, param, _ := openAIRelayErrorFields(body)
+		if !isOpenAIPublicParam(param) {
+			param = ""
+		}
+		return openAIPublicError{Type: openAIUpstreamClientErrorFallbackType, Code: "context_length_exceeded", Param: param, Message: openAIContextMessage}
 	}
 	fallback := openAIPublicError{Type: "server_error", Code: "server_error", Message: openAIServiceErrorMessage}
 	if status == http.StatusTooManyRequests {
@@ -81,7 +94,7 @@ func publicOpenAIError(body []byte, status int) openAIPublicError {
 	if status == http.StatusBadRequest {
 		fallback = openAIPublicError{Type: openAIUpstreamClientErrorFallbackType, Message: openAIUpstreamClientErrorFallbackMessage}
 	}
-	root := gjson.ParseBytes(body)
+	root := gjson.ParseBytes(openAIErrorDocument(body))
 	e := root.Get("response.error")
 	if !e.IsObject() {
 		e = root.Get("error")
@@ -90,7 +103,7 @@ func publicOpenAIError(body []byte, status int) openAIPublicError {
 		e = root
 	}
 	typ, code, param := e.Get("type").String(), e.Get("code").String(), e.Get("param").String()
-	if openAIPrivateErrorMarker.MatchString(e.Get("message").String()) || len(param) > openAIPassthroughClientErrorFieldMaxBytes || (param != "" && !openAIPublicParam.MatchString(param)) {
+	if openAIPrivateErrorMarker.MatchString(e.Get("message").String()) || (param != "" && !isOpenAIPublicParam(param)) {
 		return fallback
 	}
 	switch typ {
@@ -102,8 +115,6 @@ func publicOpenAIError(body []byte, status int) openAIPublicError {
 	}
 	out := openAIPublicError{Type: "invalid_request_error", Code: code, Param: param, Message: openAIUpstreamClientErrorFallbackMessage}
 	switch code {
-	case "context_length_exceeded", "context_too_large":
-		out.Code, out.Message = "context_length_exceeded", openAIContextMessage
 	case "new_sensitive":
 		out.Code, out.Message = "content_policy_violation", openAIPolicyMessage
 	case "content_policy", "moderation_blocked", "content_policy_violation", "misalignment_policy_violation", "content_filter", "cyber_policy", "invalid_prompt":
@@ -127,9 +138,7 @@ func publicOpenAIError(body []byte, status int) openAIPublicError {
 			return openAIPublicError{Type: "server_error", Code: "server_error", Message: openAIServiceErrorMessage}
 		}
 		out.Code = ""
-		if isOpenAIContextWindowError(e.Get("message").String(), nil) {
-			out.Code, out.Message = "context_length_exceeded", openAIContextMessage
-		} else if code != "" || (typ != "invalid_request_error" && typ != "invalid_prompt") {
+		if code != "" || (typ != "invalid_request_error" && typ != "invalid_prompt") {
 			return fallback
 		}
 	default:
@@ -138,22 +147,58 @@ func publicOpenAIError(body []byte, status int) openAIPublicError {
 	return out
 }
 
+func isOpenAIPublicParam(param string) bool {
+	return len(param) <= openAIPassthroughClientErrorFieldMaxBytes && openAIPublicParam.MatchString(param)
+}
+
+// openAIPublicErrorStatus restores the status clients expect for an oversized
+// prompt; Codex compacts only on HTTP 400 with this code.
+func openAIPublicErrorStatus(status int, public openAIPublicError) int {
+	if public.Code == "context_length_exceeded" {
+		return http.StatusBadRequest
+	}
+	return status
+}
+
+// openAIErrorDocument returns the JSON document carrying the error of an SSE
+// body, nil when it has none, and any other body unchanged. A truncated JSON
+// body yields nil as well: its text may be an echo of the request.
+func openAIErrorDocument(body []byte) []byte {
+	if gjson.ValidBytes(body) {
+		return body
+	}
+	if trimmed := bytes.TrimSpace(body); len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
+		return nil
+	}
+	if !bodyHasSSEFraming(body) {
+		return body
+	}
+	var doc []byte
+	forEachOpenAISSEFrame(string(body), func(event string, data []byte) {
+		if doc == nil && (event == "response.failed" || event == "error" || gjson.GetBytes(data, "error").IsObject()) {
+			doc = data
+		}
+	})
+	return doc
+}
+
 // Inspect only the error envelope. Request echoes may contain relay markers
 // in model names, prompts or arbitrary metadata.
 func openAIRelayErrorFields(body []byte) (typ, code, param, message string) {
+	body = openAIErrorDocument(body)
 	if !gjson.ValidBytes(body) {
 		return "", "", "", strings.ToLower(string(body))
 	}
 	root := gjson.ParseBytes(body)
 	e := root.Get("response.error")
-	if !e.Exists() {
+	if e.Type == gjson.Null {
 		e = root.Get("error")
 	}
-	if !e.Exists() {
+	if e.Type == gjson.Null {
 		e = root
 	}
 	if e.Type == gjson.String {
-		return "", "", "", strings.ToLower(e.String())
+		return "", strings.ToLower(strings.TrimSpace(root.Get("code").String())), "", strings.ToLower(e.String())
 	}
 	field := func(key string) string {
 		v := e.Get(key)
@@ -199,12 +244,24 @@ func writeOpenAIContextLengthExceededError(c *gin.Context, statusCode int, _ str
 }
 
 func writeOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte, _ string) {
-	c.JSON(statusCode, gin.H{"error": publicOpenAIError(body, statusCode)})
+	public := publicOpenAIError(body, statusCode)
+	c.JSON(openAIPublicErrorStatus(statusCode, public), gin.H{"error": public})
 }
 
-// WriteOpenAIUpstreamClientError writes a normalized client error after failover.
-func WriteOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte, upstreamMsg string) {
-	writeOpenAIUpstreamClientError(c, statusCode, body, upstreamMsg)
+// WriteOpenAIUpstreamClientError writes a normalized Responses error after
+// failover. Once keepalives have committed the stream it ends with
+// response.failed instead.
+func WriteOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte, _ string) {
+	if isOpenAIHistoryOwnerConflict(statusCode, body) {
+		markOpenAIHistoryOwnerConflict(c)
+	}
+	public := publicOpenAIError(body, statusCode)
+	statusCode = openAIPublicErrorStatus(statusCode, public)
+	if StopOpenAICompactSSEKeepaliveCommitted(c) || c.Writer.Written() {
+		writeOpenAICompactSSEFailureWithCode(c, statusCode, public.Code, public.Message)
+		return
+	}
+	writeOpenAIPassthroughStructuredErrorEnvelope(c, statusCode, nil, body)
 }
 
 func extractOpenAISSETerminalStringField(account *Account, payload []byte, paths ...string) string {

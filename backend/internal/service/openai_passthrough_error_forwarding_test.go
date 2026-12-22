@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -289,6 +290,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_ContextWindowPreservesCodeAndCom
 
 		_, err := svc.Forward(context.Background(), c, account, []byte(`{"model":"gpt-5.4","input":"hi"}`))
 		require.Error(t, err)
+		writeExhaustedOpenAIFailoverForTest(c, err)
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 		body := rec.Body.String()
 		require.Equal(t, "invalid_request_error", gjson.Get(body, "error.type").String())
@@ -353,6 +355,15 @@ func forwardOpenAIPassthroughErrorForTest(t *testing.T, c *gin.Context, upstream
 	}
 	_, err := svc.Forward(context.Background(), c, account, []byte(`{"model":"gpt-5.4","input":"hi"}`))
 	require.Error(t, err)
+	writeExhaustedOpenAIFailoverForTest(c, err)
+}
+
+// writeExhaustedOpenAIFailoverForTest 模拟所有账号都失败后 handler 的最终回写。
+func writeExhaustedOpenAIFailoverForTest(c *gin.Context, err error) {
+	var failoverErr *UpstreamFailoverError
+	if errors.As(err, &failoverErr) {
+		WriteOpenAIUpstreamClientError(c, failoverErr.StatusCode, failoverErr.ResponseBody, "")
+	}
 }
 
 func newOpenAIPassthroughErrorTestContext() (*httptest.ResponseRecorder, *gin.Context) {
@@ -420,8 +431,8 @@ func TestOpenAIGatewayService_APIKeyPassthrough_StructuredErrorHardening(t *test
 				require.Equal(t, http.StatusBadRequest, rec.Code)
 				body := rec.Body.String()
 				require.NotContains(t, strings.ToLower(body), "h.example")
-				require.Equal(t, openAIUpstreamClientErrorFallbackMessage, gjson.Get(body, "error.message").String())
-				require.False(t, gjson.Get(body, "error.code").Exists())
+				require.Equal(t, openAIContextMessage, gjson.Get(body, "error.message").String())
+				require.Equal(t, "context_length_exceeded", gjson.Get(body, "error.code").String())
 			})
 		}
 	})
@@ -448,9 +459,9 @@ func TestOpenAIGatewayService_APIKeyPassthrough_StructuredErrorHardening(t *test
 			map[string]any{"api_key": "sk-test"})
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 		body := rec.Body.String()
-		require.False(t, gjson.Get(body, "error.code").Exists())
+		require.Equal(t, "context_length_exceeded", gjson.Get(body, "error.code").String())
 		require.NotContains(t, body, "tok-abcdef")
-		require.Equal(t, openAIUpstreamClientErrorFallbackMessage, gjson.Get(body, "error.message").String())
+		require.Equal(t, openAIContextMessage, gjson.Get(body, "error.message").String())
 	})
 
 	t.Run("oversized fields are dropped", func(t *testing.T) {

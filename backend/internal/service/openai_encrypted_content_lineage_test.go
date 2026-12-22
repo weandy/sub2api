@@ -19,10 +19,9 @@ func TestCollectOpenAIEncryptedContentDigestsRaw(t *testing.T) {
 		{"type":"reasoning"},
 		{"type":"message","encrypted_content":"cipher-alien"}
 	]}`))
-	// 剥离端处理不了的类型（message）不收摘要，否则该摘要永远命中却剥不掉。
+	// message 剥不掉，compaction 不允许剥离，两者都不收摘要。
 	require.Equal(t, []string{
 		openAIEncryptedContentDigest("cipher-a"),
-		openAIEncryptedContentDigest("cipher-b"),
 	}, digests)
 
 	require.Nil(t, collectOpenAIEncryptedContentDigestsRaw([]byte(`{"model":"gpt-5"}`)))

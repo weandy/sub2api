@@ -983,18 +983,20 @@ func TestProxyOpenAIWSHTTPBridgeTurnRewritesCapacityShedCodeForClient(t *testing
 			wantErr: true,
 		},
 		{
-			// 后续 turn 不允许 replay，容量错误必须改写后交给客户端重试。
+			// 容量错误必须改写后交给客户端重试。
 			name: "turn2_bare_response_failed",
 			turn: 2,
 			body: "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_shed\",\"status\":\"failed\",\"error\":{\"code\":\"server_is_overloaded\",\"message\":\"Our servers are currently overloaded. Please try again later.\"}}}\n\n",
 		},
 	}
+	// 已有输出后不能换号，只能把改写后的错误交给客户端。
+	const partial = `data: {"type":"response.output_text.delta","response_id":"resp_shed","delta":"partial"}` + "\n\n"
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			upstream := &httpUpstreamRecorder{resp: &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     make(http.Header),
-				Body:       io.NopCloser(strings.NewReader(tt.body)),
+				Body:       io.NopCloser(strings.NewReader(partial + tt.body)),
 			}}
 			svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
 			account := &Account{ID: 11, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Concurrency: 1}
@@ -1019,10 +1021,10 @@ func TestProxyOpenAIWSHTTPBridgeTurnRewritesCapacityShedCodeForClient(t *testing
 			} else {
 				require.NoError(t, err)
 			}
-			require.Len(t, writes, 1)
-			require.Contains(t, string(writes[0]), `"code":"server_error"`)
-			require.NotContains(t, string(writes[0]), "server_is_overloaded")
-			require.Contains(t, string(writes[0]), openAIServiceErrorMessage)
+			require.Len(t, writes, 2)
+			require.Contains(t, string(writes[1]), `"code":"server_error"`)
+			require.NotContains(t, string(writes[1]), "server_is_overloaded")
+			require.Contains(t, string(writes[1]), openAIServiceErrorMessage)
 		})
 	}
 }

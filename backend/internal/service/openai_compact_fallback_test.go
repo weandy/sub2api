@@ -275,14 +275,17 @@ func TestOpenAIGatewayForwardNonStreamCompactStopsWithManagedProxy(t *testing.T)
 
 	result, err := svc.Forward(context.Background(), c, account, body)
 
-	require.Error(t, err)
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.True(t, failoverErr.IsOpenAIContextExceeded())
+	require.True(t, failoverErr.ShouldRetryNextAccount())
 	require.False(t, result.HasBillableUsage())
 	require.Len(t, upstream.bodies, 1)
 	require.Equal(t, proxy.URL(), upstream.lastProxyURL)
 	raw, _ := c.Get(OpsUpstreamErrorsKey)
 	events, _ := raw.([]*OpsUpstreamErrorEvent)
 	require.Len(t, events, 1)
-	require.Equal(t, "http_error", events[0].Kind)
+	require.Equal(t, "failover", events[0].Kind)
 	requireCompactEventsAttributedTo(t, events, proxy)
 }
 
@@ -314,14 +317,17 @@ func TestOpenAIGatewayForwardCompactStopEventCarriesManagedProxy(t *testing.T) {
 
 	result, err := svc.Forward(context.Background(), c, account, body)
 
-	require.Error(t, err)
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.True(t, failoverErr.IsOpenAIContextExceeded())
+	require.True(t, failoverErr.ShouldRetryNextAccount())
 	require.False(t, result.HasBillableUsage())
 	require.Len(t, upstream.bodies, 1)
 	require.Equal(t, proxy.URL(), upstream.lastProxyURL)
 	raw, _ := c.Get(OpsUpstreamErrorsKey)
 	events, _ := raw.([]*OpsUpstreamErrorEvent)
 	require.Len(t, events, 1)
-	require.Equal(t, "http_error", events[0].Kind)
+	require.Equal(t, "failover", events[0].Kind)
 	requireCompactEventsAttributedTo(t, events, proxy)
 }
 
@@ -462,13 +468,16 @@ func TestOpenAIPassthroughCompactFailureStopsOnFirstStream(t *testing.T) {
 	account.Extra = map[string]any{"openai_passthrough": true}
 	result, err := svc.Forward(context.Background(), c, account, body)
 
-	require.Error(t, err)
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.True(t, failoverErr.IsOpenAIContextExceeded())
+	require.True(t, failoverErr.ShouldRetryNextAccount())
 	require.False(t, result.HasBillableUsage())
 	require.Len(t, upstream.bodies, 1)
 	require.Equal(t, proxy.URL(), upstream.lastProxyURL)
 	raw, _ := c.Get(OpsUpstreamErrorsKey)
 	events, _ := raw.([]*OpsUpstreamErrorEvent)
 	require.Len(t, events, 1)
-	require.Equal(t, "http_error", events[0].Kind)
+	require.Equal(t, "failover", events[0].Kind)
 	requireCompactEventsAttributedTo(t, events, proxy)
 }

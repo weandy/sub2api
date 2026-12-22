@@ -471,6 +471,23 @@ func asDeepSeekResponsesSlice(value any) ([]any, bool) {
 }
 
 func trimOpenAIEncryptedReasoningItems(reqBody map[string]any) bool {
+	return trimOpenAIEncryptedInputItems(reqBody, sanitizeEncryptedReasoningInputItem)
+}
+
+// trimOpenAIReasoningKeepingCompaction leaves compaction items in place: they
+// stand for the whole earlier conversation and must not be dropped silently.
+func trimOpenAIReasoningKeepingCompaction(reqBody map[string]any) bool {
+	return trimOpenAIEncryptedInputItems(reqBody, func(item any) (any, bool, bool) {
+		if inputItem, ok := item.(map[string]any); ok {
+			if itemType, _ := inputItem["type"].(string); isOpenAICompactionHistoryType(itemType) {
+				return item, false, true
+			}
+		}
+		return sanitizeEncryptedReasoningInputItem(item)
+	})
+}
+
+func trimOpenAIEncryptedInputItems(reqBody map[string]any, sanitize func(any) (any, bool, bool)) bool {
 	if len(reqBody) == 0 {
 		return false
 	}
@@ -485,7 +502,7 @@ func trimOpenAIEncryptedReasoningItems(reqBody map[string]any) bool {
 		filtered := input[:0]
 		changed := false
 		for _, item := range input {
-			nextItem, itemChanged, keep := sanitizeEncryptedReasoningInputItem(item)
+			nextItem, itemChanged, keep := sanitize(item)
 			if itemChanged {
 				changed = true
 			}
@@ -507,7 +524,7 @@ func trimOpenAIEncryptedReasoningItems(reqBody map[string]any) bool {
 		filtered := input[:0]
 		changed := false
 		for _, item := range input {
-			nextItem, itemChanged, keep := sanitizeEncryptedReasoningInputItem(item)
+			nextItem, itemChanged, keep := sanitize(item)
 			if itemChanged {
 				changed = true
 			}
@@ -531,7 +548,7 @@ func trimOpenAIEncryptedReasoningItems(reqBody map[string]any) bool {
 		reqBody["input"] = filtered
 		return true
 	case map[string]any:
-		nextItem, changed, keep := sanitizeEncryptedReasoningInputItem(input)
+		nextItem, changed, keep := sanitize(input)
 		if !changed {
 			return false
 		}

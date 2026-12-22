@@ -211,52 +211,40 @@ func openAIRequestScopedRetryDelay(responseHeaders http.Header, responseBody []b
 	return delay
 }
 
+// isOpenAIContextWindowError reads only structured error fields. Failure events
+// echo the request, so neither JSON nor SSE bodies are ever scanned as text.
 func isOpenAIContextWindowError(upstreamMsg string, upstreamBody []byte) bool {
-	match := func(text string) bool {
-		lower := strings.ToLower(strings.TrimSpace(text))
-		if lower == "" {
-			return false
-		}
-		if strings.Contains(lower, "context_too_large") || strings.Contains(lower, "context_length_exceeded") {
-			return true
-		}
-		if strings.Contains(lower, "maximum context length") || strings.Contains(lower, "max context length") {
-			return true
-		}
-		hasExceeded := strings.Contains(lower, "exceed") || strings.Contains(lower, "too large") || strings.Contains(lower, "too long")
-		if strings.Contains(lower, "context window") && hasExceeded {
-			return true
-		}
-		if strings.Contains(lower, "context length") && hasExceeded {
-			return true
-		}
-		return strings.Contains(lower, "token limit") &&
-			strings.Contains(lower, "context") &&
-			hasExceeded
+	doc := openAIErrorDocument(upstreamBody)
+	if !gjson.ValidBytes(doc) {
+		return isOpenAIContextWindowMessage(upstreamMsg) || isOpenAIContextWindowMessage(string(doc))
 	}
-
-	if match(upstreamMsg) {
+	_, code, param, message := openAIRelayErrorFields(doc)
+	switch code {
+	case "context_length_exceeded", "context_too_large":
 		return true
-	}
-	if len(upstreamBody) == 0 {
+	case "", "invalid_request_error", "upstream_error", "bad_response_status_code":
+	default:
 		return false
 	}
-	for _, path := range []string{
-		"error.message",
-		"response.error.message",
-		"message",
-		"error.code",
-		"response.error.code",
-		"code",
-	} {
-		if match(gjson.GetBytes(upstreamBody, path).String()) {
+	switch param {
+	case "max_tokens", "max_output_tokens", "max_completion_tokens":
+		return false
+	}
+	return isOpenAIContextWindowMessage(message) || isOpenAIContextWindowMessage(upstreamMsg)
+}
+
+func isOpenAIContextWindowMessage(text string) bool {
+	lower := strings.ToLower(text)
+	for _, marker := range []string{"context_too_large", "context_length_exceeded", "maximum context length", "max context length"} {
+		if strings.Contains(lower, marker) {
 			return true
 		}
 	}
-	// Do not let echoed request content in a structured JSON error change the
-	// retry/client-status classification. Plain-text upstream errors remain
-	// supported by scanning the whole body only when it is not valid JSON.
-	return !gjson.ValidBytes(upstreamBody) && match(string(upstreamBody))
+	if !strings.Contains(lower, "exceed") && !strings.Contains(lower, "too large") && !strings.Contains(lower, "too long") {
+		return false
+	}
+	return strings.Contains(lower, "context window") || strings.Contains(lower, "context length") ||
+		(strings.Contains(lower, "token limit") && strings.Contains(lower, "context"))
 }
 
 func (s *OpenAIGatewayService) shouldFailoverUpstreamError(statusCode int) bool {
@@ -285,6 +273,9 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 		return false
 	}
 	if account != nil && account.isOpenAIRelay() && isOpenAIRelayOperational400(statusCode, upstreamBody) {
+		return true
+	}
+	if openAIRejectionReason(account, statusCode, upstreamBody) == OpenAIChannelUnavailableReason {
 		return true
 	}
 	if isOpenAIHTTPUpstreamAccessStateError(statusCode, upstreamMsg, upstreamBody) {
@@ -842,6 +833,10 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		errMsg = "Upstream request failed"
 	}
 	if isOpenAIContextWindowError(upstreamMsg, body) {
+		if account.IsOpenAI() {
+			writeOpenAIUpstreamClientError(c, http.StatusBadRequest, body, upstreamMsg)
+			return nil, fmt.Errorf("upstream error: %d context_length_exceeded", resp.StatusCode)
+		}
 		errMsg = openAIContextMessage
 	}
 

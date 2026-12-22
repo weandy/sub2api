@@ -1173,6 +1173,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		firstEventType := ""
 		lastEventType := ""
 		clientDisconnected := false
+		var stagedMessages [][]byte
+		stagedBytes := int64(0)
 		mappedModel := ""
 		if originalModel != "" {
 			mappedModel = strings.TrimSpace(gjson.GetBytes(payload, "model").String())
@@ -1231,6 +1233,15 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 			case "response.incomplete":
 				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, upstreamMessage, "")
+			}
+			// Only the first turn can be replayed from here: later turns depend on
+			// the state of this upstream connection.
+			if (eventType == "error" || eventType == "response.failed") && turn == 1 && !wroteDownstream && !clientDisconnected &&
+				!responseModelObserver.meter.ran() && openAIStreamRejectionReason(c, account, upstreamMessage) != "" {
+				lease.MarkBroken()
+				return nil, s.newOpenAIStreamFailoverErrorWithModel(
+					c, account, false, responseID, upstreamMessage, extractOpenAISSEErrorMessage(upstreamMessage), mappedModel, lease.HandshakeHeaders(),
+				)
 			}
 			terminateOnRelayedError := false
 			if eventType == "error" {
@@ -1318,7 +1329,27 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 				replayCollector.AddEvent(eventType, upstreamMessage)
 				clientMessage := publicOpenAIWSEvent(c, upstreamMessage, eventType, originalModel)
-				if err := writeClientMessage(clientMessage); err != nil {
+				// Hold lifecycle events until the turn produces something, so a
+				// rejection that follows them can still move to another account.
+				if turn == 1 && account.IsOpenAI() && !wroteDownstream && eventType != "keepalive" && openAIStreamEventIsMetadata(eventType) &&
+					!responseModelObserver.meter.ran() &&
+					stagedBytes+int64(len(clientMessage)) <= openAIFirstOutputStageMaxBytes {
+					stagedMessages = append(stagedMessages, append([]byte(nil), clientMessage...))
+					stagedBytes += int64(len(clientMessage))
+					continue
+				}
+				messages := [][]byte{clientMessage}
+				if eventType != "keepalive" {
+					messages = append(stagedMessages, clientMessage)
+					stagedMessages = nil
+				}
+				var writeErr error
+				for _, message := range messages {
+					if writeErr = writeClientMessage(message); writeErr != nil {
+						break
+					}
+				}
+				if err := writeErr; err != nil {
 					if isOpenAIWSClientDisconnectError(err) {
 						clientDisconnected = true
 						closeStatus, closeReason := summarizeOpenAIWSReadCloseError(err)
@@ -1338,7 +1369,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 						)
 					}
 				} else {
-					wroteDownstream = true
+					wroteDownstream = wroteDownstream || eventType != "keepalive"
 					markOpenAIWSClientVisibleFailure(c, eventType, upstreamMessage)
 				}
 			}

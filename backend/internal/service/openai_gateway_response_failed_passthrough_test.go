@@ -51,7 +51,7 @@ func bindPassthroughRule(c *gin.Context, platform string, keywords []string, res
 	BindErrorPassthroughService(c, svc)
 }
 
-func TestForwardAsChatCompletions_ResponseFailed_PassthroughRule(t *testing.T) {
+func TestForwardAsChatCompletions_ResponseFailed_ContextIgnoresPassthroughRule(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	body := []byte(`{"model":"gpt-5.4","messages":[{"role":"user","content":"hello"}],"stream":false}`)
@@ -60,7 +60,7 @@ func TestForwardAsChatCompletions_ResponseFailed_PassthroughRule(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	bindPassthroughRule(c, "openai", []string{"context_length_exceeded"}, 400)
+	bindPassthroughRule(c, "openai", []string{"context_length_exceeded"}, http.StatusTeapot)
 
 	upstream := &httpUpstreamRecorder{resp: &http.Response{
 		StatusCode: http.StatusOK,
@@ -76,14 +76,13 @@ func TestForwardAsChatCompletions_ResponseFailed_PassthroughRule(t *testing.T) {
 	_, err := svc.ForwardAsChatCompletions(context.Background(), c, account, body, "", "")
 
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "passthrough")
-	require.Equal(t, 400, rec.Code, "passthrough rule should override 502 to 400")
+	require.Equal(t, 400, rec.Code, "a rule must not hide an oversized prompt from the client")
 
 	respBody := rec.Body.String()
 	errType := gjson.Get(respBody, "error.type").String()
-	require.Equal(t, "upstream_error", errType)
+	require.Equal(t, "invalid_request_error", errType)
 	errMsg := gjson.Get(respBody, "error.message").String()
-	require.NotEmpty(t, errMsg, "passthrough should preserve error message")
+	require.NotEmpty(t, errMsg)
 	require.Contains(t, errMsg, "context window")
 }
 
@@ -182,7 +181,7 @@ func TestResponsesStreamCyberPolicyPrecedesPassthroughRule(t *testing.T) {
 	}
 }
 
-func TestForwardAsAnthropic_ResponseFailed_PassthroughRule(t *testing.T) {
+func TestForwardAsAnthropic_ResponseFailed_ContextIgnoresPassthroughRule(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	body := []byte(`{"model":"gpt-5.4","max_tokens":32,"messages":[{"role":"user","content":"hello"}],"stream":false}`)
@@ -191,7 +190,7 @@ func TestForwardAsAnthropic_ResponseFailed_PassthroughRule(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	bindPassthroughRule(c, "openai", []string{"context_length_exceeded"}, 400)
+	bindPassthroughRule(c, "openai", []string{"context_length_exceeded"}, http.StatusTeapot)
 
 	upstream := &httpUpstreamRecorder{resp: &http.Response{
 		StatusCode: http.StatusOK,
@@ -207,11 +206,10 @@ func TestForwardAsAnthropic_ResponseFailed_PassthroughRule(t *testing.T) {
 	_, err := svc.ForwardAsAnthropic(context.Background(), c, account, body, "", "")
 
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "passthrough")
-	require.Equal(t, 400, rec.Code, "passthrough rule should override 502 to 400")
+	require.Equal(t, 400, rec.Code, "a rule must not hide an oversized prompt from the client")
 	respBody := rec.Body.String()
 	errMsg := gjson.Get(respBody, "error.message").String()
-	require.NotEmpty(t, errMsg, "passthrough should preserve error message")
+	require.NotEmpty(t, errMsg)
 }
 
 func TestForwardAsChatCompletions_ResponseFailed_NoRule(t *testing.T) {
@@ -304,12 +302,12 @@ func TestForwardAsChatCompletions_ResponseFailed_ErrorCodeRuleMatchesViaSemantic
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	bindStatusCodePassthroughRule(c, "openai", http.StatusBadRequest, "context_length_exceeded", http.StatusBadRequest)
+	bindStatusCodePassthroughRule(c, "openai", http.StatusBadRequest, "unsupported_parameter", http.StatusTeapot)
 
 	upstream := &httpUpstreamRecorder{resp: &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body:       io.NopCloser(strings.NewReader(buildContextLengthFailedSSE())),
+		Body:       io.NopCloser(strings.NewReader(`data: {"type":"response.failed","response":{"id":"resp_err","status":"failed","output":[],"error":{"code":"unsupported_parameter","type":"invalid_request_error","message":"This parameter is not available"}}}` + "\n\n")),
 	}}
 	svc := &OpenAIGatewayService{
 		cfg:          rawChatCompletionsTestConfig(),
@@ -320,10 +318,10 @@ func TestForwardAsChatCompletions_ResponseFailed_ErrorCodeRuleMatchesViaSemantic
 	_, err := svc.ForwardAsChatCompletions(context.Background(), c, account, body, "", "")
 
 	require.Error(t, err)
-	require.Equal(t, http.StatusBadRequest, rec.Code, "error-code-conditioned rule should match via semantic status inference")
+	require.Equal(t, http.StatusTeapot, rec.Code, "error-code-conditioned rule should match via semantic status inference")
 	respBody := rec.Body.String()
 	require.Equal(t, "upstream_error", gjson.Get(respBody, "error.type").String())
-	require.Contains(t, gjson.Get(respBody, "error.message").String(), "context window")
+	require.Contains(t, gjson.Get(respBody, "error.message").String(), "Invalid request parameter.")
 }
 
 func TestForwardAsAnthropic_ResponseFailed_ErrorCodeRuleMatchesViaSemanticStatus(t *testing.T) {

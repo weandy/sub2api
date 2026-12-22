@@ -247,6 +247,10 @@ func ccStreamEndError(terminal *openAIRawStreamTerminalState, readErr error, out
 }
 
 func ccReadFailure(c *gin.Context, account *Account, requestID string, cause error, outputStarted bool) error {
+	var rejected *UpstreamFailoverError
+	if errors.As(cause, &rejected) {
+		return rejected
+	}
 	if !outputStarted && (c == nil || !IsResponseCommitted(c)) {
 		return newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, cause)
 	}

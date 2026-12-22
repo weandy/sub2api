@@ -335,7 +335,7 @@ func TestOpenAIHistoryOwnerConflict(t *testing.T) {
 		})
 	}
 	require.False(t, svc.shouldFailoverOpenAIUpstreamResponse(account, http.StatusConflict, "please retry", []byte(upstream)))
-	require.False(t, shouldFailoverOpenAIPassthroughResponse(account, http.StatusConflict, []byte(upstream)))
+	require.True(t, shouldFailoverOpenAIPassthroughResponse(account, http.StatusConflict, []byte(upstream)))
 	require.False(t, isOpenAIHistoryOwnerConflict(http.StatusBadGateway, []byte(upstream)))
 	require.False(t, isOpenAIHistoryOwnerConflict(http.StatusBadRequest, []byte(upstream)))
 	for _, body := range []string{
@@ -368,6 +368,12 @@ func TestOpenAIHistoryOwnerConflictForwardStream(t *testing.T) {
 			_, err := svc.Forward(context.Background(), ctx, account, body)
 			require.Error(t, err)
 			require.Len(t, upstream.bodies, 1)
+			var failover *UpstreamFailoverError
+			require.ErrorAs(t, err, &failover)
+			require.True(t, failover.IsOpenAIHistoryRejected())
+			require.True(t, failover.ShouldRetryNextAccount())
+			require.False(t, ctx.Writer.Written())
+			WriteOpenAIUpstreamClientError(ctx, failover.StatusCode, failover.ResponseBody, "")
 			require.Equal(t, http.StatusConflict, recorder.Code)
 			require.Equal(t, "false", recorder.Result().Header.Get("X-Should-Retry"))
 			require.Equal(t, openAIClientHistoryConflictCode, gjson.Get(recorder.Body.String(), "error.code").String())
