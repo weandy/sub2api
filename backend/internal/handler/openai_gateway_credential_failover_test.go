@@ -246,7 +246,7 @@ func TestCredentialFailoverExhaustionReturnsFixedSafe503(t *testing.T) {
 	require.NotContains(t, recorder.Body.String(), "must-not-leak")
 }
 
-func TestInferenceFailoverExhaustionStripsRetryAfter(t *testing.T) {
+func TestInferenceFailoverExhaustionKeepsRetryAfter(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -258,7 +258,7 @@ func TestInferenceFailoverExhaustionStripsRetryAfter(t *testing.T) {
 	}, false)
 
 	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
-	require.Empty(t, recorder.Header().Get("Retry-After"))
+	require.Equal(t, "17", recorder.Header().Get("Retry-After"))
 }
 
 func TestFailoverExhaustionRejectsSecretBearingRetryAfter(t *testing.T) {
@@ -277,7 +277,7 @@ func TestFailoverExhaustionRejectsSecretBearingRetryAfter(t *testing.T) {
 	require.NotContains(t, recorder.Body.String(), "must-not-leak")
 }
 
-func TestFailoverExhaustionStripsFarFutureRetryAfterDate(t *testing.T) {
+func TestFailoverExhaustionCapsFarFutureRetryAfterDate(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -291,10 +291,10 @@ func TestFailoverExhaustionStripsFarFutureRetryAfterDate(t *testing.T) {
 	}, false)
 
 	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
-	require.Empty(t, recorder.Header().Get("Retry-After"))
+	require.Equal(t, "300", recorder.Header().Get("Retry-After"))
 }
 
-func TestFailoverExhaustionStripsRetryAfterDate(t *testing.T) {
+func TestFailoverExhaustionCapsRetryAfterDate(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -307,7 +307,7 @@ func TestFailoverExhaustionStripsRetryAfterDate(t *testing.T) {
 	}, false)
 
 	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
-	require.Empty(t, recorder.Header().Get("Retry-After"))
+	require.Equal(t, "300", recorder.Header().Get("Retry-After"))
 }
 
 func TestOpsClassificationTreatsCredentialFailureAsAuthNotInference(t *testing.T) {

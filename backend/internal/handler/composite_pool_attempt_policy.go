@@ -307,6 +307,7 @@ func respondCompositePoolAttemptPolicyFailure(c *gin.Context, failure compositeP
 	if write == nil || !failure.denied() {
 		return
 	}
+	markGatewayLocalError(c)
 	if failure.QuotaErr != nil {
 		status, code, message, retryAfter := billingErrorDetails(failure.QuotaErr)
 		if retryAfter > 0 {

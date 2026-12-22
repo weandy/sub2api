@@ -219,6 +219,7 @@ func rejectSelectedAccountIfModerated(
 		releaseFunc()
 	}
 	if writeErr != nil {
+		markGatewayLocalError(c)
 		writeErr(c, decision)
 	}
 	return true

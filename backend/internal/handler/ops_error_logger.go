@@ -31,6 +31,8 @@ const (
 	opsAccountIDKey              = "ops_account_id"
 	opsRoutingCapacityLimitedKey = "ops_routing_capacity_limited"
 	opsDedicatedErrorRecordedKey = "ops_dedicated_error_recorded"
+	opsRecoveredTurnsKey         = "ops_recovered_turns"
+	maxOpsRecoveredTurnEvents    = 64
 
 	opsUpstreamModelKey = service.OpsUpstreamModelKey
 	opsRequestTypeKey   = "ops_request_type"
@@ -1136,6 +1138,12 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 
 		status := c.Writer.Status()
 		body := w.capturedBytes()
+		if len(body) == 0 {
+			// A 200 body rewritten to an error was not captured as a failure.
+			if raw, ok := c.Get(gatewayRewrittenErrorKey); ok {
+				body, _ = raw.([]byte)
+			}
+		}
 		parsed := parseOpsErrorResponse(body)
 		if !parsed.StreamFailure {
 			if terminal, ok := w.capturedTerminalError(); ok {
@@ -1152,6 +1160,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 				// A marked in-band error is a visible request failure even though its
 				// wire status is already 200. Otherwise retain recovered attempts as a
 				// provider-health row whose 2xx status keeps it outside request SLA.
+				logOpsRecoveredTurns(c, ops, status)
 				if streamErrs := service.GetOpsStreamErrors(c); len(streamErrs) > 0 {
 					logOpsStreamError(c, ops, status)
 					// 请求级带内结果不承载上游归因，此前尝试的上游错误仍按恢复行记录。
@@ -1319,6 +1328,44 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 		}
 
 		enqueueOpsErrorLog(ops, entry)
+	}
+}
+
+// keepOpsRecoveredTurn sets aside the upstream errors of a WebSocket turn that
+// succeeded after them, because the next turn clears the attempt context.
+func keepOpsRecoveredTurn(c *gin.Context) {
+	events, _ := c.Value(service.OpsUpstreamErrorsKey).([]*service.OpsUpstreamErrorEvent)
+	if len(events) == 0 {
+		return
+	}
+	kept, _ := c.Value(opsRecoveredTurnsKey).([]*service.OpsUpstreamErrorEvent)
+	kept = append(kept, events...)
+	c.Set(opsRecoveredTurnsKey, kept[max(len(kept)-maxOpsRecoveredTurnEvents, 0):])
+	clearOpsUpstreamContext(c)
+}
+
+func clearOpsUpstreamContext(c *gin.Context) {
+	c.Set(service.OpsUpstreamErrorsKey, []*service.OpsUpstreamErrorEvent{})
+	c.Set(service.OpsUpstreamStatusCodeKey, 0)
+	c.Set(service.OpsUpstreamErrorMessageKey, "")
+	c.Set(service.OpsUpstreamErrorDetailKey, "")
+}
+
+func logOpsRecoveredTurns(c *gin.Context, ops *service.OpsService, finalStatus int) {
+	kept, _ := c.Value(opsRecoveredTurnsKey).([]*service.OpsUpstreamErrorEvent)
+	if len(kept) == 0 {
+		return
+	}
+	keys := []string{service.OpsUpstreamErrorsKey, service.OpsUpstreamStatusCodeKey, service.OpsUpstreamErrorMessageKey, service.OpsUpstreamErrorDetailKey}
+	current := make([]any, len(keys))
+	for i, key := range keys {
+		current[i] = c.Value(key)
+	}
+	clearOpsUpstreamContext(c)
+	c.Set(service.OpsUpstreamErrorsKey, kept)
+	logOpsRecoveredUpstream(c, ops, finalStatus)
+	for i, key := range keys {
+		c.Set(key, current[i])
 	}
 }
 
@@ -2077,7 +2124,7 @@ func inferResponsesFailedOpsErrorType(code string) string {
 		return "rate_limit_error"
 	case "permission_denied", "permission_error", "insufficient_permissions", "cyber_policy", "content_policy":
 		return "permission_error"
-	case "invalid_request", "context_length_exceeded":
+	case "invalid_request", "context_length_exceeded", conversationConflictKey:
 		return "invalid_request_error"
 	case "server_is_overloaded":
 		return "overloaded_error"
@@ -2101,6 +2148,8 @@ func inferStreamFailureStatus(_ *gin.Context, parsed parsedOpsError) int {
 		return http.StatusForbidden
 	case "invalid_request", "context_length_exceeded":
 		return http.StatusBadRequest
+	case conversationConflictKey:
+		return http.StatusConflict
 	case "server_is_overloaded":
 		return http.StatusServiceUnavailable
 	case "service_unavailable", "service_unavailable_error", "server_error":
