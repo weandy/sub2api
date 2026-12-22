@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // Forward forwards request to OpenAI API
@@ -1510,6 +1511,18 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 	// 显式 400，且 400 已由 helper 写出。非 UpstreamFailoverError ⇒ 不换号、不写账号处置。
 	if err := s.enforceOllamaCloudRequestPricingPreflight(ctx, c, account, body); err != nil {
 		return nil, err
+	}
+
+	// Some relays only route to a warm prompt cache by prompt_cache_key and ignore
+	// session headers, so derive it from the client's session as the OAuth path
+	// does. prepareOpenAIRelayBody then scopes it to this account and API key.
+	if account.isOpenAIRelay() && !gjson.GetBytes(body, "prompt_cache_key").Exists() {
+		if key := responsesHeaderPromptCacheKey(c, getAPIKeyIDFromContext(c)); key != "" {
+			body, err = sjson.SetBytes(body, "prompt_cache_key", key)
+			if err != nil {
+				return nil, fmt.Errorf("inject relay prompt_cache_key: %w", err)
+			}
+		}
 	}
 
 	relayBody, relayErr := prepareOpenAIRelayBody(c, account, body)

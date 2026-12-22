@@ -86,3 +86,53 @@ func TestResponsesHeaderPromptCacheKeyScope(t *testing.T) {
 		require.Empty(t, responsesHeaderPromptCacheKey(c, tc.keyID))
 	}
 }
+
+func TestResponsesHeaderPromptCacheKeyRelay(t *testing.T) {
+	forward := func(apiKeyID, accountID int64, baseURL, header, session, extra string) gjson.Result {
+		t.Helper()
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		c.Request.Header.Set(header, session)
+		c.Set("api_key", &APIKey{ID: apiKeyID})
+		SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+		body := []byte(`{"model":"gpt-6.2-sol","instructions":"test","stream":true,"input":[{"role":"user","content":"hi"}]` + extra + `}`)
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader("data: [DONE]\n\n")),
+		}}
+		svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream, toolCorrector: NewCodexToolCorrector()}
+		account := &Account{
+			ID: accountID, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1,
+			Credentials: map[string]any{"api_key": "sk-test", "base_url": baseURL},
+			Extra:       map[string]any{"openai_responses_supported": true},
+		}
+		_, err := svc.Forward(context.Background(), c, account, body)
+		require.NoError(t, err)
+		require.NotNil(t, upstream.lastReq)
+		return gjson.GetBytes(upstream.lastBody, "prompt_cache_key")
+	}
+	const relay = "https://relay.example.com/v1"
+
+	key := forward(7, 1, relay, "session-id", "session-a", "").String()
+	require.NotEmpty(t, key)
+	require.NotContains(t, key, "session-a")
+	// Stable across turns and header aliases, isolated by key, account and session.
+	require.Equal(t, key, forward(7, 1, relay, "session-id", "session-a", `,"metadata":{"turn":"2"}`).String())
+	require.Equal(t, key, forward(7, 1, relay, "X-Session-Id", "session-a", "").String())
+	require.NotEqual(t, key, forward(8, 1, relay, "session-id", "session-a", "").String())
+	require.NotEqual(t, key, forward(7, 2, relay, "session-id", "session-a", "").String())
+	require.NotEqual(t, key, forward(7, 1, relay, "session-id", "session-b", "").String())
+
+	// A client-provided key always wins, including an explicit empty one.
+	const explicit = `,"prompt_cache_key":"chosen"`
+	chosen := forward(7, 1, relay, "session-id", "session-a", explicit).String()
+	require.NotEmpty(t, chosen)
+	require.NotEqual(t, key, chosen)
+	require.Equal(t, chosen, forward(7, 1, relay, "X-Request-Id", "turn-a", explicit).String())
+	require.Empty(t, forward(7, 1, relay, "session-id", "session-a", `,"prompt_cache_key":""`).String())
+
+	// No session identity, or the official API: leave the body alone.
+	require.False(t, forward(7, 1, relay, "X-Request-Id", "turn-a", "").Exists())
+	require.False(t, forward(7, 1, "https://api.openai.com/v1", "session-id", "session-a", "").Exists())
+}
