@@ -70,7 +70,7 @@ const openAICompactionInputContextKey = "openai_input_carries_compaction"
 var openAIUnavailableMarker = regexp.MustCompile(`concurrency limit exceeded|service (?:is )?(?:temporarily|currently) unavailable|` +
 	`insufficient (?:(?:user|account) )?balance|\binsufficient_(?:(?:user|account)_)?(?:quota|balance)\b|余额不足|额度不足|配额不足|` +
 	`no available (?:channel|account)|无可用(?:渠道|账号)|固定商家当前不可用|` +
-	`\b(?:fixed_merchant_unavailable|smart_route_stream_commit_failure|server_is_overloaded|slow_down|rate_limit_exceeded|overloaded_error)\b|servers? (?:is|are) (?:currently )?overloaded`)
+	`\b(?:fixed_merchant_unavailable|smart_route_stream_commit_failure|smart_route_all_candidates_failed|server_is_overloaded|slow_down|rate_limit_exceeded|overloaded_error)\b|servers? (?:is|are) (?:currently )?overloaded`)
 
 // A relay that lost contact with its own upstream cannot prove that the
 // provider did not run the request.

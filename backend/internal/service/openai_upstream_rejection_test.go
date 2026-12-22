@@ -120,6 +120,7 @@ func TestOpenAIRejectionMovesToNextChannel(t *testing.T) {
 		{"relay_balance", 403, `{"error":{"message":"Insufficient user balance. Please top up your user balance."}}`, OpenAIChannelUnavailableReason},
 		{"relay_merchant", 502, `{"error":{"code":"fixed_merchant_unavailable","message":"` + merchant + `"}}`, OpenAIChannelUnavailableReason},
 		{"relay_merchant_sse", 200, openAICreatedSSE + openAIFailedSSE("fixed_merchant_unavailable", merchant), OpenAIChannelUnavailableReason},
+		{"relay_all_candidates", 502, `{"error":{"attempt_summary":{"sent":2,"total":2,"upstream_4xx":1,"upstream_5xx":1},"code":"smart_route_all_candidates_failed","message":"智能路由候选均请求失败。 原因：个人池候选均已尝试，没有成功。 解决方案：请稍后重试、切换商家或开启平台兜底。 request_id: r 共记录 2 次候选处理：1 次上游服务错误，1 次上游拒绝请求。","param":"","type":"smart_route_all_candidates_failed"}}`, OpenAIChannelUnavailableReason},
 		{"overloaded_sse", 200, openAICreatedSSE + openAIFailedSSE("server_is_overloaded", "Our servers are currently overloaded."), OpenAIChannelUnavailableReason},
 	} {
 		for _, mode := range openAIRejectionModes() {
@@ -254,6 +255,9 @@ func TestOpenAIRejectionReason(t *testing.T) {
 		{"merchant code stream", 200, `{"type":"response.failed","response":{"id":"resp_1","error":{"code":"fixed_merchant_unavailable","message":"x"}}}`, channel},
 		{"smart route", 503, `{"error":{"code":"smart_route_stream_commit_failure","message":"x"}}`, channel},
 		{"smart route usage", 503, `{"error":{"code":"smart_route_stream_commit_failure","message":"x"},"usage":{"input_tokens":9,"output_tokens":1}}`, ""},
+		{"smart route all candidates", 502, `{"error":{"attempt_summary":{"sent":2,"total":2,"upstream_4xx":1,"upstream_5xx":1},"code":"smart_route_all_candidates_failed","message":"智能路由候选均请求失败。 原因：个人池候选均已尝试，没有成功。 解决方案：请稍后重试、切换商家或开启平台兜底。 request_id: r 共记录 2 次候选处理：1 次上游服务错误，1 次上游拒绝请求。","param":"","type":"smart_route_all_candidates_failed"}}`, channel},
+		{"smart route all candidates usage", 502, `{"error":{"attempt_summary":{"sent":2,"total":2,"upstream_4xx":1,"upstream_5xx":1},"code":"smart_route_all_candidates_failed","message":"智能路由候选均请求失败。 原因：个人池候选均已尝试，没有成功。 解决方案：请稍后重试、切换商家或开启平台兜底。 request_id: r 共记录 2 次候选处理：1 次上游服务错误，1 次上游拒绝请求。","param":"","type":"smart_route_all_candidates_failed"},"usage":{"input_tokens":9,"output_tokens":1}}`, ""},
+		{"smart route all candidates timeout", 502, `{"error":{"attempt_summary":{"sent":2,"total":2,"upstream_4xx":1,"upstream_5xx":1},"code":"smart_route_all_candidates_failed","message":"智能路由候选均请求失败。 原因：个人池候选均已尝试，没有成功。 解决方案：请稍后重试、切换商家或开启平台兜底。 request_id: r 共记录 2 次候选处理：1 次上游服务错误，1 次超时。","param":"","type":"smart_route_all_candidates_failed"}}`, ""},
 		{"overloaded", 503, `{"error":{"code":"server_is_overloaded","message":"x"}}`, channel},
 		{"server error 503", 503, `{"error":{"code":"server_error","message":"x"}}`, channel},
 		{"server error 500", 500, `{"error":{"code":"server_error","message":"x"}}`, ""},
