@@ -1026,7 +1026,18 @@ func resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel string) strin
 }
 
 func (s *OpenAIGatewayService) selectAccountForModelWithExclusions(ctx context.Context, groupID *int64, platform string, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, stickyAccountID int64, requiredCapability OpenAIEndpointCapability, preferLowUpstreamRate bool) (*Account, error) {
-	account, stickyHit, err := s.selectAccountForModelWithExclusionsStickyHit(ctx, groupID, platform, sessionHash, requestedModel, excludedIDs, requireCompact, stickyAccountID, requiredCapability, preferLowUpstreamRate)
+	selectFrom := func(excluded map[int64]struct{}) (*Account, bool, error) {
+		return s.selectAccountForModelWithExclusionsStickyHit(ctx, groupID, platform, sessionHash, requestedModel, excluded, requireCompact, stickyAccountID, requiredCapability, preferLowUpstreamRate)
+	}
+	var account *Account
+	var stickyHit bool
+	err := ErrNoAvailableAccounts
+	if excluded, ok := s.excludeCooledOpenAIAccounts(ctx, groupID, excludedIDs); ok {
+		account, stickyHit, err = selectFrom(excluded)
+	}
+	if isOpenAINoAvailableAccountError(err) {
+		account, stickyHit, err = selectFrom(excludedIDs)
+	}
 	if err == nil && !stickyHit {
 		s.bindLegacyStickyCandidate(ctx, groupID, sessionHash, account, OpenAIUpstreamTransportAny)
 	}
@@ -1118,6 +1129,10 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 	// composite pool denied 平台：sticky 账号只是暂时排除——不 delete（绑定保留），
 	// 不进入下方任何会清绑定的分支，直接回落其它候选。
 	if compositePoolPlatformDenied(ctx, account.Platform) {
+		return nil
+	}
+
+	if s.dropGoneOpenAISessionBinding(ctx, groupID, sessionHash, account, platform, requestedModel) {
 		return nil
 	}
 
@@ -1282,6 +1297,17 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 }
 
 func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Context, groupID *int64, platform string, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability OpenAIEndpointCapability, useUpstreamTokenCost bool, requiredTransport OpenAIUpstreamTransport) (*AccountSelectionResult, error) {
+	// Accounts that recently refused this session are tried last.
+	if excluded, ok := s.excludeCooledOpenAIAccounts(ctx, groupID, excludedIDs); ok {
+		selection, err := s.selectAccountWithLoadAwarenessOnce(ctx, groupID, platform, sessionHash, requestedModel, excluded, requireCompact, requiredCapability, useUpstreamTokenCost, requiredTransport)
+		if !isOpenAINoAvailableAccountError(err) {
+			return selection, err
+		}
+	}
+	return s.selectAccountWithLoadAwarenessOnce(ctx, groupID, platform, sessionHash, requestedModel, excludedIDs, requireCompact, requiredCapability, useUpstreamTokenCost, requiredTransport)
+}
+
+func (s *OpenAIGatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context, groupID *int64, platform string, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability OpenAIEndpointCapability, useUpstreamTokenCost bool, requiredTransport OpenAIUpstreamTransport) (*AccountSelectionResult, error) {
 	ctx = s.withOpenAIVideoSchedulingChannelContext(ctx, groupID)
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	if s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
@@ -1375,7 +1401,8 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			if err == nil && account != nil && !compositePoolPlatformDenied(ctx, account.Platform) {
 				// composite pool denied 平台：sticky 账号暂时排除——不 delete、
 				// 不计 spillover，直接落 Layer 2。
-				clearSticky := shouldClearStickySession(account, requestedModel)
+				clearSticky := s.dropGoneOpenAISessionBinding(ctx, groupID, sessionHash, account, platform, requestedModel) ||
+					shouldClearStickySession(account, requestedModel)
 				if clearSticky {
 					_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 				}
@@ -1418,6 +1445,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 							return markStickySessionHit(selection, true), selectErr
 						}
 						stickySpillover = true
+						markOpenAISessionSpillover(ctx)
 					}
 				}
 			}
