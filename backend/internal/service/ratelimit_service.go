@@ -347,6 +347,10 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 			s.tryTempUnschedulable(ctx, account, statusCode, responseBody) {
 			return true
 		}
+		// 余额耗尽不是池里某个子账号的瞬时错误：充值前每次重试都会失败。
+		if s.handleUpstreamBalanceExhausted(ctx, account, statusCode, responseBody) {
+			return true
+		}
 		slog.Info("pool_mode_error_skipped", "account_id", account.ID, "status_code", statusCode)
 		return false
 	}
@@ -1047,6 +1051,9 @@ func (s *RateLimitService) handle403(ctx context.Context, account *Account, upst
 	// 国产供应商与 openai 同口径:HTML 403(CDN/代理拦截页)不构成账号失效证据,
 	// 且 403 在 failover 状态集里会被逐账号重放——直接 SetError 会让一个坏请求/
 	// 一层坏代理连环永久禁用整组账号。走 HTML 豁免 + N 次累计 + 临时冷却。
+	if account.Platform == PlatformOpenAI && s.handleUpstreamBalanceExhausted(ctx, account, http.StatusForbidden, responseBody) {
+		return true
+	}
 	if account.Platform == PlatformOpenAI || account.IsMultiProtocolAPIKey() {
 		return s.handleOpenAI403(ctx, account, upstreamMsg, responseBody)
 	}
@@ -1058,6 +1065,23 @@ func (s *RateLimitService) handle403(ctx context.Context, account *Account, upst
 		"account may be suspended or lack permissions",
 	)
 	s.handleAuthError(ctx, account, msg)
+	return true
+}
+
+// handleUpstreamBalanceExhausted 把明确报告余额耗尽（402/403）的 API Key 账号移出调度，
+// 返回 true 时调用方不再同账号重试，直接换号。充值后需人工恢复调度。
+// 429 不在此列：它通常会自动恢复，由限流逻辑按重置时间处理。
+func (s *RateLimitService) handleUpstreamBalanceExhausted(ctx context.Context, account *Account, statusCode int, responseBody []byte) bool {
+	if s == nil || account == nil || account.Type != AccountTypeAPIKey ||
+		(account.Platform != PlatformOpenAI && account.Platform != PlatformAnthropic) ||
+		account.IsCommandCode() || account.IsCline() ||
+		(statusCode != http.StatusPaymentRequired && statusCode != http.StatusForbidden) ||
+		!isUpstreamBalanceExhaustedBody(responseBody) {
+		return false
+	}
+	// 先在本进程内拦截，落库与调度快照生效前的并发请求也不再选中它。
+	s.notifyAccountSchedulingBlocked(account, time.Now().Add(time.Minute), "upstream_balance_exhausted")
+	disableQuotaExhaustedAccount(ctx, s.accountRepo, account)
 	return true
 }
 
