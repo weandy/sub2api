@@ -15,6 +15,7 @@ const (
 	openAIPolicyMessage                      = "Request blocked by content policy."
 	openAIContextMessage                     = "Your input exceeds the context window of this model. Please adjust your input and try again."
 	openAIServiceErrorMessage                = "Service temporarily unavailable. Please try again later."
+	openAIHistoryOwnerConflictCode           = "encrypted_agent_recovery_owner_conflict"
 )
 
 // Public errors are built from protocol constants. Free-form upstream text is
@@ -37,7 +38,30 @@ var openAIPublicParam = regexp.MustCompile(`^(?:input|messages|tools|functions|m
 
 var openAIRateLimitError = openAIPublicError{Type: "rate_limit_error", Code: "rate_limit_exceeded", Message: "Rate limit exceeded. Please try again later."}
 
+func isOpenAIHistoryOwnerConflict(status int, body []byte) bool {
+	if status != http.StatusConflict {
+		return false
+	}
+	_, code, _, _ := openAIRelayErrorFields(body)
+	return code == openAIHistoryOwnerConflictCode
+}
+
+func markOpenAIHistoryOwnerConflict(c *gin.Context) {
+	MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+	if c != nil && !StopOpenAICompactSSEKeepaliveCommitted(c) && !c.Writer.Written() {
+		c.Header("Retry-After", "")
+		c.Header("X-Should-Retry", "false")
+	}
+}
+
 func publicOpenAIError(body []byte, status int) openAIPublicError {
+	if isOpenAIHistoryOwnerConflict(status, body) {
+		return openAIPublicError{
+			Type:    openAIUpstreamClientErrorFallbackType,
+			Code:    openAIHistoryOwnerConflictCode,
+			Message: "The gateway could not verify the tool history for this task. Preserve the original conversation and completed results. If the problem persists, start a new conversation with a summary of the work. Do not replay tools.",
+		}
+	}
 	fallback := openAIPublicError{Type: "server_error", Code: "server_error", Message: openAIServiceErrorMessage}
 	if status == http.StatusTooManyRequests {
 		return openAIRateLimitError

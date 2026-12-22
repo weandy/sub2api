@@ -729,6 +729,9 @@ func stripOpenAILegacyResponsesBeta(headers http.Header) {
 }
 
 func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, responseBody []byte) bool {
+	if isOpenAIHistoryOwnerConflict(statusCode, responseBody) {
+		return false
+	}
 	if hit, _, _ := detectOpenAICyberPolicy(responseBody); hit {
 		return false
 	}
@@ -1044,7 +1047,8 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	logOpenAIInstructionsRequiredDebug(ctx, c, account, resp.StatusCode, upstreamMsg, requestBody, body)
 	// 错误体虽不会原样透传，运行态账号状态仍需更新，避免粘性路由继续复用
 	// 刚被限流的账号。cyber / safeguard 例外：不冷却账号。
-	if !cyberHit && !safeguardHit {
+	ownerConflict := isOpenAIHistoryOwnerConflict(resp.StatusCode, body)
+	if !cyberHit && !safeguardHit && !ownerConflict {
 		canonicalModel := canonicalOpenAIAccountSchedulingModel(account, reqModel)
 		_ = s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, canonicalModel)
 	}
@@ -1084,8 +1088,10 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 		return fmt.Errorf("upstream error: %d (passthrough rule matched)", resp.StatusCode)
 	}
 
-	if resp.StatusCode == http.StatusBadRequest || cyberHit || isOpenAIContextWindowError(upstreamMsg, body) {
-		if resp.StatusCode == http.StatusBadRequest && (isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, body) || isOpenAIContextWindowError(upstreamMsg, body)) {
+	if ownerConflict || resp.StatusCode == http.StatusBadRequest || cyberHit || isOpenAIContextWindowError(upstreamMsg, body) {
+		if ownerConflict {
+			markOpenAIHistoryOwnerConflict(c)
+		} else if resp.StatusCode == http.StatusBadRequest && (isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, body) || isOpenAIContextWindowError(upstreamMsg, body)) {
 			MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
 		}
 		writeOpenAIPassthroughStructuredErrorEnvelope(c, resp.StatusCode, resp.Header, body)

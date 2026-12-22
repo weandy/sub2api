@@ -119,6 +119,9 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 	upstreamMsg string,
 	upstreamModel string,
 ) *UpstreamFailoverError {
+	if isOpenAIHistoryOwnerConflict(resp.StatusCode, respBody) {
+		return nil
+	}
 	if hit, _, _ := detectOpenAICyberPolicy(respBody); hit {
 		return nil
 	}
