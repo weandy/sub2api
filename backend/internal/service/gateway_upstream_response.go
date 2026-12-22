@@ -209,7 +209,30 @@ func (s *GatewayService) isThinkingBlockSignatureError(respBody []byte) bool {
 	return false
 }
 
+// isNoAvailableAccountsBody 识别中转型上游在自身号池无可用账号时回的 400：
+// 错误信息含 "No available accounts"。这是明确的账号池级故障而非请求参数错误，
+// 同一份请求换一个账号通常能成功；若按 400 直接透传，下游也无法兜底重试。
+// 因此该类 400 无条件触发 failover，不依赖 gateway.failover_on_400 开关。
+// 只匹配结构化错误信息字段，避免回显的请求内容误触发；纯文本响应才扫全文。
+func isNoAvailableAccountsBody(respBody []byte) bool {
+	if len(respBody) == 0 {
+		return false
+	}
+	match := func(v string) bool {
+		return strings.Contains(strings.ToLower(v), "no available accounts")
+	}
+	for _, path := range []string{"error.message", "response.error.message", "message"} {
+		if match(gjson.GetBytes(respBody, path).String()) {
+			return true
+		}
+	}
+	return !gjson.ValidBytes(respBody) && match(string(respBody))
+}
+
 func (s *GatewayService) shouldFailoverOn400(respBody []byte) bool {
+	if isNoAvailableAccountsBody(respBody) {
+		return true
+	}
 	// 只对"可能是兼容性差异导致"的 400 允许切换，避免无意义重试。
 	// 默认保守：无法识别则不切换。
 	msg := strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
@@ -480,7 +503,14 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 			if message == "" {
 				message = "Upstream rejected the request"
 			}
+			if _, leaked := redactClientVisibleErrorBody(body); leaked {
+				errType, message = "upstream_error", clientFacingUpstreamUnavailableMessage
+			}
 			writeGatewayErrorResponse(c, http.StatusBadRequest, errType, message)
+		} else if redacted, leaked := redactClientVisibleErrorBody(body); leaked {
+			// 400 是唯一原样透传 body 的状态码，上游把余额或内部地址挂在 400 上
+			// 时会直接泄露给客户；命中时整段改写成不含内部信息的错误体。
+			c.Data(http.StatusBadRequest, "application/json", redacted)
 		} else {
 			c.Data(http.StatusBadRequest, "application/json", body)
 		}
@@ -685,7 +715,7 @@ func (u *ClaudeUsage) hasObservedTokens() bool {
 	if u == nil {
 		return false
 	}
-	return u.InputTokens > 0 || u.OutputTokens > 0 ||
+	return u.compaction != nil || u.InputTokens > 0 || u.OutputTokens > 0 ||
 		u.CacheCreationInputTokens > 0 || u.CacheReadInputTokens > 0 ||
 		u.CacheCreation5mTokens > 0 || u.CacheCreation1hTokens > 0 ||
 		u.ImageOutputTokens > 0
@@ -1243,6 +1273,9 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 						firstTokenMs = &ms
 					}
 					if usagePatch != nil {
+						if strings.Contains(data, `"iterations"`) && gjson.Get(data, "type").String() == "message_delta" {
+							usage.observeCompactionUsage(gjson.Get(data, "usage"))
+						}
 						mergeSSEUsagePatch(usage, usagePatch)
 					}
 				}
@@ -1343,6 +1376,9 @@ func (s *GatewayService) parseSSEUsage(data string, usage *ClaudeUsage) {
 		return
 	}
 
+	if event["type"] == "message_delta" {
+		usage.observeCompactionUsage(gjson.Get(data, "usage"))
+	}
 	if patch := s.extractSSEUsagePatch(event); patch != nil {
 		mergeSSEUsagePatch(usage, patch)
 	}
@@ -1620,6 +1656,7 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 
 	mergeRawAnthropicCacheCreationUsage(gjson.GetBytes(body, "usage"), &response.Usage)
 	normalizeAnthropicCompatiblePromptUsage(gjson.GetBytes(body, "usage"), &response.Usage)
+	response.Usage.observeCompactionUsage(gjson.GetBytes(body, "usage"))
 	MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), body, &response.Usage)
 
 	// 兼容 Kimi cached_tokens → cache_read_input_tokens

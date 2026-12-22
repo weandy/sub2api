@@ -189,7 +189,8 @@ func (s *GatewayService) ForwardAsResponses(
 		if !safeguardHit && s.rateLimitService != nil {
 			shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, mappedModel)
 		}
-		if !safeguardHit && (shouldDisable || s.shouldFailoverUpstreamError(resp.StatusCode)) {
+		if !safeguardHit && (shouldDisable || s.shouldFailoverUpstreamError(resp.StatusCode) ||
+			(resp.StatusCode == http.StatusBadRequest && isNoAvailableAccountsBody(respBody))) {
 			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 				ProxyID:            opsUpstreamProxyID(account),
 				ProxyName:          opsUpstreamProxyName(account),
@@ -562,7 +563,7 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 
 		observer.ObserveAnthropic([]byte(payload))
 		MarkClaudeRefusalPayload(c, "", []byte(payload), &usage)
-		streamStatus.observe(&event, payload)
+		streamStatus.observeWithUsage(&event, payload, &usage)
 		if streamStatus.upstreamErrType != "" {
 			break
 		}
@@ -858,7 +859,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 
 			observer.ObserveAnthropic(payload)
 			MarkClaudeRefusalPayload(c, "", payload, &usage)
-			stream.observe(&event, string(payload))
+			stream.observeWithUsage(&event, string(payload), &usage)
 			if stream.upstreamErrType != "" {
 				break
 			}
@@ -924,7 +925,8 @@ func mapCompatClientError(statusCode int, upstreamMessage string) (int, string) 
 	switch statusCode {
 	case http.StatusBadRequest, http.StatusNotFound,
 		http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-		return statusCode, upstreamMessage
+		message, _ := clientFacingUpstreamErrorMessage(upstreamMessage)
+		return statusCode, message
 	default:
 		return http.StatusBadGateway, "Upstream request failed"
 	}

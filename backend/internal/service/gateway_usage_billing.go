@@ -904,6 +904,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		}
 	}
 	ctx = usagePricingContext(ctx, apiKey, quotaPlatform)
+	result.Usage.useCompactionBillingTop()
 	ApplyForwardImageBillingResolution(result)
 	logServiceTierBillingDowngrade("service.gateway", account, result.RequestID, ApplyForwardServiceTierBillingResolution(result))
 
@@ -977,11 +978,11 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	// 计算账号统计定价费用（使用最终上游模型匹配自定义规则）。纯存储费不是一次模型请求，
 	// 账号统计成本回落 total_cost（官方存储价）。
 	if apiKey.GroupID != nil && !isCacheStorageOnlyResult(result) {
-		applyAccountStatsCost(ctx, usageLog, s.channelService, s.billingService,
+		applyAccountStatsCostWithTurns(ctx, usageLog, s.channelService, s.billingService,
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
 			// Anthropic's input_tokens excludes cache_read and cache_creation (billed separately);
 			// OpenAI gateway uses actualInputTokens which also excludes cache_read for the same reason.
-			result.Usage.billingUsageTokens(),
+			result.Usage.compactionBillingTotals(), openAIUsagesForAnthropicBillingSteps(result.Usage.compactionBillingSteps()),
 			cost.TotalCost-cacheStorageCost, pricingAt,
 			accountStatsLongContextPricingEnabled(nil), result.upstreamPriceFactor(),
 		)
@@ -1519,7 +1520,8 @@ func (s *GatewayService) calculateTokenCost(
 	cacheReadMultiplier float64,
 	pricingAt time.Time,
 ) *CostBreakdown {
-	tokens := result.Usage.billingUsageTokens()
+	usage := result.Usage
+	usage.useCompactionBillingTop()
 
 	var resolved *ResolvedPricing
 	if s.resolver != nil && apiKey.Group != nil {
@@ -1527,11 +1529,11 @@ func (s *GatewayService) calculateTokenCost(
 		resolved = s.resolver.Resolve(ctx, PricingInput{Model: billingModel, GroupID: &gid, Group: apiKey.Group})
 	}
 
-	cost, err := s.billingService.CalculateTokenCostForRequest(TokenCostRequest{
+	req := TokenCostRequest{
 		Ctx:                 ctx,
 		Model:               billingModel,
 		Group:               apiKey.Group,
-		Tokens:              tokens,
+		Tokens:              usage.billingUsageTokens(),
 		RateMultiplier:      multiplier,
 		PricingAt:           pricingAt,
 		ServiceTier:         optionalStringValue(result.ServiceTier),
@@ -1539,7 +1541,8 @@ func (s *GatewayService) calculateTokenCost(
 		CacheReadMultiplier: cacheReadMultiplier,
 		Resolver:            s.resolver,
 		Resolved:            resolved,
-	})
+	}
+	cost, err := s.billingService.calculateAnthropicStepCosts(req, usage)
 	if err != nil {
 		logger.LegacyPrintf("service.gateway", "Calculate cost failed: %v", err)
 		return &CostBreakdown{ActualCost: 0}
@@ -1586,6 +1589,10 @@ func (s *GatewayService) buildRecordUsageLog(
 			"selected_response_model", strings.TrimSpace(result.UpstreamResponseModel),
 		)
 	}
+	loggedUsage := result.Usage
+	if loggedUsage.compaction != nil {
+		loggedUsage.setBillingTokenBuckets(loggedUsage.compactionBillingTotals())
+	}
 	usageLog := &UsageLog{
 		UserID:                   user.ID,
 		APIKeyID:                 apiKey.ID,
@@ -1602,13 +1609,13 @@ func (s *GatewayService) buildRecordUsageLog(
 		RequestedReasoningEffort: coalesceRequestedReasoningEffort(result.RequestedReasoningEffort, result.ReasoningEffort),
 		InboundEndpoint:          optionalTrimmedStringPtr(input.InboundEndpoint),
 		UpstreamEndpoint:         optionalTrimmedStringPtr(input.UpstreamEndpoint),
-		InputTokens:              result.Usage.InputTokens,
-		OutputTokens:             result.Usage.OutputTokens,
-		CacheCreationTokens:      result.Usage.CacheCreationInputTokens,
-		CacheReadTokens:          result.Usage.CacheReadInputTokens,
-		CacheCreation5mTokens:    result.Usage.CacheCreation5mTokens,
-		CacheCreation1hTokens:    result.Usage.CacheCreation1hTokens,
-		ImageOutputTokens:        result.Usage.ImageOutputTokens,
+		InputTokens:              loggedUsage.InputTokens,
+		OutputTokens:             loggedUsage.OutputTokens,
+		CacheCreationTokens:      loggedUsage.CacheCreationInputTokens,
+		CacheReadTokens:          loggedUsage.CacheReadInputTokens,
+		CacheCreation5mTokens:    loggedUsage.CacheCreation5mTokens,
+		CacheCreation1hTokens:    loggedUsage.CacheCreation1hTokens,
+		ImageOutputTokens:        loggedUsage.ImageOutputTokens,
 		RateMultiplier:           multiplier,
 		AccountRateMultiplier:    &accountRateMultiplier,
 		BillingType:              billingType,

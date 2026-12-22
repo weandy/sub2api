@@ -246,7 +246,7 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 		}
 
 		MarkNativeAnthropicRefusalOrSafety(c, "", []byte(payload), &usage, originalModel, billingModel, upstreamModel)
-		streamStatus.observe(&event, payload)
+		streamStatus.observeWithUsage(&event, payload, &usage)
 		if streamStatus.upstreamErrType != "" {
 			if !MarkClaudeSafeguardErrorForModels(c, "", http.StatusOK, []byte(streamStatus.upstreamErrPayload), &usage, originalModel, billingModel, upstreamModel) {
 				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(streamStatus.upstreamErrPayload), requestID)
@@ -292,9 +292,11 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 			statusCode, errType = http.StatusBadRequest, "invalid_request_error"
 		}
 		writeChatCompletionsError(c, statusCode, errType, failure.message)
+		billingUsage, billingSteps := claudeUsageForOpenAIBilling(&usage)
 		return &OpenAIForwardResult{
-			RequestID: requestID, UpstreamHeaders: resp.Header, Usage: claudeUsageToOpenAIUsage(&usage),
-			Model: originalModel, BillingModel: billingModel, UpstreamModel: upstreamModel,
+			RequestID: requestID, UpstreamHeaders: resp.Header, Usage: billingUsage,
+			TurnUsages: billingSteps,
+			Model:      originalModel, BillingModel: billingModel, UpstreamModel: upstreamModel,
 			UpstreamEndpoint: "/v1/messages", ReasoningEffort: reasoningEffort, Duration: time.Since(startTime),
 		}, failure.err
 	}
@@ -322,10 +324,12 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 		c.JSON(http.StatusOK, ccResp)
 	}
 
+	billingUsage, billingSteps := claudeUsageForOpenAIBilling(&usage)
 	return &OpenAIForwardResult{
 		RequestID:        requestID,
 		UpstreamHeaders:  resp.Header,
-		Usage:            claudeUsageToOpenAIUsage(&usage),
+		Usage:            billingUsage,
+		TurnUsages:       billingSteps,
 		Model:            originalModel,
 		BillingModel:     billingModel,
 		UpstreamModel:    upstreamModel,
@@ -377,10 +381,12 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 	scanner.Split(newBoundedSSESplit(s.cfg, maxLineSize, nil))
 
 	resultWithUsage := func() *OpenAIForwardResult {
+		billingUsage, billingSteps := claudeUsageForOpenAIBilling(&usage)
 		return &OpenAIForwardResult{
 			RequestID:        requestID,
 			UpstreamHeaders:  resp.Header,
-			Usage:            claudeUsageToOpenAIUsage(&usage),
+			Usage:            billingUsage,
+			TurnUsages:       billingSteps,
 			Model:            originalModel,
 			BillingModel:     billingModel,
 			UpstreamModel:    upstreamModel,
@@ -512,7 +518,7 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 		}
 
 		MarkNativeAnthropicRefusalOrSafety(c, "", []byte(payload), &usage, originalModel, billingModel, upstreamModel)
-		streamStatus.observe(&event, payload)
+		streamStatus.observeWithUsage(&event, payload, &usage)
 		if streamStatus.upstreamErrType != "" {
 			if !MarkClaudeSafeguardErrorForModels(c, "", http.StatusOK, []byte(streamStatus.upstreamErrPayload), &usage, originalModel, billingModel, upstreamModel) {
 				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(streamStatus.upstreamErrPayload), requestID)

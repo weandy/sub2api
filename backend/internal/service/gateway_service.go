@@ -714,6 +714,9 @@ func (r *AccountSelectionResult) StickySessionBound() bool {
 
 // ClaudeUsage 表示Claude API返回的usage信息
 type ClaudeUsage struct {
+	compaction           *anthropicCompactionUsage
+	compactionTopPending bool
+
 	InputTokens              int `json:"input_tokens"`
 	OutputTokens             int `json:"output_tokens"`
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`

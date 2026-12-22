@@ -212,7 +212,15 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		return s.handleRetryExhaustedError(ctx, resp, c, account, input.RequestModel)
 	}
 
-	if resp.StatusCode >= 400 && s.shouldFailoverUpstreamError(resp.StatusCode) {
+	noAvailableAccounts := false
+	if resp.StatusCode == http.StatusBadRequest {
+		respBody, _ := s.readUpstreamErrorBody(resp)
+		_ = resp.Body.Close()
+		resp.Body = io.NopCloser(bytes.NewReader(respBody))
+		safeguardHit, _, _ := DetectClaudeSafeguardError(resp.StatusCode, respBody)
+		noAvailableAccounts = !safeguardHit && isNoAvailableAccountsBody(respBody)
+	}
+	if noAvailableAccounts || (resp.StatusCode >= 400 && s.shouldFailoverUpstreamError(resp.StatusCode)) {
 		respBody, _ := s.readUpstreamErrorBody(resp)
 		_ = resp.Body.Close()
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
@@ -567,6 +575,9 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		rawBody := []byte(strings.TrimSpace(currentEventErrorData))
 		safeguardHit := MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, rawBody, usage)
 		if !safeguardHit {
+			if isUpstreamBalanceExhaustedBody(rawBody) {
+				disableQuotaExhaustedAccount(ctx, s.accountRepo, account)
+			}
 			semanticStatus := anthropicPassthroughStreamErrorStatus(rawBody)
 			canFailover := s.shouldFailoverUpstreamError(semanticStatus)
 			allowAccountPolicy := canFailover || semanticStatus == http.StatusPaymentRequired
@@ -1028,6 +1039,7 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 	case "message_delta":
 		deltaUsage := parsed.Get("usage")
 		if deltaUsage.Exists() {
+			usage.observeCompactionUsage(deltaUsage)
 			if v := deltaUsage.Get("input_tokens").Int(); v > 0 {
 				usage.InputTokens = int(v)
 			}
@@ -1128,6 +1140,7 @@ func parseClaudeUsageFromResponseBody(body []byte) *ClaudeUsage {
 		}
 	}
 	normalizeAnthropicCompatiblePromptUsage(usageNode, usage)
+	usage.observeCompactionUsage(usageNode)
 	return usage
 }
 

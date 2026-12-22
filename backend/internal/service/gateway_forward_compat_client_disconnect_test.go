@@ -476,7 +476,8 @@ func TestAnthropicCompatStreaming_UpstreamErrorEventMessageIsSanitized(t *testin
 			_, err := handle(&GatewayService{}, &http.Response{Header: http.Header{}, Body: io.NopCloser(strings.NewReader(stream))}, c)
 
 			require.Error(t, err)
-			require.Contains(t, rec.Body.String(), "key=***")
+			require.Contains(t, rec.Body.String(), clientFacingUpstreamUnavailableMessage)
+			require.NotContains(t, rec.Body.String(), "example.test")
 			require.NotContains(t, rec.Body.String(), "SECRET")
 		})
 	}

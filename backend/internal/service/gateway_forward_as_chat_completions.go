@@ -188,7 +188,8 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		if !safeguardHit && s.rateLimitService != nil {
 			shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, mappedModel)
 		}
-		if !safeguardHit && (shouldDisable || s.shouldFailoverUpstreamError(resp.StatusCode)) {
+		if !safeguardHit && (shouldDisable || s.shouldFailoverUpstreamError(resp.StatusCode) ||
+			(resp.StatusCode == http.StatusBadRequest && isNoAvailableAccountsBody(respBody))) {
 			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 				ProxyID:            opsUpstreamProxyID(account),
 				ProxyName:          opsUpstreamProxyName(account),
@@ -361,7 +362,7 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 
 		observer.ObserveAnthropic([]byte(payload))
 		MarkClaudeRefusalPayload(c, "", []byte(payload), &usage)
-		streamStatus.observe(&event, payload)
+		streamStatus.observeWithUsage(&event, payload, &usage)
 		if streamStatus.upstreamErrType != "" {
 			break
 		}
@@ -630,7 +631,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 
 			observer.ObserveAnthropic(payload)
 			MarkClaudeRefusalPayload(c, "", payload, &usage)
-			stream.observe(&event, string(payload))
+			stream.observeWithUsage(&event, string(payload), &usage)
 			if stream.upstreamErrType != "" {
 				break
 			}

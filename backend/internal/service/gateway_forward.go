@@ -806,8 +806,8 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		}
 	}
 	if resp.StatusCode >= 400 {
-		// 可选：对部分 400 触发 failover（默认关闭以保持语义）
-		if resp.StatusCode == 400 && s.cfg != nil && s.cfg.Gateway.FailoverOn400 {
+		// 上游号池无可用账号的 400 无条件 failover；其余 400 仍由开关控制（默认关闭以保持语义）
+		if resp.StatusCode == 400 {
 			respBody, readErr := s.readUpstreamErrorBody(resp)
 			if readErr != nil {
 				// ReadAll failed, fall back to normal error handling without consuming the stream
@@ -816,7 +816,8 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
 
-			if hit, _, _ := DetectClaudeSafeguardError(resp.StatusCode, respBody); !hit && s.shouldFailoverOn400(respBody) {
+			if hit, _, _ := DetectClaudeSafeguardError(resp.StatusCode, respBody); !hit &&
+				(isNoAvailableAccountsBody(respBody) || (s.cfg != nil && s.cfg.Gateway.FailoverOn400 && s.shouldFailoverOn400(respBody))) {
 				upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 				upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 				upstreamDetail := ""
@@ -840,7 +841,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 					Detail:             upstreamDetail,
 				})
 
-				if s.cfg.Gateway.LogUpstreamErrorBody {
+				if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
 					logger.LegacyPrintf("service.gateway",
 						"Account %d: 400 error, attempting failover: %s",
 						account.ID,
@@ -1111,12 +1112,37 @@ func (s *GatewayService) isStickyAccountUpstreamRestricted(ctx context.Context, 
 	return s.isUpstreamModelRestrictedByChannel(ctx, *groupID, account, requestedModel)
 }
 
+// disableQuotaExhaustedAccount 把额度耗尽的账号移出调度。
+// 使用与请求解耦的 context：客户端断开或流已失败时 ctx 往往已经取消，
+// 但摘号必须落库，否则下一次请求还会选中这个必然失败的账号。
+func disableQuotaExhaustedAccount(ctx context.Context, repo AccountRepository, account *Account) {
+	if repo == nil || account == nil || !account.Schedulable {
+		return
+	}
+	adminCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	// 先改内存副本，避免同一次请求内的后续判断再次认为它可调度。
+	account.Schedulable = false
+	if err := repo.SetSchedulable(adminCtx, account.ID, false); err != nil {
+		logger.LegacyPrintf("service.gateway",
+			"[Forward] quota exhausted but disabling account failed: account_id=%d err=%v", account.ID, err)
+		return
+	}
+	logger.LegacyPrintf("service.gateway",
+		"[Forward] quota exhausted, account removed from scheduling: account_id=%d", account.ID)
+}
+
 // sseStreamErrorEventFailover 把上游 HTTP 200 + SSE 流体内的 event:error 帧转为
 // UpstreamFailoverError：尚未向客户端写出内容且错误类型为 overloaded_error 时按 529
 // 处理并触发账号侧副作用，其余按 403；同时登记 stream_error 运维记录。
 func (s *GatewayService) sseStreamErrorEventFailover(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, rawData, model string, outputStarted bool) *UpstreamFailoverError {
 	body := []byte(rawData)
 	semanticStatus := http.StatusForbidden
+	// 兼容型上游（多为 new-api 中转）习惯先回 200 开流，再把余额不足作为 event:error
+	// 塞进流里。在充值前这个账号的每条请求都会失败，必须立刻退出调度。
+	if isUpstreamBalanceExhaustedBody(body) {
+		disableQuotaExhaustedAccount(ctx, s.accountRepo, account)
+	}
 	if !outputStarted && gjson.GetBytes(body, "error.type").String() == "overloaded_error" {
 		semanticStatus = 529
 		syntheticResp := &http.Response{
