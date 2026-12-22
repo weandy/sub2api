@@ -353,12 +353,12 @@ func (s *OpenAIGatewayService) bindOpenAIStickySessionDuringSelection(ctx contex
 // behavior at the handler bind points. With a gate it never overwrites a
 // different binding that already exists, so a temporarily ineligible account
 // remains sticky and becomes eligible again automatically after its rate
-// recovers.
+// recovers. Requests routed per model bind in ConfirmOpenAISessionRoute instead.
 func (s *OpenAIGatewayService) BindStickySessionAfterProfitAdmission(ctx context.Context, groupID *int64, sessionHash string, accountID int64) error {
 	if sessionHash == "" || accountID <= 0 {
 		return nil
 	}
-	if preserveOpenAIGuardianParentBinding(ctx, sessionHash) {
+	if preserveOpenAIGuardianParentBinding(ctx, sessionHash) || openAISessionRouteFor(ctx, sessionHash) != nil {
 		return nil
 	}
 	if !gatewayProfitControlGateActive(ctx) {

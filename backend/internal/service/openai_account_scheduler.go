@@ -494,10 +494,22 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		}
 		if escapedSticky {
 			req.PreserveStickyBinding = true
+			markOpenAISessionSpillover(ctx)
 		}
 	}
 
-	selection, candidateCount, topK, loadSkew, err := s.selectByLoadBalance(ctx, req)
+	var candidateCount, topK int
+	var loadSkew float64
+	err = ErrNoAvailableAccounts
+	// Accounts that recently refused this session are tried last.
+	if excluded, ok := s.service.excludeCooledOpenAIAccounts(ctx, req.GroupID, req.ExcludedIDs); ok {
+		warmReq := req
+		warmReq.ExcludedIDs = excluded
+		selection, candidateCount, topK, loadSkew, err = s.selectByLoadBalance(ctx, warmReq)
+	}
+	if isOpenAINoAvailableAccountError(err) {
+		selection, candidateCount, topK, loadSkew, err = s.selectByLoadBalance(ctx, req)
+	}
 	decision.Layer = openAIAccountScheduleLayerLoadBalance
 	decision.CandidateCount = candidateCount
 	decision.TopK = topK
@@ -550,6 +562,10 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 			return nil, false, nil
 		}
 	}
+	// A guardian child inherits its parent's account without reading a binding.
+	if route := openAISessionRouteFor(ctx, sessionHash); route != nil && s.service.openaiSessionRoutes.cooled(route.cooldownKey(derefGroupID(req.GroupID)), accountID) {
+		return nil, false, nil
+	}
 	ctx = withOpenAIImageSizeStickyAccount(ctx, accountID)
 
 	account, err := s.service.getSchedulableAccount(ctx, accountID)
@@ -561,6 +577,9 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	// shouldClearStickySession / recheck 等会 clearBinding 的分支之前跳过，
 	// 保留绑定回落其它候选。
 	if compositePoolPlatformDenied(ctx, account.Platform) {
+		return nil, false, nil
+	}
+	if !req.PreserveStickyBinding && s.service.dropGoneOpenAISessionBinding(ctx, req.GroupID, sessionHash, account, req.Platform, req.RequestedModel) {
 		return nil, false, nil
 	}
 	if shouldClearStickySession(account, req.RequestedModel) || !openAISchedulingPlatformMatchesAccount(ctx, account, req.Platform) || !account.IsOpenAICompatible() || !account.IsSchedulable() {
@@ -1705,6 +1724,7 @@ func (s *defaultOpenAIAccountScheduler) trySelectByLoadBalancePool(
 				return true
 			}
 			if escaped {
+				markOpenAISessionSpillover(ctx)
 				req.PreserveStickyBinding = true
 			}
 			break
@@ -2519,6 +2539,45 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 		ctx = s.withOpenAIProfitControlGate(ctx, groupID)
 	}
 	platform = NormalizeOpenAICompatiblePlatform(platform)
+	selectAccount := func() (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+		return s.selectPreparedAccountWithScheduler(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
+	}
+	route := openAISessionRouteFor(ctx, sessionHash)
+	if route == nil || s.cache == nil {
+		return selectAccount()
+	}
+	return s.selectWithOpenAISessionRoute(ctx, route, OpenAIAccountScheduleRequest{
+		GroupID:                 groupID,
+		Platform:                platform,
+		SessionHash:             sessionHash,
+		PreviousResponseID:      previousResponseID,
+		RequestedModel:          requestedModel,
+		RequiredTransport:       requiredTransport,
+		RequiredCapability:      requiredCapability,
+		RequiredImageCapability: requiredImageCapability,
+		RequireCompact:          requireCompact,
+		RequirePrivacySet:       s.openAIGroupRequiresPrivacySet(ctx, groupID),
+		ExcludedIDs:             excludedIDs,
+	}, selectAccount)
+}
+
+// selectPreparedAccountWithScheduler runs one selection on a ctx prepared by
+// selectAccountWithSchedulerOnce.
+func (s *OpenAIGatewayService) selectPreparedAccountWithScheduler(
+	ctx context.Context,
+	groupID *int64,
+	previousResponseID string,
+	sessionHash string,
+	requestedModel string,
+	excludedIDs map[int64]struct{},
+	requiredTransport OpenAIUpstreamTransport,
+	requiredCapability OpenAIEndpointCapability,
+	requiredImageCapability OpenAIImagesCapability,
+	requireCompact bool,
+	platform string,
+	previousResponseCanMove bool,
+	useUpstreamTokenCost bool,
+) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 	decision := OpenAIAccountScheduleDecision{}
 	preserveStickyBinding := preserveOpenAIGuardianParentBinding(ctx, sessionHash) || openAIImageSizeSpilloverPass(ctx)
 	guardianParentAccountID := int64(0)
