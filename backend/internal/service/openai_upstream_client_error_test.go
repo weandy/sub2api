@@ -289,6 +289,96 @@ func TestIsOpenAIDeterministicClientError(t *testing.T) {
 	}
 }
 
+func TestOpenAIHistoryOwnerConflict(t *testing.T) {
+	const upstream = `{"error":{"code":"encrypted_agent_recovery_owner_conflict","type":"invalid_request_error","message":"private provider https://relay.invalid","param":"sensitive"}}`
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
+	account := &Account{ID: 42, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"pool_mode": true}}
+	for _, mode := range []string{"responses", "passthrough", "chat"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, recorder := newOpenAIUpstreamErrorTestContext(t)
+			resp := newOpenAIUpstreamErrorResponse(http.StatusConflict, upstream)
+			rules := &ErrorPassthroughService{}
+			rules.setLocalCache([]*model.ErrorPassthroughRule{newNonFailoverPassthroughRule(http.StatusConflict, "relay.invalid", http.StatusBadGateway, "retry")})
+			BindErrorPassthroughService(ctx, rules)
+			resp.Header.Set("Retry-After", "60")
+			resp.Header.Set("X-Request-Id", "incident")
+			var err error
+			switch mode {
+			case "responses":
+				_, err = svc.handleErrorResponse(context.Background(), resp, ctx, account, nil)
+			case "passthrough":
+				err = svc.handleErrorResponsePassthrough(context.Background(), resp, ctx, account, nil, []byte(upstream))
+			case "chat":
+				_, err = svc.handleChatCompletionsErrorResponse(resp, ctx, account)
+			}
+			require.Error(t, err)
+			var failover *UpstreamFailoverError
+			require.False(t, errors.As(err, &failover))
+			require.True(t, IsResponseCommitted(ctx))
+			require.True(t, IsOpsRequestScopedError(ctx))
+			require.Equal(t, http.StatusConflict, recorder.Code)
+			require.Equal(t, "false", recorder.Result().Header.Get("X-Should-Retry"))
+			require.Empty(t, recorder.Result().Header.Get("Retry-After"))
+			response := recorder.Body.String()
+			require.Equal(t, "invalid_request_error", gjson.Get(response, "error.type").String())
+			require.Contains(t, response, openAIClientHistoryConflictMessage)
+			require.NotContains(t, response, openAIHistoryOwnerConflictCode)
+			require.NotContains(t, response, "relay.invalid")
+			require.NotContains(t, response, "sensitive")
+			if mode != "chat" {
+				require.Equal(t, openAIClientHistoryConflictCode, gjson.Get(response, "error.code").String())
+			}
+			events := ctx.MustGet(OpsUpstreamErrorsKey).([]*OpsUpstreamErrorEvent)
+			require.Len(t, events, 1)
+			require.Equal(t, "incident", events[0].UpstreamRequestID)
+			require.Equal(t, http.StatusConflict, events[0].UpstreamStatusCode)
+		})
+	}
+	require.False(t, svc.shouldFailoverOpenAIUpstreamResponse(account, http.StatusConflict, "please retry", []byte(upstream)))
+	require.False(t, shouldFailoverOpenAIPassthroughResponse(account, http.StatusConflict, []byte(upstream)))
+	require.False(t, isOpenAIHistoryOwnerConflict(http.StatusBadGateway, []byte(upstream)))
+	require.False(t, isOpenAIHistoryOwnerConflict(http.StatusBadRequest, []byte(upstream)))
+	for _, body := range []string{
+		`{"error":{"code":"different_conflict","message":"encrypted_agent_recovery_owner_conflict"}}`,
+		`{"metadata":{"code":"encrypted_agent_recovery_owner_conflict"}}`,
+		`{"error":{"code":"encrypted_agent_recovery_owner_conflict"}`,
+	} {
+		ctx, recorder := newOpenAIUpstreamErrorTestContext(t)
+		_, err := svc.handleErrorResponse(context.Background(), newOpenAIUpstreamErrorResponse(http.StatusConflict, body), ctx, account, nil)
+		require.Error(t, err)
+		require.Equal(t, http.StatusBadGateway, recorder.Code)
+		require.Empty(t, recorder.Header().Get("X-Should-Retry"))
+	}
+}
+
+func TestOpenAIHistoryOwnerConflictForwardStream(t *testing.T) {
+	for _, mode := range []string{"responses", "passthrough"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, recorder := newOpenAIUpstreamErrorTestContext(t)
+			SetOpenAIClientTransport(ctx, OpenAIClientTransportHTTP)
+			upstream := &httpUpstreamRecorder{resp: newOpenAIUpstreamErrorResponse(http.StatusConflict,
+				`{"error":{"code":"encrypted_agent_recovery_owner_conflict","type":"invalid_request_error","message":"Tool history conflict"}}`)}
+			svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+			account := &Account{
+				ID: 42, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Concurrency: 1,
+				Credentials: map[string]any{"api_key": "test", "base_url": "https://example.com", "pool_mode": true},
+				Extra:       map[string]any{"use_responses_api": true, "openai_passthrough": mode == "passthrough"},
+			}
+			body := []byte(`{"model":"gpt-6.2-sol","stream":true,"input":[{"type":"function_call_output","call_id":"call_test","output":"completed"}]}`)
+			_, err := svc.Forward(context.Background(), ctx, account, body)
+			require.Error(t, err)
+			require.Len(t, upstream.bodies, 1)
+			require.Equal(t, http.StatusConflict, recorder.Code)
+			require.Equal(t, "false", recorder.Result().Header.Get("X-Should-Retry"))
+			require.Equal(t, openAIClientHistoryConflictCode, gjson.Get(recorder.Body.String(), "error.code").String())
+			require.NotContains(t, recorder.Body.String(), openAIHistoryOwnerConflictCode)
+			events := ctx.MustGet(OpsUpstreamErrorsKey).([]*OpsUpstreamErrorEvent)
+			require.Len(t, events, 1)
+			require.Equal(t, mode == "passthrough", events[0].Passthrough)
+		})
+	}
+}
+
 func TestOpenAIRelayOperational400Classification(t *testing.T) {
 	for _, body := range []string{
 		`{"error":{"type":"new_api_error","message":"余额不足"}}`,

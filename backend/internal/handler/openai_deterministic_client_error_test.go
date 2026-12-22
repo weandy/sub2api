@@ -104,7 +104,8 @@ func TestOpsErrorLoggerMiddleware_OpenAINonStreamingSSEDeterministic400Attribute
 
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Contains(t, rec.Body.String(), `"invalid_request_error"`)
-	require.Contains(t, rec.Body.String(), "json_object")
+	require.NotContains(t, rec.Body.String(), "json_object")
+	require.Contains(t, rec.Body.String(), "Invalid request.")
 
 	require.Equal(t, int64(1), OpsErrorLogQueueLength())
 	entry := (<-opsErrorLogQueue).entry

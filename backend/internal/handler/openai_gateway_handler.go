@@ -735,6 +735,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	c.Request = c.Request.WithContext(service.WithOpenAIGuardianParentAffinity(
 		c.Request.Context(), c, sessionHashBody, reqModel,
 	))
+	c.Request = c.Request.WithContext(service.WithOpenAIModelStickySession(c.Request.Context(), requestPlatform, sessionHash, reqModel))
 	requireCompact := legacyCompact
 
 	maxAccountSwitches := h.maxAccountSwitches
@@ -1302,6 +1303,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				return
 			}
 		}
+		if bindErr := h.gatewayService.ConfirmOpenAIModelStickySession(c.Request.Context(), apiKey.GroupID, account.ID, result, err, switchCount); bindErr != nil {
+			reqLog.Warn("openai.confirm_sticky_session_failed", zap.Error(bindErr))
+		}
 		if result != nil {
 			// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。
 			if account.Type == service.AccountTypeOAuth && !account.IsShadow() {
@@ -1622,6 +1626,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		sessionHash = h.gatewayService.GenerateSessionHash(c, body)
 		sessionHash, promptCacheKey = resolveOpenAIMessagesMetadataSession(c, sessionHash, promptCacheKey, reqModel, body)
 	}
+	c.Request = c.Request.WithContext(service.WithOpenAIModelStickySession(c.Request.Context(), requestPlatform, sessionHash, reqModel))
 	if h.rejectIfCyberSessionBlocked(c, apiKey, body, reqModel, cyberBlockFormatAnthropic) {
 		return
 	}
@@ -1969,6 +1974,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				submitMessagesUsage(result)
 				return
 			}
+		}
+		if bindErr := h.gatewayService.ConfirmOpenAIModelStickySession(c.Request.Context(), apiKey.GroupID, account.ID, result, err, switchCount); bindErr != nil {
+			reqLog.Warn("openai_messages.confirm_sticky_session_failed", zap.Error(bindErr))
 		}
 		if result != nil {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), true, result.FirstTokenMs)
@@ -3439,6 +3447,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		openAIWSIngressFallbackSessionSeed(subject.UserID, apiKey.ID, apiKey.GroupID),
 	)
 	ctx = service.WithOpenAIGuardianParentAffinity(ctx, c, firstMessage, reqModel)
+	ctx = service.WithOpenAIModelStickySession(ctx, requestPlatform, sessionHash, reqModel)
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
 	profitVetoCount := 0
@@ -3945,6 +3954,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if scheduleModel == "" {
 					scheduleModel = turnRequestedModel
 				}
+				turnCtx := service.WithOpenAIModelStickySession(wsAttemptCtx, requestPlatform, sessionHash, turnRequestedModel)
+				if bindErr := h.gatewayService.ConfirmOpenAIModelStickySession(turnCtx, apiKey.GroupID, account.ID, result, turnErr, switchCount); bindErr != nil {
+					reqLog.Warn("openai.websocket_confirm_sticky_session_failed", zap.Error(bindErr))
+				}
 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, scheduleModel, openAIForwardSucceededForScheduling(result), result.FirstTokenMs)
 				inboundEndpoint := GetInboundEndpoint(c)
 				upstreamEndpoint := resolveOpenAIUpstreamEndpoint(c, account, result)
@@ -4132,7 +4145,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			}
 			reqLog.Warn("openai.websocket_proxy_failed", proxyFailedFields...)
 			if hasClientCloseErr {
-				closeOpenAIClientWS(wsConn, closeErr.StatusCode(), closeErr.Reason())
+				reason := closeErr.Reason()
+				if hasOpsUpstreamErrorContext(c) {
+					reason = "Request could not be completed"
+				}
+				closeOpenAIClientWS(wsConn, closeErr.StatusCode(), reason)
 				return
 			}
 			closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "Service temporarily unavailable")

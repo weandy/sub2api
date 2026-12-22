@@ -727,9 +727,9 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 			return nil, fmt.Errorf("upstream response failed (passthrough): %s", errMsg)
 		}
 		if isOpenAIStreamDeterministicClientError(payload, message) {
-			clientMsg := s.sanitizeOpenAICompatClientErrorMessage(c, account, message)
+			clientMsg := publicOpenAIError(payload, http.StatusBadRequest).Message
 			MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
-			setOpsUpstreamError(c, http.StatusBadRequest, clientMsg, "")
+			setOpsUpstreamError(c, http.StatusBadRequest, sanitizeUpstreamErrorMessage(message), "")
 			MarkResponseCommitted(c)
 			writeAnthropicError(c, http.StatusBadRequest, openAIUpstreamClientErrorFallbackType, clientMsg)
 			return nil, fmt.Errorf("upstream response failed: %s", clientMsg)
@@ -891,21 +891,6 @@ func (a openAICompatPriorModelAudit) apply(observer *upstreamResponseModelObserv
 	if a.observer.conflict {
 		observer.conflict = true
 	}
-}
-
-func (s *OpenAIGatewayService) sanitizeOpenAICompatClientErrorMessage(c *gin.Context, account *Account, message string) string {
-	if account != nil && message != "" {
-		ctx := context.Background()
-		if c != nil && c.Request != nil {
-			ctx = c.Request.Context()
-		}
-		message = string(s.redactAgentIdentitySensitiveBody(ctx, account, []byte(message)))
-	}
-	clientMsg := sanitizeOpenAIPassthroughClientErrorText(account, message)
-	if clientMsg == "" {
-		return openAIUpstreamClientErrorFallbackMessage
-	}
-	return clientMsg
 }
 
 func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
@@ -1293,10 +1278,10 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 					errStatus, errType = status, et
 					MarkResponseCommitted(c)
 				} else if isOpenAIStreamDeterministicClientError(payloadBytes, message) {
-					errMsg = s.sanitizeOpenAICompatClientErrorMessage(c, account, message)
+					errMsg = publicOpenAIError(payloadBytes, http.StatusBadRequest).Message
 					errStatus, errType = http.StatusBadRequest, openAIUpstreamClientErrorFallbackType
 					MarkOpsRequestScopedError(c, errType)
-					setOpsUpstreamError(c, http.StatusBadRequest, errMsg, "")
+					setOpsUpstreamError(c, http.StatusBadRequest, sanitizeUpstreamErrorMessage(message), "")
 				} else {
 					_ = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payloadBytes, message)
 					errMsg = publicOpenAIError(payloadBytes, http.StatusBadGateway).Message

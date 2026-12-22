@@ -954,7 +954,7 @@ func resolveOpenAIWSFallbackErrorResponse(err error) (statusCode int, errType st
 			errType = "upstream_error"
 		}
 	}
-	clientMessage = upstreamMessage
+	clientMessage = publicOpenAIError(nil, statusCode).Message
 	return statusCode, errType, clientMessage, upstreamMessage, true
 }
 

@@ -214,6 +214,13 @@ func upstreamResponseModelObserverFromContext(c *gin.Context) *upstreamResponseM
 	return observer
 }
 
+func observedOpenAITerminalEvent(c *gin.Context) string {
+	if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
+		return observer.meter.terminalEvent
+	}
+	return ""
+}
+
 func observedUpstreamResponseModel(c *gin.Context) string {
 	return upstreamResponseModelObserverFromContext(c).Model()
 }

@@ -193,8 +193,8 @@ func (st *anthropicCompatStream) failure() *anthropicCompatStreamFailure {
 	case st.upstreamErrType != "":
 		return &anthropicCompatStreamFailure{
 			err:     &sseStreamErrorEventError{RawData: st.upstreamErrPayload},
-			errType: st.upstreamErrType,
-			message: st.upstreamErrMessage,
+			errType: "upstream_error",
+			message: openAIServiceErrorMessage,
 		}
 	case errors.Is(st.readErr, errAnthropicNativeStreamIdle):
 		return &anthropicCompatStreamFailure{
@@ -212,7 +212,7 @@ func (st *anthropicCompatStream) failure() *anthropicCompatStreamFailure {
 		return &anthropicCompatStreamFailure{
 			err:     fmt.Errorf("stream usage incomplete: %w", st.readErr),
 			errType: "stream_read_error",
-			message: "upstream stream disconnected: " + sanitizeStreamError(st.readErr),
+			message: openAIServiceErrorMessage,
 		}
 	case st.sawMessageStart:
 		return &anthropicCompatStreamFailure{

@@ -269,6 +269,9 @@ func (s *OpenAIGatewayService) shouldFailoverUpstreamError(statusCode int) bool 
 }
 
 func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Account, statusCode int, upstreamMsg string, upstreamBody []byte) bool {
+	if isOpenAIHistoryOwnerConflict(statusCode, upstreamBody) {
+		return false
+	}
 	// cyber_policy is request-scoped even when an intermediary wraps the
 	// provider response in a retryable 5xx status. Never punish or rotate the
 	// selected credential for it.
@@ -719,7 +722,8 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	}
 
 	// Check custom error codes
-	if !account.ShouldHandleErrorCode(resp.StatusCode) {
+	ownerConflict := isOpenAIHistoryOwnerConflict(resp.StatusCode, body)
+	if !ownerConflict && !account.ShouldHandleErrorCode(resp.StatusCode) {
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 			ProxyID:            opsUpstreamProxyID(account),
 			ProxyName:          opsUpstreamProxyName(account),
@@ -755,7 +759,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		reqModel = canonicalOpenAIAccountSchedulingModel(account, reqModel)
 	}
 	shouldDisable := false
-	if !safeguardHit {
+	if !safeguardHit && !ownerConflict {
 		shouldDisable = s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, reqModel)
 	}
 	kind := "http_error"
@@ -784,6 +788,12 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	}
 
 	MarkResponseCommitted(c)
+
+	if ownerConflict {
+		markOpenAIHistoryOwnerConflict(c)
+		writeOpenAIPassthroughStructuredErrorEnvelope(c, resp.StatusCode, resp.Header, body)
+		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, openAIHistoryOwnerConflictCode)
+	}
 
 	// Deterministic client errors keep HTTP 400 and safe parameter metadata.
 	if isOpenAIDeterministicClientError(resp.StatusCode) {
@@ -942,7 +952,8 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 
 	// Check custom error codes — if the account does not handle this status,
 	// return a generic error without exposing upstream details.
-	if !account.ShouldHandleErrorCode(resp.StatusCode) {
+	ownerConflict := isOpenAIHistoryOwnerConflict(resp.StatusCode, body)
+	if !ownerConflict && !account.ShouldHandleErrorCode(resp.StatusCode) {
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 			ProxyID:            opsUpstreamProxyID(account),
 			ProxyName:          opsUpstreamProxyName(account),
@@ -969,7 +980,7 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		modelForCooldown = requestedModel[0]
 	}
 	shouldDisable := false
-	if !safeguardHit {
+	if !safeguardHit && !ownerConflict {
 		reqCtx := context.Background()
 		if c != nil && c.Request != nil {
 			reqCtx = c.Request.Context()
@@ -1014,6 +1025,9 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		MarkOpsRequestScopedError(c, errType)
 	} else {
 		switch {
+		case ownerConflict:
+			errType = openAIUpstreamClientErrorFallbackType
+			markOpenAIHistoryOwnerConflict(c)
 		case clientStatus == 400:
 			errType = "invalid_request_error"
 			MarkOpsRequestScopedError(c, errType)
