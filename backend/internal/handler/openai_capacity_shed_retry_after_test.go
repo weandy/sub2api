@@ -43,7 +43,7 @@ func capacityShedHTTPOverloadResponse(retryAfterMs string) *http.Response {
 	}
 }
 
-func TestOpenAIGatewayHandlerResponses_LongOverloadRetryAfterStopsReplay(t *testing.T) {
+func TestOpenAIGatewayHandlerResponses_LongOverloadSwitchesAccount(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	upstream := newAstraProCapturedUpstream(capacityShedSSEOverloadResponse("315"), astra200())
@@ -53,11 +53,11 @@ func TestOpenAIGatewayHandlerResponses_LongOverloadRetryAfterStopsReplay(t *test
 	handler.Responses(c)
 
 	_, accountIDs, _ := upstream.snapshot()
-	require.Equal(t, []int64{1}, accountIDs)
-	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Equal(t, []int64{1, 2}, accountIDs)
+	require.Equal(t, http.StatusOK, rec.Code)
 }
 
-func TestOpenAIGatewayHandlerResponses_ShortOverloadRetryAfterStopsReplay(t *testing.T) {
+func TestOpenAIGatewayHandlerResponses_ShortOverloadRetriesSameAccount(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	upstream := newAstraProCapturedUpstream(capacityShedHTTPOverloadResponse("10"), astra200())
@@ -67,8 +67,8 @@ func TestOpenAIGatewayHandlerResponses_ShortOverloadRetryAfterStopsReplay(t *tes
 	handler.Responses(c)
 
 	_, accountIDs, _ := upstream.snapshot()
-	require.Equal(t, []int64{1}, accountIDs)
-	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Equal(t, []int64{1, 1}, accountIDs)
+	require.Equal(t, http.StatusOK, rec.Code)
 }
 
 func TestOpenAIGatewayHandlerResponses_AllAccountsLongOverloadFailsFast503(t *testing.T) {
@@ -84,7 +84,7 @@ func TestOpenAIGatewayHandlerResponses_AllAccountsLongOverloadFailsFast503(t *te
 	handler.Responses(c)
 
 	_, accountIDs, _ := upstream.snapshot()
-	require.Equal(t, []int64{1}, accountIDs)
+	require.Equal(t, []int64{1, 2}, accountIDs)
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	require.Contains(t, gjson.GetBytes(rec.Body.Bytes(), "error.message").String(), "Service temporarily unavailable")
 }

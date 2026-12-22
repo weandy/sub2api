@@ -2011,6 +2011,7 @@ func TestOpenAIWSNativeCompactionPreservedAcrossFailover(t *testing.T) {
 	}))
 	defer firstUpstream.Close()
 
+	secondPayload := make(chan []byte, 1)
 	secondUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := coderws.Accept(w, r, &coderws.AcceptOptions{CompressionMode: coderws.CompressionContextTakeover})
 		if err != nil {
@@ -2019,11 +2020,12 @@ func TestOpenAIWSNativeCompactionPreservedAcrossFailover(t *testing.T) {
 		defer func() { _ = conn.CloseNow() }()
 
 		readCtx, cancelRead := context.WithTimeout(r.Context(), 3*time.Second)
-		_, _, readErr := conn.Read(readCtx)
+		_, payload, readErr := conn.Read(readCtx)
 		cancelRead()
 		if readErr != nil {
 			return
 		}
+		secondPayload <- payload
 		writeCtx, cancelWrite := context.WithTimeout(r.Context(), 3*time.Second)
 		_ = conn.Write(writeCtx, coderws.MessageText, []byte(`{"type":"response.completed","response":{"id":"resp_ws_compact_failover_ok","model":"gpt-5.6-sol","usage":{"input_tokens":2,"output_tokens":1}}}`))
 		cancelWrite()
@@ -2169,8 +2171,9 @@ func TestOpenAIWSNativeCompactionPreservedAcrossFailover(t *testing.T) {
 	readCtx, cancelRead := context.WithTimeout(context.Background(), 5*time.Second)
 	_, event, err := clientConn.Read(readCtx)
 	cancelRead()
-	require.Error(t, err)
-	require.Empty(t, event)
+	require.NoError(t, err)
+	require.Equal(t, "response.completed", gjson.GetBytes(event, "type").String())
+	require.Equal(t, "compaction_trigger", gjson.GetBytes(<-secondPayload, "input.0.type").String())
 
 	_ = clientConn.CloseNow()
 	select {
@@ -2179,7 +2182,9 @@ func TestOpenAIWSNativeCompactionPreservedAcrossFailover(t *testing.T) {
 		t.Fatal("timed out waiting for websocket handler")
 	}
 
-	require.Empty(t, usageRepo.created)
+	usage := <-usageRepo.created
+	require.Equal(t, int64(9922), usage.AccountID)
+	require.Empty(t, usageRepo.created, "the refused attempt must not be billed")
 }
 
 func TestOpenAIWebSocketAfterTurnSettlesInterruptedText(t *testing.T) {
@@ -2660,7 +2665,7 @@ func TestOpenAIResponses_APIKeyPassthroughPoolAuthFailureRetriesThenSwitchesToHe
 	}
 }
 
-func TestOpenAIResponses_APIKeyPassthroughSSERateLimitStopsAfterAcceptance(t *testing.T) {
+func TestOpenAIResponses_APIKeyPassthroughSSERateLimitUsesPoolRetryBudget(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	groupID := int64(4204)
 	accounts := []service.Account{
@@ -2735,7 +2740,7 @@ func TestOpenAIResponses_APIKeyPassthroughSSERateLimitStopsAfterAcceptance(t *te
 
 	h.Responses(c)
 
-	require.Equal(t, []int64{9912}, upstream.calls())
+	require.Equal(t, []int64{9912, 9912}, upstream.calls())
 	require.Equal(t, http.StatusTooManyRequests, rec.Code)
 	require.Equal(t, "1", rec.Header().Get("Retry-After"))
 	require.Equal(t, "rate_limit_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
@@ -2993,9 +2998,16 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 	readCtx, cancelRead := context.WithTimeout(context.Background(), 5*time.Second)
 	_, event, err := clientConn.Read(readCtx)
 	cancelRead()
-	require.Error(t, err)
-	require.Empty(t, event)
-	require.NotEqual(t, coderws.StatusCode(-1), coderws.CloseStatus(err))
+	// Only a refused first turn can move: later turns depend on the connection.
+	switches := len(followups) == 0 && !handshakeLimit
+	if switches {
+		require.NoError(t, err)
+		require.NotEmpty(t, event)
+	} else {
+		require.Error(t, err)
+		require.Empty(t, event)
+		require.NotEqual(t, coderws.StatusCode(-1), coderws.CloseStatus(err))
+	}
 	_ = clientConn.CloseNow()
 	select {
 	case <-handlerDone:
@@ -3009,8 +3021,13 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 		require.Equal(t, int32(1), firstConnections.Load(), "an interrupted turn must not open a replacement connection")
 	}
 	require.Len(t, firstHitCh, expectedFrames)
-	require.Zero(t, secondConnections.Load())
-	require.Empty(t, secondHitCh)
+	if switches {
+		require.Equal(t, int32(1), secondConnections.Load())
+		require.Len(t, secondHitCh, 1)
+	} else {
+		require.Zero(t, secondConnections.Load())
+		require.Empty(t, secondHitCh)
+	}
 	if !handshakeLimit {
 		require.Equal(t, []int64{int64(9902)}, accountRepo.rateLimitedIDs)
 	}

@@ -15,12 +15,6 @@ import (
 
 type openAILegacySessionHashContextKey struct{}
 
-// Deprecated: use ConfirmOpenAISessionRoute, which also knows the account's
-// priority. Delete once no handler calls it.
-func (s *OpenAIGatewayService) ConfirmOpenAIModelStickySession(ctx context.Context, groupID *int64, accountID int64, result *OpenAIForwardResult, forwardErr error, _ int) error {
-	return s.ConfirmOpenAISessionRoute(ctx, groupID, &Account{ID: accountID}, result, forwardErr)
-}
-
 var openAILegacySessionHashKey = openAILegacySessionHashContextKey{}
 
 var (
