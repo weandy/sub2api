@@ -8,12 +8,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/proxy"
 )
 
 type delayedPurchaseUpstream struct {
@@ -141,6 +143,11 @@ func TestOpenAIPurchaseReplayEvidence(t *testing.T) {
 	}{
 		{0, "", &net.DNSError{Err: "no such host"}, openAINotSent},
 		{0, "", &net.OpError{Op: "dial", Err: io.EOF}, openAINotSent},
+		{0, "", &net.OpError{Op: "socks connect", Err: io.EOF}, openAINotSent},
+		{0, "", fmt.Errorf("SOCKS5 connect: %w", &net.OpError{Op: "socks connect", Err: io.EOF}), openAINotSent},
+		{0, "", &net.OpError{Op: "proxyconnect", Err: io.EOF}, openAINotSent},
+		{0, "", &net.OpError{Op: "read", Err: io.EOF}, openAIUnknown},
+		{0, "", &net.OpError{Op: "write", Err: io.EOF}, openAIUnknown},
 		{429, "{}", nil, openAIRejected},
 		{429, "{\"id\":\"resp_received\"}", nil, openAIAccepted},
 		{503, `{\"error\":{\"message\":\"no available capacity\"}}`, nil, openAIRejected},
@@ -165,6 +172,27 @@ func TestOpenAIPurchaseReplayEvidence(t *testing.T) {
 		require.Equal(t, tc.want, p.state)
 		require.Equal(t, tc.want == openAINotSent || tc.want == openAIRejected, p.canReplay())
 	}
+}
+
+// 线上故障回归：SOCKS 代理连不上时请求从未发出，必须允许换号。
+func TestOpenAIForwardUnreachableSOCKSProxyFailsOver(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+	dialer, err := proxy.SOCKS5("tcp", addr, nil, proxy.Direct)
+	require.NoError(t, err)
+	_, dialErr := dialer.Dial("tcp", "chatgpt.com:443")
+	require.ErrorContains(t, dialErr, "socks connect")
+
+	upstream := &openAIResetRetryUpstream{errors: []error{&url.Error{Op: "Post", URL: "https://chatgpt.com/", Err: dialErr}}}
+	c, rec, body, svc := newOpenAIResetRetryForward(t, upstream, nil)
+	_, err = svc.Forward(c.Request.Context(), c, newOpenAIResetRetryAccount(), body)
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, err, &failover)
+	require.True(t, failover.ShouldRetryNextAccount())
+	require.False(t, failover.RetryableOnSameAccount)
+	require.Zero(t, rec.Body.Len())
 }
 
 func TestOpenAIConservativeInputTokenEstimate(t *testing.T) {

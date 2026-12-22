@@ -114,7 +114,7 @@ func (s *OpenAIGatewayService) observeOpenAIHTTPPurchase(p *openAIPurchase, resp
 		var op *net.OpError
 		var dns *net.DNSError
 		if !openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) &&
-			(errors.As(err, &dns) || isOpenAIDialRefusal(err) || (errors.As(err, &op) && op.Op == "dial") || errors.Is(err, errOpenCodeGoProxyInvalid)) {
+			(errors.As(err, &dns) || isOpenAIDialRefusal(err) || (errors.As(err, &op) && isConnectionSetupOp(op.Op)) || errors.Is(err, errOpenCodeGoProxyInvalid)) {
 			p.state = openAINotSent
 		}
 		return
@@ -436,6 +436,13 @@ func isOpenAIUpstreamTerminalFailure(p *openAIPurchase, result *OpenAIForwardRes
 		return true
 	}
 	return result != nil && (result.UpstreamTerminalEvent == "response.failed" || result.UpstreamTerminalEvent == "error")
+}
+
+// isConnectionSetupOp reports the net.OpError operations that fail before a
+// connection to the upstream exists, so no request byte can have been sent.
+// SOCKS and HTTP proxies wrap the underlying "dial" error in their own Op.
+func isConnectionSetupOp(op string) bool {
+	return op == "dial" || op == "socks connect" || op == "proxyconnect"
 }
 
 // Some transports flatten net.OpError before returning it to the gateway.
