@@ -235,16 +235,7 @@ func (t *probeTx) complete(p ProbePlan, d probeJob, r ProbeResult, upstream stri
 			}
 		}
 		if d.Purpose != "diagnostic" {
-			origin := p.State.Regular
-			if origin == nil {
-				origin = p.Next
-			}
-			next := p.Settings.nextSlot(*origin, t.now)
-			p.State.Regular = &next
-			p.Next = &next
-			if p.State.Next != nil {
-				p.Next = p.State.Next
-			}
+			p.scheduleNext(d, t.now)
 		}
 		if p.Next != nil && p.State.Cooldown != nil && p.State.Cooldown.After(*p.Next) {
 			p.Next = p.State.Cooldown

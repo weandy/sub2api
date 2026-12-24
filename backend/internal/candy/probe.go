@@ -31,19 +31,21 @@ func NewProbes(db *sql.DB, routes ProbeResolver) *Probes { return &Probes{db: db
 
 type ProbeSettings struct {
 	Settings
-	Group    int64  `json:"group"`
-	Model    string `json:"model"`
-	Protocol string `json:"protocol"`
-	Binding  string `json:"binding"`
-	Offset   int    `json:"offset"`
-	Timeout  int    `json:"timeout"`
-	Output   int    `json:"output"`
-	Limit    int64  `json:"limit"`
+	Group         int64  `json:"group"`
+	Model         string `json:"model"`
+	Protocol      string `json:"protocol"`
+	Binding       string `json:"binding"`
+	Offset        int    `json:"offset"`
+	JitterPercent int    `json:"jitter_percent"`
+	Timeout       int    `json:"timeout"`
+	Output        int    `json:"output"`
+	Limit         int64  `json:"limit"`
 }
 
 func (s ProbeSettings) valid() bool {
 	return s.Valid() && s.Group > 0 && ValidModel(s.Model) && (s.Binding == "" || identifier.MatchString(s.Binding)) &&
 		(s.Protocol == "chat" || s.Protocol == "responses") && s.Offset >= 0 && s.Offset < s.IntervalMinutes &&
+		s.JitterPercent >= 0 && s.JitterPercent <= 30 &&
 		s.Timeout >= 1 && s.Timeout <= 180 && s.Output >= 128 && s.Output <= 4096 && s.Limit >= 1 && s.Limit <= 10000000
 }
 

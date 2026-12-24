@@ -109,7 +109,7 @@ func (s *Probes) SavePlan(ctx context.Context, account, actor int64, in ProbeEdi
 					!old.Calibrated || pre.Evidence != old.Evidence {
 					return ErrConflict
 				}
-				at := t.now.Add(time.Duration(cfg.Offset) * time.Minute)
+				at := cfg.firstProbe(t.now)
 				next = &at
 			}
 		}

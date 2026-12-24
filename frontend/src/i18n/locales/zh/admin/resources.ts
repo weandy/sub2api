@@ -1,5 +1,8 @@
 export default {
     candyProbe: {
+      jitter_percent: '间隔抖动（0–30%，0 关闭）',
+      jitterRange: '常规计划间隔',
+      jitterHint: '分钟。首轮在偏移后随机延迟，复测只在确认窗口允许时延后。手测按确认时间入队。',
       manual_off: '全站尚未允许手工实测',
       pending_diagnostic: '该账号已有诊断正在执行或待核账',
       snapshot: '账号或分组刚刚变化，等待授权来源复核当前快照',

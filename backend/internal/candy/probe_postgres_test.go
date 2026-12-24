@@ -33,6 +33,8 @@ func TestCandyProbePostgres(t *testing.T) {
 	require.False(t, view.Policy.Enabled)
 	require.NoError(t, s.tick(ctx))
 	cfg := view.Defaults
+	require.Equal(t, 15, cfg.JitterPercent)
+	cfg.JitterPercent = 0
 	cfg.Group, cfg.Model, cfg.Binding = 2, "public", "grant"
 	cfg.FirstSeconds, cfg.SecondSeconds = 1, 1
 	pre, err := s.Preflight(ctx, 1, cfg)

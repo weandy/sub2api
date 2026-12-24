@@ -17,7 +17,7 @@ type ProbeView struct {
 }
 
 func (s *Probes) Dashboard(ctx context.Context, account int64, f SimFilter) (ProbeView, error) {
-	view := ProbeView{Plans: []ProbePlan{}, Bindings: map[string]string{}, Defaults: ProbeSettings{Settings: Defaults(), Protocol: "responses", Timeout: 90, Output: 4096, Limit: 50000}}
+	view := ProbeView{Plans: []ProbePlan{}, Bindings: map[string]string{}, Defaults: ProbeSettings{Settings: Defaults(), Protocol: "responses", Timeout: 90, Output: 4096, Limit: 50000, JitterPercent: 15}}
 	if f.Days == 0 {
 		f.Days = 1
 	}

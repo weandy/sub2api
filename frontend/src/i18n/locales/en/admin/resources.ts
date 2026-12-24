@@ -1,5 +1,8 @@
 export default {
     candyProbe: {
+      jitter_percent: 'Interval jitter (0–30%, 0 disables)',
+      jitterRange: 'Routine interval',
+      jitterHint: 'min. The first run adds a random delay after the offset. Follow-ups may wait longer within the confirmation window. Manual probes queue immediately.',
       manual_off: 'Manual probes are disabled site-wide',
       pending_diagnostic: 'This account has a queued or unreconciled diagnostic',
       snapshot: 'Account or group changed. Waiting for the grant source to verify the current snapshot.',

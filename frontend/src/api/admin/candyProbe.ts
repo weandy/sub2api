@@ -4,6 +4,7 @@ import type { SimEvent, SimFilter, SimPlan, SimPolicy, SimPreview, SimSettings, 
 export interface ProbeSettings extends Omit<SimSettings, 'fixture' | 'scenario' | 'group'> {
   group: number
   binding: string
+  jitter_percent: number
 }
 
 export interface ProbePlan extends Omit<SimPlan, 'settings'> {

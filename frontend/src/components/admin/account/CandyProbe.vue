@@ -71,6 +71,9 @@
                 <input v-model="cfg.enabled" type="checkbox" :disabled="!data.policy.auto || !current.calibrated" />{{ label('schedule') }}
               </label>
             </fieldset>
+            <p v-if="cfg.jitter_percent > 0" class="text-xs">
+              {{ label('jitterRange') }} {{ range.min }}–{{ range.max }} {{ label('jitterHint') }}
+            </p>
             <p v-if="cfg.first_seconds + cfg.second_seconds + 2 * cfg.timeout >= cfg.window_minutes * 60" class="text-amber-600">{{ label('shortWindow') }}</p>
             <p>{{ label('bounds') }} · {{ label('forecastSim') }} {{ money(Math.ceil(1440 / Math.max(1,cfg.interval_minutes)) * micros(estimate)) }}</p>
             <p v-if="preview" class="break-all rounded-lg bg-gray-50 p-3 dark:bg-dark-700">
@@ -184,6 +187,7 @@ const options = computed(() => [
 ] as const)
 const numbers = [
   { key: 'interval_minutes', min: 1, max: 1440 },
+  { key: 'jitter_percent', min: 0, max: 30 },
   { key: 'offset', min: 0, max: 1439 },
   { key: 'first_seconds', min: 1, max: 3600 },
   { key: 'second_seconds', min: 1, max: 3600 },
@@ -194,6 +198,11 @@ const numbers = [
 ] as const
 
 const settings = computed(() => ({ ...cfg.value!, estimate_micros: micros(estimate.value), limit: micros(limit.value) }))
+const range = computed(() => {
+  const { interval_minutes: minutes, jitter_percent: percent } = settings.value
+  const width = minutes * percent / 100
+  return { min: +Math.max(1, minutes - width).toFixed(2), max: +(minutes + width).toFixed(2) }
+})
 const dirty = computed(() => JSON.stringify(settings.value) !== JSON.stringify(current.value?.settings))
 const canDiagnose = computed(() => !!current.value?.evidence && data.value?.policy.manual &&
   !dirty.value && !current.value.state.deadline && !preview.value?.blocked && !preview.value?.manual_blocked && preview.value?.evidence === current.value.evidence)

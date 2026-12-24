@@ -88,6 +88,9 @@ func TestCandyProbeHTTPPostgres(t *testing.T) {
 	call("POST", "/preview", gin.H{"url": "sensitive-canary"}, nil, 400)
 	cfg := view.Defaults
 	cfg.Group, cfg.Model, cfg.Binding = 2, "model", "grant"
+	cfg.JitterPercent = 31
+	call("POST", "/preview", cfg, nil, 400)
+	cfg.JitterPercent = 0
 	_, err = db.Exec(`INSERT INTO candy_probe_grants VALUES('grant',1,'route','provider','identity','v1',50000,now()+interval '1 day',now()+interval '1 day',false)`)
 	require.NoError(t, err)
 	cfg.FirstSeconds, cfg.SecondSeconds = 1, 1

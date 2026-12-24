@@ -18,7 +18,7 @@ const defaults = {
   enabled: false, effort: 'high', interval_minutes: 60, first_seconds: 30,
   second_seconds: 60, window_minutes: 10, cooldown_minutes: 15, estimate_micros: 30000,
   group: 2, model: 'public', protocol: 'responses', binding: '',
-  offset: 0, timeout: 90, output: 4096, limit: 50000
+  offset: 0, jitter_percent: 15, timeout: 90, output: 4096, limit: 50000
 }
 const plan = { id: 9, revision: 7, settings: { ...defaults, binding: 'primary' },
   calibrated: false, evidence: 'proof', state: { wrong: 0 } }
@@ -47,6 +47,19 @@ describe('controlled candy probes', () => {
     api.plan.mockResolvedValue(plan)
   })
   afterEach(() => vi.restoreAllMocks())
+
+  it('previews the jitter range and persists the selected percentage', async () => {
+    const { wrapper } = await open()
+    const input = wrapper.get('[name="jitter_percent"]')
+    expect(wrapper.text()).toContain('51–69')
+    await input.setValue(20)
+    expect(wrapper.text()).toContain('48–72')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.plan).toHaveBeenCalledWith({ ...defaults, jitter_percent: 20 }, 'proof', undefined)
+    await wrapper.get('[name="jitter_percent"]').setValue(0)
+    expect(wrapper.text()).not.toContain('jitterRange')
+  })
 
   it('saves a disabled draft with the group and no paid consent', async () => {
     api.preview.mockResolvedValue({ evidence: '', blocked: 'grant_missing' })
