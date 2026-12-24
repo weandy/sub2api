@@ -154,15 +154,12 @@
       </template>
     </fieldset>
   </section>
-  <TotpStepUpDialog :controller="stepUp" />
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { probeAPI, type ProbePlan, type ShadowProof, type ShadowSettings, type ShadowView } from '@/api/admin/candyProbe'
-import { useStepUp, isStepUpCancelled, isStepUpBlocked } from '@/composables/useStepUp'
-import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Toggle from '@/components/common/Toggle.vue'
@@ -173,7 +170,6 @@ const props = defineProps<{ account: number, plans: ProbePlan[], selected: numbe
 const api = probeAPI(props.account)
 const { t } = useI18n()
 const l = (key: string) => t('admin.candyShadow.' + key)
-const stepUp = useStepUp()
 const view = ref<ShadowView>()
 const draft = ref<ShadowSettings>()
 const editing = ref(false)
@@ -240,7 +236,7 @@ async function refresh(windowDays = days.value, filter = plan.value, submit = fa
   try {
     if (submit) {
       const input = { ...draft.value! }
-      await stepUp.run(() => api.saveShadow(input))
+      await api.saveShadow(input)
       editing.value = false
       saved.value = true
     }
@@ -251,9 +247,8 @@ async function refresh(windowDays = days.value, filter = plan.value, submit = fa
     plan.value = filter
     expanded.value = -1
   } catch (err) {
-    if (isStepUpCancelled(err)) return
     const statusCode = (err as { status?: number }).status
-    error.value = isStepUpBlocked(err) ? t('stepUp.notEnabled') : l(statusCode === 409 ? 'conflict' : 'error')
+    error.value = l(statusCode === 409 ? 'conflict' : 'error')
   } finally {
     busy.value = false
   }

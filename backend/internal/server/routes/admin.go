@@ -197,10 +197,6 @@ func registerCandyProbeRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	group.GET("", candy.ProbeDashboard)
 	group.GET("/shadow", candy.ShadowHistory)
 	group.POST("/preview", candy.ProbePreview)
-	if candy.ProbeStepUp == nil {
-		return
-	}
-	group.Use(candy.ProbeStepUp)
 	group.PUT("/shadow", candy.ShadowSettings)
 	group.PUT("/policy", candy.ProbePolicy)
 	group.POST("/stop", candy.ProbeStop)
