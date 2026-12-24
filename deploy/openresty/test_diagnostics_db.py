@@ -14,6 +14,39 @@ from diagnostics_db import SCHEMA, build, carry_history, main, metrics, records,
 
 
 class SnapshotTest(unittest.TestCase):
+    def test_all_sizes_cover_compact_legacy_unmeasured_and_ambiguous_reads(self):
+        keys = ["full", "compact", "zero", "legacy", "bad", "repeat", "repeat", "failed", "dup", "ambiguous"]
+        edges = [dict(join_id=k, _at=120, status=499 if k == "failed" else 200,
+                      content_length="0-1MB", edge="HKG") for k in keys]
+        audit = dict(stage="http", method="POST", path="/responses", user_id=9)
+        app = [dict(audit, request_id=k) for k in set(keys)]
+        app.append(dict(audit, request_id="ambiguous", user_id=10))
+        diag = dict(body_progress=dict(complete=True, body_received_bytes=201234), durations_ms=dict(body_read=500))
+        app.extend([dict(join_id="full", status=200, diagnostics=diag),
+                    dict(join_id="bad", status=503, diagnostics=diag),
+                    dict(join_id="zero", status=200, upload_ms=0)])
+        app.extend(dict(join_id=k, status=200, upload_ms=400, upload_kBps=501)
+                   for k in ("compact", "repeat", "dup", "dup", "ambiguous", "failed"))
+        with tempfile.TemporaryDirectory() as root, closing(sqlite3.connect(":memory:")) as db:
+            output = Path(root) / "old.sqlite"
+            with closing(sqlite3.connect(output)) as old:
+                old.executescript(SCHEMA)
+                build(old, app, edges, b"salt", 0)
+                rows = old.execute("SELECT read_ms,kbps FROM uploads ORDER BY read_ms").fetchall()
+                self.assertEqual(rows, [(None, None), (None, None), (0, None), (400, 501), (500, 402)])
+                self.assertEqual(old.execute("SELECT count(*) FROM large").fetchone()[0], 0)
+                old.execute("INSERT INTO metadata VALUES (0,3800,?,0)", (b"salt",))
+                old.commit()
+            db.executescript(SCHEMA)
+            self.assertEqual(carry_history(db, output, 0, 4000), (0, 200, b"salt"))
+            verify_overlap(db, output, 0)
+            db.execute("UPDATE uploads SET kbps=NULL WHERE read_ms=400")
+            with self.assertRaisesRegex(ValueError, "incomplete upload"):
+                verify_overlap(db, output, 0)
+            with closing(sqlite3.connect(output)) as old:
+                old.execute("DROP TABLE uploads")
+            self.assertEqual(carry_history(db, output, 0, 4000), (0, 0, b"salt"))
+
     def test_rebuild_keeps_audit_before_seven_day_boundary(self):
         now = datetime.now(timezone.utc).replace(microsecond=0)
         boundary = now - timedelta(days=7, seconds=15)

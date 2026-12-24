@@ -18,7 +18,21 @@ export interface UploadDistribution {
   ge_60s: UploadCohort
 }
 
+export interface UploadProfile {
+  edge: string
+  size: string
+  success: number
+  zero_ms: number
+  samples: number
+  p50_mbps?: number
+  p50_read_ms?: number
+  compared_users: number
+  user_median_mbps?: number
+  users_below_1: number
+}
+
 export interface UploadTotals {
+  profiles?: UploadProfile[]
   requests: number
   success: number
   matched: number
@@ -33,6 +47,7 @@ export interface UploadTotals {
 }
 
 export interface UploadOverview {
+  upload_coverage?: { linked: number; measured: number; users: number; measured_users: number }
   large: UploadTotals
   hours: Record<string, UploadTotals>
   sizes: Record<string, number>
@@ -70,7 +85,7 @@ export interface Views {
   shapes: Record<string, Record<string, number>>
   failures: Record<string, number>
   requests: RequestTiming[]
-  users: { large: UploadTotals; stages: Stages }
+  users: { large: UploadTotals; stages: Stages; profiles?: UploadProfile[] | null }
   upstreams: { requests: number; stages: Stages }
 }
 

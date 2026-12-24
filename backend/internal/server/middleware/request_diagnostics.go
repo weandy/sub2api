@@ -35,11 +35,27 @@ func RequestDiagnostics(shape bool, largeRate float64) gin.HandlerFunc {
 		defer func() { c.Writer = original }()
 		c.Next()
 		report, keep := diag.Finish(original.Status(), ctx.Err() != nil)
+		// Retain one timing per successful upload independently of slow-event
+		// sampling. A zero millisecond read has no measurable speed.
+		id, _ := ctx.Value(ctxkey.RequestID).(string)
 		if !keep {
+			p := report.Progress
+			ms, timed := report.Durations["body_read"]
+			if original.Status() == http.StatusOK && timed && p != nil && p.Complete && p.ReceivedBytes > 0 {
+				fields := []zap.Field{
+					zap.Bool(logger.OpsSystemLogSkipField, true),
+					zap.String("join_id", id),
+					zap.Int("status", http.StatusOK),
+					zap.Int64("upload_ms", ms),
+				}
+				if ms > 0 {
+					fields = append(fields, zap.Int64("upload_kBps", p.ReceivedBytes/ms))
+				}
+				logger.L().Info("gateway.responses_upload", fields...)
+			}
 			return
 		}
 		// The scoped logger also has client-provided fields. Use the base logger.
-		id, _ := ctx.Value(ctxkey.RequestID).(string)
 		finalAccount, _ := c.Request.Context().Value(ctxkey.AccountID).(int64)
 		logger.L().Info("gateway.responses_diagnostics",
 			zap.Bool("single_send_account_verified", report.SingleSendMatches(finalAccount)),

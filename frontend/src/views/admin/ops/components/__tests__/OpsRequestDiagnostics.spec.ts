@@ -107,6 +107,30 @@ it('shows speed bands, concentration among identified requests and distinct user
   )
 })
 
+it('shows all sizes even without large requests and clears peer data on a lookup change', async () => {
+  route.query = { user_id: '123' }
+  const profile = { size: '1-5MB', edge: 'HKG', success: 8, samples: 6, zero_ms: 1, p50_mbps: 0.412,
+    p50_read_ms: 6400, compared_users: 3, user_median_mbps: 1.84, users_below_1: 1 }
+  const snapshot = { since: 1, start: 1, end: 200, until: 200 }
+  const large = { requests: 0, success: 0, timed: 0, ge_60s: 0, matched: 0, complete: 0 }
+  const overview = { ...snapshot, data: { large, sizes: { '1-5MB': 8 }, users: 0, slow_users: 0,
+    upload_coverage: { measured: 6, linked: 8, users: 4, measured_users: 4 } } }
+  fetchView.mockResolvedValueOnce(overview).mockResolvedValueOnce({ ...snapshot, data: { large, stages: {}, profiles: [profile] } })
+  const wrapper = render()
+  await flushPromises()
+  expect(wrapper.text()).toContain('4 位用户中 4 位有测速数据')
+  expect(wrapper.get('tbody tr').findAll('td').map(cell => cell.text())).toEqual(
+    ['1-5MB', 'HKG', '6 / 8', '1', '6.40 s', '0.412', '3', '1.840']
+  )
+  await wrapper.get('input').setValue('456')
+  expect(wrapper.text()).not.toContain('1.840')
+  fetchView.mockResolvedValueOnce(overview).mockResolvedValueOnce({ ...snapshot, data: { HKG: { ...large, profiles: [profile] } } })
+  await wrapper.findAll('button').find(button => button.text() === '回源节点')!.trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('1 / 3')
+  expect(wrapper.text()).not.toContain(opsDiagnostics.empty)
+})
+
 it('handles snapshots without speed measurements', async () => {
   const wrapper = render()
   await flushPromises()

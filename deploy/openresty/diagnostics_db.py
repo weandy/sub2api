@@ -22,6 +22,10 @@ SHAPE_SIZES = {"0", "0-1KB", "1-16KB", "16-256KB", "256KB-1MB", *SIZES}
 SCHEMA = """
 CREATE TABLE metadata (start INTEGER, until INTEGER, salt BLOB, parse_errors INTEGER);
 CREATE TABLE traffic (at INTEGER, size TEXT, requests INTEGER, PRIMARY KEY(at,size));
+CREATE TABLE uploads (at INTEGER, edge TEXT, size TEXT, user_tag BLOB, event_tag BLOB PRIMARY KEY,
+                      read_ms INTEGER, kbps INTEGER);
+CREATE INDEX uploads_by_time ON uploads(at);
+CREATE INDEX uploads_by_user ON uploads(user_tag,at);
 CREATE TABLE large (at INTEGER, edge TEXT, status INTEGER, user_tag BLOB, account_tag BLOB,
                     data TEXT, event_tag BLOB, speed_band INTEGER);
 CREATE INDEX by_time ON large(at);
@@ -45,6 +49,27 @@ def speed_band(diag):
     if not (0 < received < 2**63 and 0 < elapsed < 2**63):
         return None
     return sum(received >= elapsed * limit for limit in (500, 1000, 2000, 5000))
+
+
+def upload_timing(event):
+    """Full diagnostic or compact unsampled read. Speeds are decimal kB/s."""
+    if event.get("status") != 200:
+        return None, None
+    diag = event.get("diagnostics")
+    if isinstance(diag, dict):
+        p = diag.get("body_progress", {})
+        n = p.get("body_received_bytes")
+        if p.get("complete") is not True or type(n) is not int or not 0 < n < 2**63:
+            return None, None
+        ms = diag.get("durations_ms", {}).get("body_read")
+        speed = n // ms if type(ms) is int and ms > 0 else None
+    else:
+        ms, speed = event.get("upload_ms"), event.get("upload_kBps")
+    if type(ms) is int and ms == 0:
+        return 0, None
+    if type(ms) is int and 0 < ms < 2**63 and type(speed) is int and 0 <= speed < 2**63:
+        return ms, speed
+    return None, None
 
 
 def metrics(diag):
@@ -76,7 +101,7 @@ def metrics(diag):
 
 def build(db, app_events, edge_events, salt, cutoff):
     db.execute("CREATE TEMP TABLE IF NOT EXISTS linked (at INTEGER, token BLOB, PRIMARY KEY(at,token))")
-    users, accounts, diagnostics = {}, {}, {}
+    users, accounts, diagnostics, timings = {}, {}, {}, {}
     app_counts = Counter()
     orphans = []
     for event in app_events:
@@ -87,11 +112,12 @@ def build(db, app_events, edge_events, salt, cutoff):
             if event.get("component") == "http.access" and "errors" not in event:
                 once(accounts, key, tag(salt, "account", event.get("account_id")))
         diag = event.get("diagnostics")
+        key = event.get("join_id")
+        if key and (isinstance(diag, dict) or "upload_ms" in event):
+            app_counts[key] += 1
+            timings[key] = upload_timing(event)
         if not isinstance(diag, dict):
             continue
-        key = event.get("join_id")
-        if key:
-            app_counts[key] += 1
         if any(diag.get(k) in LARGE for k in ("declared_size", "wire_size", "decoded_size")):
             if not key or key in diagnostics:
                 orphans.append((event["_at"], None))
@@ -111,15 +137,21 @@ def build(db, app_events, edge_events, salt, cutoff):
         at = event["_at"]
         if at >= cutoff:
             traffic[at, size] += 1
-        if key in diagnostics:
+        if key:
             joins[key] += 1
-        if size in LARGE or key in diagnostics:
+        if size in LARGE or key in diagnostics or (status == 200 and users.get(key)):
             node = event.get("edge") or ""
-            pending.append((key, at, node if re.fullmatch("[A-Z]{3}", node) else "", status, size in LARGE))
+            pending.append((key, at, node if re.fullmatch("[A-Z]{3}", node) else "", status, size))
 
     db.executemany("INSERT INTO traffic VALUES (?,?,?)",
                    ((at, size, n) for (at, size), n in traffic.items()))
-    for key, at, edge, status, declared in pending:
+    for key, at, edge, status, size in pending:
+        token = hmac.digest(salt, ("ingress:" + key).encode(), hashlib.sha256) if key else None
+        if at >= cutoff and status == 200 and joins[key] == 1 and users.get(key) and app_counts[key] <= 1:
+            ms, speed = timings.get(key, (None, None))
+            db.execute("INSERT INTO uploads VALUES (?,?,?,?,?,?,?)", (at, edge, size, users[key], token, ms, speed))
+        if size not in LARGE and key not in diagnostics:
+            continue
         matched = diagnostics.pop(key, None) if joins[key] == 1 and app_counts[key] == 1 else None
         if matched:
             db.execute("INSERT INTO linked VALUES (?,?)", (matched[0], orphan_tag(salt, key)))
@@ -127,9 +159,8 @@ def build(db, app_events, edge_events, salt, cutoff):
             # Reconcile a late ingress with a previously retained app-only row.
             db.execute("DELETE FROM large WHERE status IS NULL AND at=? AND event_tag=?",
                        (matched[0], orphan_tag(salt, key)))
-        if at < cutoff or (not declared and not matched):
+        if at < cutoff or (size not in LARGE and not matched):
             continue
-        token = hmac.digest(salt, ("ingress:" + key).encode(), hashlib.sha256) if key else None
         db.execute("INSERT INTO large VALUES (?,?,?,?,?,?,?,?)", (
             at, edge, status, users.get(key) if matched else None,
             accounts.get(key) if matched and matched[2] else None, matched[1] if matched else None, token,
@@ -151,6 +182,10 @@ def large_columns(db):
     return {row[1] for row in db.execute("PRAGMA table_info(large)")}
 
 
+def has_uploads(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='uploads'").fetchone() is not None
+
+
 def verify_overlap(db, output, cutoff):
     if not output.exists():
         return
@@ -161,6 +196,13 @@ def verify_overlap(db, output, cutoff):
             row = db.execute("SELECT requests FROM traffic WHERE at=? AND size=?", (at, size)).fetchone()
             if not row or row[0] < n:
                 raise ValueError("incomplete ingress log overlap")
+        if has_uploads(old):
+            for token, *prior in old.execute(
+                    "SELECT event_tag,at,edge,size,user_tag,read_ms,kbps FROM uploads WHERE at>=?", (cutoff,)):
+                current = db.execute("SELECT at,edge,size,user_tag,read_ms,kbps FROM uploads WHERE event_tag=?",
+                                     (token,)).fetchone()
+                if not current or any(x is not None and x != y for x, y in zip(prior, current)):
+                    raise ValueError("incomplete upload log overlap")
         # Check the multiset of actual observations. Extra rows in the same
         # second cannot compensate for a missing timing, identity or edge.
         available = large_columns(old)
@@ -207,12 +249,15 @@ def carry_history(db, output, start, end, *, rebuild=False):
             return start, start, secrets.token_bytes(32)
         since = max(since, start)
         available = large_columns(old)
-        if rebuild or "event_tag" not in available:
+        if rebuild or "event_tag" not in available or not has_uploads(old):
             # Rebuild pre-release snapshots without reusing unverified account
             # labels. verify_overlap still protects their original observations.
             return since, since, salt
         cutoff = max(since, until - 3600)
         window = (since, cutoff)
+        db.executemany("INSERT INTO uploads VALUES (?,?,?,?,?,?,?)",
+                       old.execute("SELECT at,edge,size,user_tag,event_tag,read_ms,kbps FROM uploads "
+                                   "WHERE at>=? AND at<?", window))
         db.executemany("INSERT INTO traffic VALUES (?,?,?)",
                        old.execute("SELECT at,size,requests FROM traffic WHERE at>=? AND at<?", window))
         band = "speed_band" if "speed_band" in available else "NULL"

@@ -80,6 +80,7 @@ type uploadTotals struct {
 	Slow120    int                 `json:"ge_120s"`
 	Stalled    int                 `json:"gap_ge_5s"`
 	Upload     *uploadDistribution `json:"upload,omitempty"`
+	Profiles   []uploadProfile     `json:"profiles,omitempty"`
 }
 
 // Only counts leave the aggregation. Unknown users contribute to the request
@@ -328,6 +329,7 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 	}
 	query := "SELECT at,edge,status,user_tag,data," + band + " FROM large WHERE at>=? AND at<?"
 	args := []any{start, end}
+	var targetTag []byte
 	if view == "requests" {
 		query += " AND status IS NOT NULL"
 	}
@@ -342,7 +344,8 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 		mac := hmac.New(sha256.New, salt)
 		mac.Write([]byte(kind + ":" + strconv.FormatInt(target, 10)))
 		query += " AND " + kind + "_tag=?"
-		args = append(args, mac.Sum(nil))
+		targetTag = mac.Sum(nil)
+		args = append(args, targetTag)
 	}
 	query += " ORDER BY at DESC, rowid DESC"
 	if view == "requests" {
@@ -354,6 +357,9 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 	}
 	defer rows.Close()
 	result.Data, err = projectDiagnostics(rows, view, result.Data, restricted)
+	if err == nil && !result.Outside && (view == "users" || view == "edges" || view == "overview") {
+		err = addUploadProfiles(ctx, conn, &result, view, targetTag)
+	}
 	return &result, err
 }
 

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatDateTimeLocalInput, parseDateTimeLocalInput } from '@/utils/format'
-import { getDiagnostics, type DiagnosticSnapshot, type RequestTiming, type Stages, type UploadOverview, type UploadTotals, type Views } from '@/api/admin/opsDiagnostics'
+import { getDiagnostics, type DiagnosticSnapshot, type RequestTiming, type Stages, type UploadOverview, type UploadProfile, type UploadTotals, type Views } from '@/api/admin/opsDiagnostics'
 
 type LookupMode = 'users' | 'upstreams'
 const props = defineProps<{ initialLookup?: { mode: LookupMode; id: string } }>()
@@ -41,6 +41,7 @@ const mode = ref<LookupMode>(props.initialLookup?.mode ?? 'users')
 const target = ref(props.initialLookup?.id ?? '')
 const submitted = ref(!!props.initialLookup)
 const lookupCount = ref<number>()
+const userProfiles = ref<UploadProfile[]>([])
 const lookupError = ref(false)
 const stageNames = ['body_read', 'body_decode', 'body_parse', 'auth', 'security_audit', 'user_wait', 'account_wait', 'scheduler', 'write', 'wait_header', 'output', 'body_max_gap_ms', 'tail_wait_ms']
 const stageRows = computed(() => stageNames.filter(name => stages.value[name]))
@@ -50,11 +51,16 @@ const ms = (v?: number) => v == null ? '—' : v >= 1000 ? (v / 1000).toFixed(2)
 const percent = (n: number, total: number) => total ? (100 * n / total).toFixed(1) + '%' : '—'
 const totalRequests = computed(() => Object.values(overview.value?.sizes ?? {}).reduce((sum, n) => sum + n, 0))
 const groups = computed(() => tab.value === 'edges'
-  ? Object.entries(edges.value).map(([key, row]) => ({ key, name: key === 'unmarked' ? label('unmarked') : key, row }))
+  ? Object.entries(edges.value).filter(([, row]) => row.requests > 0).map(([key, row]) => ({ key, name: key === 'unmarked' ? label('unmarked') : key, row }))
   : Object.entries(overview.value?.hours || {}).reverse().map(([key, row]) => ({ key, name: time(Number(key)), row })))
 const phaseKeys = ['incomplete', 'disconnected_after_upload', 'after_upload', 'unknown']
 const codes = computed(() => Object.keys(failures.value).filter(k => /^\d{3}$/.test(k)))
 const sizes = ['0', '0-1MB', '1-5MB', '5-10MB', '10-20MB', '>20MB', 'unknown']
+const profiles = computed(() => {
+  const rows = tab.value === 'lookup' ? [...userProfiles.value] : Object.values(edges.value).flatMap(row => row.profiles ?? [])
+  return rows.sort((a, b) => sizes.indexOf(a.size) - sizes.indexOf(b.size) || a.edge.localeCompare(b.edge))
+})
+const speed = (v?: number) => v == null ? '—' : v < 0.001 ? '< 0.001' : v.toFixed(3)
 const cards = computed(() => {
   const data = overview.value
   if (!data) return []
@@ -98,6 +104,7 @@ function applyCustomRange() {
 
 function clearLookup() {
   lookupCount.value = undefined
+  userProfiles.value = []
   lookupError.value = false
   stages.value = {}
 }
@@ -152,6 +159,7 @@ async function load(retry = true) {
           const result = await read(mode.value, { ...params, [filter]: target.value })
           if (signal.aborted) return
           stages.value = result.stages
+          if ('large' in result) userProfiles.value = result.profiles ?? []
           lookupCount.value = 'large' in result ? result.large.requests : result.requests
         }
         break
@@ -236,6 +244,9 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="card min-w-0 p-4 sm:p-6">
+        <p v-if="overview.upload_coverage" class="hint mb-3">
+          {{ t('opsDiagnostics.allCoverage', { ...overview.upload_coverage }) }}
+        </p>
         <div class="flex flex-wrap gap-1 border-b border-gray-200 pb-2 dark:border-dark-700">
           <button v-for="item in tabs" :key="item" type="button" class="rounded-lg px-3 py-1.5 text-sm font-medium"
             :aria-pressed="tab === item" :class="tab === item ? 'bg-primary-100 text-primary-700 dark:bg-primary-900/40 dark:text-primary-300' : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-dark-700'"
@@ -252,6 +263,31 @@ onBeforeUnmount(() => {
             <p v-if="lookupError" class="w-full text-amber-600">{{ label('lookupError') }}</p>
             <p v-if="lookupCount !== undefined" class="hint w-full">{{ t('opsDiagnostics.count', { n: lookupCount }) }} · {{ label('limited') }}</p>
           </form>
+          <template v-if="!loading && (tab === 'edges' || tab === 'lookup') && profiles.length">
+            <h3 class="mb-2 font-semibold">{{ label(tab === 'lookup' ? 'userSizes' : 'edgeSizes') }}</h3>
+            <table>
+              <thead><tr>
+                <th>{{ label('sizeBucket') }}</th><th>{{ label('node') }}</th>
+                <th>{{ label('profileCoverage') }}</th><th>{{ label('zeroMs') }}</th>
+                <th>{{ label('medianRead') }}</th><th>{{ label('medianSpeed') }}</th>
+                <th>{{ label(tab === 'lookup' ? 'peerUsers' : 'measuredUsers') }}</th>
+                <th>{{ label(tab === 'lookup' ? 'peerMedian' : 'nodeMedian') }}</th>
+                <th v-if="tab === 'edges'">{{ label('slowMedians') }}</th>
+              </tr></thead>
+              <tbody><tr v-for="row in profiles" :key="row.edge + row.size">
+                <td>{{ row.size === 'unknown' ? label('sizeUnknown') : row.size }}</td>
+                <td>{{ row.edge === 'unmarked' ? label('unmarked') : row.edge }}</td>
+                <td>{{ row.samples }} / {{ row.success }}</td><td>{{ row.zero_ms }}</td>
+                <td>{{ ms(row.p50_read_ms) }}</td><td>{{ speed(row.p50_mbps) }}</td>
+                <td>{{ row.compared_users }}</td>
+                <td>{{ speed(row.user_median_mbps) }}</td>
+                <td v-if="tab === 'edges'">{{ row.users_below_1 }} / {{ row.compared_users }}</td>
+              </tr></tbody>
+            </table>
+            <p class="hint mt-2">{{ label('profileHint') }}</p>
+            <p class="hint mb-5">{{ label(tab === 'lookup' ? 'peerHint' : 'nodeHint') }}</p>
+            <h3 v-if="tab === 'lookup' && stageRows.length" class="mb-2 font-semibold">{{ label('largeStages') }}</h3>
+          </template>
           <p v-if="loading" class="hint mt-4" role="status">{{ label('loading') }}</p>
           <template v-else-if="tab === 'stages' || (tab === 'lookup' && lookupCount !== undefined)">
             <table v-if="stageRows.length">
@@ -277,8 +313,8 @@ onBeforeUnmount(() => {
                 <td>{{ ms(stages[name].max) }}</td>
               </tr></tbody>
             </table>
-            <p v-else>{{ label('empty') }}</p>
-            <p class="hint mt-2">{{ label('stageHint') }}</p>
+            <p v-else-if="tab === 'stages' || !profiles.length">{{ label('empty') }}</p>
+            <p v-if="stageRows.length" class="hint mt-2">{{ label('stageHint') }}</p>
           </template>
           <template v-else-if="tab === 'speed'">
             <template v-if="upload">
@@ -357,7 +393,7 @@ onBeforeUnmount(() => {
                 <td>{{ row.ge_30s }}</td><td>{{ row.ge_60s }}</td><td>{{ row.ge_120s }}</td><td>{{ row.gap_ge_5s }}</td>
               </tr></tbody>
             </table>
-            <p v-else>{{ label('empty') }}</p>
+            <p v-else-if="tab === 'hoursTab' || !profiles.length">{{ label('empty') }}</p>
           </template>
           <div v-else-if="tab === 'failures'">
             <p class="mb-3 font-medium">{{ label('failureCount') }} · {{ totals.requests - totals.success }}</p>

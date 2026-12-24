@@ -115,6 +115,66 @@ func TestOpsDiagnosticsScopeAndCoverage(t *testing.T) {
 	require.NotContains(t, string(data), `"p50":90`)
 }
 
+func TestOpsDiagnosticsAllSizes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profiles.sqlite")
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	defer db.Close()
+	_, err = db.Exec(`
+		CREATE TABLE metadata(start,until,salt,parse_errors);
+		INSERT INTO metadata VALUES(0,900,'test',0);
+		CREATE TABLE traffic(at,size,requests);
+		CREATE TABLE large(at,edge,status,user_tag,account_tag,data);
+		CREATE TABLE uploads(at,edge,size,user_tag,read_ms,kbps);
+		INSERT INTO uploads VALUES
+		 (10,'HKG','1-5MB','peer1',500,4000),
+		 (11,'HKG','1-5MB','peer1',600,4000),
+		 (12,'HKG','1-5MB','peer1',700,4000),
+		 (13,'HKG','1-5MB','peer2',1000,2000),
+		 (14,'LAX','1-5MB','peer3',1200,1500),
+		 (300,'HKG','1-5MB','outside',1500,900);`)
+	require.NoError(t, err)
+	h := hmac.New(sha256.New, []byte("test"))
+	h.Write([]byte("user:3"))
+	for i := 0; i < 5; i++ {
+		_, err = db.Exec("INSERT INTO uploads VALUES(20,'HKG','1-5MB',?,5010,?)", h.Sum(nil), 411+i)
+		require.NoError(t, err)
+	}
+	_, err = db.Exec("INSERT INTO uploads VALUES(21,'HKG','1-5MB',?,0,NULL),(22,'HKG','1-5MB',?,NULL,NULL)", h.Sum(nil), h.Sum(nil))
+	require.NoError(t, err)
+	read := func(ctx context.Context, view string) any {
+		report, err := readDiagnostics(ctx, path, view, 0, 300, 3, false)
+		require.NoError(t, err)
+		raw, err := json.Marshal(report)
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), "peer1")
+		return report.Data
+	}
+	ctx := context.Background()
+	coverage := read(ctx, "overview").(map[string]any)["upload_coverage"]
+	require.Equal(t, map[string]int{"linked": 12, "measured": 10, "users": 4, "measured_users": 4}, coverage)
+	profiles := read(ctx, "users").(map[string]any)["profiles"].([]uploadProfile)
+	require.Len(t, profiles, 1)
+	p := profiles[0]
+	require.Equal(t, 7, p.Success)
+	require.Equal(t, 1, p.ZeroMS)
+	require.Equal(t, 5, p.Samples)
+	require.Equal(t, 0.413, *p.Speed)
+	require.Equal(t, 2, p.ComparedUsers)
+	require.Equal(t, 3.0, *p.UserMedian)
+	edge := read(ctx, "edges").(map[string]*uploadTotals)["HKG"]
+	require.Zero(t, edge.Requests)
+	require.Equal(t, 2.0, *edge.Profiles[0].UserMedian)
+	require.Equal(t, 1, edge.Profiles[0].BelowOne)
+	restricted := adminaccess.WithPrincipal(ctx, &adminaccess.Principal{Policy: adminaccess.Policy{GlobalPermissions: []string{"ops.diagnostics.users.read"}}})
+	limited := read(restricted, "users").(map[string]any)["profiles"].([]uploadProfile)[0]
+	require.Empty(t, limited.Edge)
+	require.Nil(t, limited.UserMedian)
+	require.Equal(t, 0.4, *limited.Speed)
+	require.Equal(t, 5000.0, *limited.ReadMS)
+	require.Empty(t, read(restricted, "edges"))
+}
+
 func TestOpsDiagnosticsUploadDistribution(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "snapshot.sqlite")
 	db, err := sql.Open("sqlite", path)

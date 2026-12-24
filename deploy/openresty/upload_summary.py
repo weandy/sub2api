@@ -20,7 +20,7 @@ def records(paths, start, end, app, errors, *, include_access=False):
         with (gzip.open if path.suffix == ".gz" else open)(path, "rb") as stream:
             for line in stream:
                 if app and b"gateway.responses_diagnostics" not in line and b"security_audit.gateway_check_start" not in line:
-                    if not include_access or b"http.access" not in line:
+                    if not include_access or (b"http.access" not in line and b"gateway.responses_upload" not in line):
                         continue
                 try:
                     event = json.loads(line[line.index(b"{"):])
