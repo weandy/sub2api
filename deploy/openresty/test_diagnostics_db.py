@@ -81,6 +81,31 @@ class SnapshotTest(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "incomplete upload"):
                             verify_overlap(db, previous, cutoff)
 
+    def test_large_stream_identity_survives_upgrade_and_non_200(self):
+        audit = dict(stage="http", method="POST", path="/responses", user_id=9, request_id="long", _at=3500)
+        timing = dict(join_id="long", status=200, _at=7250, diagnostics={
+            "wire_size": "10-20MB", "body_progress": {"complete": True, "body_received_bytes": 11000000},
+            "durations_ms": {"body_read": 5000}})
+        for status, legacy in [(200, True), (499, False), (200, False)]:
+            edge = dict(join_id="long", status=status, content_length="10-20MB", edge="HKG", _at=7250)
+            with tempfile.TemporaryDirectory() as root:
+                previous = Path(root) / "old.sqlite"
+                with closing(sqlite3.connect(previous)) as old:
+                    old.executescript(SCHEMA)
+                    old.execute("INSERT INTO metadata VALUES (0,10800,?,0)", (b"salt",))
+                    build(old, [audit, timing], [edge], b"salt", 6900)
+                    old.execute("DROP TABLE upload_window")
+                    if legacy:
+                        old.execute("DROP TABLE uploads")
+                    old.commit()
+                with closing(sqlite3.connect(":memory:")) as db:
+                    db.executescript(SCHEMA)
+                    _, cutoff, salt = carry_history(db, previous, 0, 11100)
+                    build(db, [timing], [edge], salt, cutoff)
+                    verify_overlap(db, previous, cutoff)
+                    self.assertEqual(db.execute("SELECT user_tag FROM large").fetchone(), (tag(salt, "user", 9),))
+                    self.assertEqual(db.execute("SELECT count(*) FROM uploads").fetchone(), (int(status == 200),))
+
     def test_rebuild_keeps_audit_before_seven_day_boundary(self):
         now = datetime.now(timezone.utc).replace(microsecond=0)
         boundary = now - timedelta(days=7, seconds=15)

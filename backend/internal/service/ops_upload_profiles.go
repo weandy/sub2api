@@ -78,10 +78,15 @@ func addUploadProfiles(ctx context.Context, conn *sql.Conn, result *DiagnosticsR
 	}
 	principal := adminaccess.RestrictedFromContext(ctx)
 	restricted := principal != nil
-	var since int64
+	since := result.Since
 	var compactSince sql.NullInt64
-	if err := conn.QueryRowContext(ctx, "SELECT since,compact_since FROM upload_window").Scan(&since, &compactSince); err != nil {
+	if err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='upload_window')").Scan(&available); err != nil {
 		return err
+	}
+	if available {
+		if err := conn.QueryRowContext(ctx, "SELECT since,compact_since FROM upload_window").Scan(&since, &compactSince); err != nil && err != sql.ErrNoRows {
+			return err
+		}
 	}
 	if view == "overview" {
 		if restricted {

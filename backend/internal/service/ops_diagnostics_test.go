@@ -175,6 +175,9 @@ func TestOpsDiagnosticsAllSizes(t *testing.T) {
 	require.Equal(t, 0.4, *limited.Speed)
 	require.Equal(t, 5000.0, *limited.ReadMS)
 	require.Empty(t, read(restricted, "edges"))
+	_, err = db.Exec("DROP TABLE upload_window")
+	require.NoError(t, err)
+	require.NotEmpty(t, read(ctx, "users").(map[string]any)["profiles"])
 	for _, change := range []string{"size='unknown'", "size='1-5MB',edge=''"} {
 		_, err = db.Exec("UPDATE uploads SET " + change)
 		require.NoError(t, err)

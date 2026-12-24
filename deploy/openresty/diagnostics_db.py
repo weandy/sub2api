@@ -29,6 +29,7 @@ CREATE INDEX uploads_by_user ON uploads(user_tag,at);
 CREATE INDEX uploads_by_group ON uploads(edge,size,at);
 CREATE TABLE upload_window (since INTEGER, compact_since INTEGER);
 CREATE TEMP TABLE prior_uploads (token BLOB PRIMARY KEY, at INTEGER, edge TEXT, size TEXT, user_tag BLOB);
+CREATE TEMP TABLE prior_large (token BLOB PRIMARY KEY, at INTEGER, edge TEXT, status INTEGER, user_tag BLOB);
 CREATE TABLE large (at INTEGER, edge TEXT, status INTEGER, user_tag BLOB, account_tag BLOB,
                     data TEXT, event_tag BLOB, speed_band INTEGER);
 CREATE INDEX by_time ON large(at);
@@ -156,15 +157,19 @@ def build(db, app_events, edge_events, salt, cutoff):
     for key, at, edge, status, size in pending:
         token = hmac.digest(salt, ("ingress:" + key).encode(), hashlib.sha256) if key else None
         user = users.get(key)
-        eligible = at >= cutoff and status == 200 and joins[key] == 1 and app_counts[key] <= 1
+        eligible = at >= cutoff and key and joins[key] == 1 and app_counts[key] <= 1
         if eligible and key not in users:
             # A long stream can outlive the audit lookback. Reuse a verified
             # identity only on the same ingress, never on conflicting audits.
             prior = db.execute("SELECT user_tag FROM prior_uploads WHERE token=? AND at=? AND edge=? AND size=?",
                                (token, at, edge, size)).fetchone()
+            if not prior and key in diagnostics and app_counts[key] == 1:
+                # Pre-upgrade and non-200 rows exist only in the large table.
+                prior = db.execute("SELECT user_tag FROM prior_large WHERE token=? AND at=? AND edge=? AND status=?",
+                                   (token, at, edge, status)).fetchone()
             if prior:
                 user = prior[0]
-        if eligible and user:
+        if eligible and status == 200 and user:
             ms, speed = timings.get(key, (None, None))
             db.execute("INSERT INTO uploads VALUES (?,?,?,?,?,?,?)", (at, edge, size, user, token, ms, speed))
         if size not in LARGE and key not in diagnostics:
@@ -274,10 +279,15 @@ def carry_history(db, output, start, end, *, rebuild=False):
             return since, since, salt
         cutoff = max(since, until - 3600)
         window = (since, cutoff)
+        db.executemany("INSERT INTO prior_large VALUES (?,?,?,?,?)",
+                       old.execute("SELECT event_tag,at,edge,status,user_tag FROM large WHERE at>=? "
+                                   "AND event_tag IS NOT NULL AND user_tag IS NOT NULL AND status IS NOT NULL",
+                                   (cutoff,)))
         if has_uploads(old):
-            coverage = old.execute("SELECT since,compact_since FROM upload_window").fetchone()
-            if coverage:
-                db.execute("UPDATE upload_window SET since=?,compact_since=?", (max(since, coverage[0]), coverage[1]))
+            if old.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='upload_window'").fetchone():
+                coverage = old.execute("SELECT since,compact_since FROM upload_window").fetchone()
+                if coverage:
+                    db.execute("UPDATE upload_window SET since=?,compact_since=?", (max(since, coverage[0]), coverage[1]))
             db.executemany("INSERT INTO uploads VALUES (?,?,?,?,?,?,?)",
                            old.execute("SELECT at,edge,size,user_tag,event_tag,read_ms,kbps FROM uploads "
                                        "WHERE at>=? AND at<?", window))
