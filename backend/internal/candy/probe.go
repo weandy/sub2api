@@ -15,16 +15,19 @@ type ProbeResolver interface {
 }
 
 type ProbeRoute struct {
+	AccountUpdatedAt             time.Time
 	Mapped, Fingerprint, Blocked string
 	RequestIDHeader              string
 	CredentialMatches            func(issuer, subject string) bool
 	VerifiedAt                   *time.Time
 	Check                        func(context.Context, *sql.Tx) bool
+	CheckSnapshot                func(context.Context, *sql.Tx) bool
 	Send                         func(ctx context.Context, correlation string) (ProbeResult, string)
 	Release                      func()
 }
 
 type Probes struct {
+	Shadow Shadow
 	db     *sql.DB
 	routes ProbeResolver
 }
@@ -173,6 +176,10 @@ func (s *Probes) Preflight(ctx context.Context, account int64, cfg ProbeSettings
 }
 
 func (t *probeTx) check(account int64, cfg ProbeSettings, route ProbeRoute) (Preflight, error) {
+	return t.checkGrant(account, cfg, route, " FOR SHARE")
+}
+
+func (t *probeTx) checkGrant(account int64, cfg ProbeSettings, route ProbeRoute, lock string) (Preflight, error) {
 	p := Preflight{Preview: Preview{Binding: cfg.Binding, Mapped: route.Mapped, Blocked: route.Blocked}, Route: route.Fingerprint,
 		RequestIDHeader: route.RequestIDHeader, VerifiedAt: route.VerifiedAt}
 	if p.Blocked != "" {
@@ -187,7 +194,7 @@ func (t *probeTx) check(account int64, cfg ProbeSettings, route ProbeRoute) (Pre
 	var feed time.Time
 	var verified *time.Time
 	err := t.row(`SELECT route_hash,issuer,subject_ref,price_version,cap_micros,valid_until,feed_until,revoked,verified_account_at
- FROM candy_probe_grants WHERE account_id=$1 AND binding=$2 FOR SHARE`, account, cfg.Binding).
+ FROM candy_probe_grants WHERE account_id=$1 AND binding=$2`+lock, account, cfg.Binding).
 		Scan(&fingerprint, &p.Issuer, &p.subject, &p.Version, &p.Reserve, &p.Until, &feed, &revoked, &verified)
 	if errors.Is(err, sql.ErrNoRows) {
 		p.Blocked = "grant_missing"

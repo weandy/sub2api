@@ -25,6 +25,7 @@ type feedMessage struct {
 	Grant   *grantMessage   `json:"grant"`
 	Revoke  *revocation     `json:"revoke"`
 	Receipt *receiptMessage `json:"receipt"`
+	Supply  *supplyMessage  `json:"supply,omitempty"`
 }
 
 type revocation struct {
@@ -145,6 +146,10 @@ func ImportProbeFeed(ctx context.Context, db *sql.DB, scope FeedScope, raw []byt
 	}
 	var kind, binding string
 	switch {
+	case m.Supply != nil && m.Grant == nil && m.Revoke == nil && m.Receipt == nil:
+		kind = "supply"
+	case m.Supply != nil:
+		return ErrInvalid
 	case m.Grant != nil && m.Revoke == nil && m.Receipt == nil:
 		kind, binding = "grant", m.Grant.Binding
 	case m.Revoke != nil && m.Grant == nil && m.Receipt == nil:
@@ -173,6 +178,8 @@ func ImportProbeFeed(ctx context.Context, db *sql.DB, scope FeedScope, raw []byt
 		}
 		var receipt int64
 		switch kind {
+		case "supply":
+			err = t.importSupply(scope, *m.Supply)
 		case "grant":
 			err = t.applyGrant(scope, *m.Grant)
 		case "revoke":

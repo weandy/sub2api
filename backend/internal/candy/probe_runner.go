@@ -325,6 +325,11 @@ func (s *Probes) Start() func() {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		s.runShadow(ctx)
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
 		workers := make(chan struct{}, 3)
