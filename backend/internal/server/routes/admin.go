@@ -219,6 +219,11 @@ func registerAdminAPIKeyRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 func registerOpsRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	ops := admin.Group("/ops")
 	{
+		diagnostics := ops.Group("/diagnostics")
+		for _, view := range []string{"overview", "body-sizes", "stages", "edges", "upstreams", "shapes", "failures", "requests", "users"} {
+			diagnostics.GET("/"+view, h.Admin.Ops.RequestDiagnostics(view))
+		}
+
 		// Realtime ops signals
 		ops.GET("/concurrency", h.Admin.Ops.GetConcurrencyStats)
 		ops.GET("/user-concurrency", h.Admin.Ops.GetUserConcurrencyStats)

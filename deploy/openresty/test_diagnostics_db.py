@@ -1,0 +1,67 @@
+import gzip
+import json
+import os
+import sqlite3
+import tempfile
+import unittest
+from collections import Counter
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+
+from diagnostics_db import SCHEMA, build, carry_history, metrics, records, tag
+
+
+class SnapshotTest(unittest.TestCase):
+    def test_join_and_redaction(self):
+        diag = {"decoded_size": ">20MB", "body_progress": {"complete": True},
+                "durations_ms": {"body_read": 32000, "auth": 3},
+                "sends": 1, "attempts": [{"write_ms": 42, "wait_header_ms": 140}],
+                "shape_status": "ok", "shape": {"text": {"bytes": "1-5MB"},
+                "private": {"bytes": "1-5MB"}}, "body": "private"}
+        audit = dict(method="POST", path="/v1/responses", request_id="unique")
+        app = [dict(audit, stage="http", user_id=17), dict(audit, component="http.access", account_id=31)]
+        app.extend(dict(join_id=k, diagnostics=diag, _at=120) for k in
+                   ("unique", "ambiguous", "duplicated", "duplicated", "missing"))
+        edge = [dict(join_id="unique", content_length="unknown", status=499, _at=120, edge="LAX")]
+        edge.extend(dict(join_id=k, content_length="10-20MB", status=499, _at=120)
+                    for k in ("", "ambiguous", "ambiguous", "duplicated"))
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript(SCHEMA)
+            self.assertEqual(build(db, app, edge, b"salt", 100), 5)
+            self.assertEqual(db.execute("SELECT count(status),count(data),count(*) FROM large").fetchone(), (5, 3, 7))
+            user, account, raw = db.execute("SELECT user_tag,account_tag,data FROM large WHERE edge='LAX'").fetchone()
+            self.assertEqual(user, tag(b"salt", "user", 17))
+            self.assertEqual(account, tag(b"salt", "account", 31))
+            self.assertNotIn("private", raw)
+            self.assertEqual(json.loads(raw)["write"], 42)
+            self.assertNotIn("write", json.loads(metrics(dict(diag, sends=2))))
+
+    def test_rotation_and_incremental_window(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "sub2api.log.gz"
+            stamp = "2026-12-24T09:45:00Z"
+            with gzip.open(path, "wt") as stream:
+                event = {"component": "http.access"}
+                stream.write(stamp + " INFO " + json.dumps(event) + "\n")
+                stream.write(json.dumps(dict(event, time=stamp)) + "\n")
+            start = datetime(2026, 12, 24, 9, tzinfo=timezone.utc)
+            os.utime(path, (start.timestamp(), start.timestamp()))
+            errors = Counter()
+            rows = list(records([path], start, start.replace(hour=10), True, errors, include_access=True))
+            self.assertFalse(errors)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["_at"], rows[1]["_at"])
+            output = Path(root) / "history.sqlite"
+            with closing(sqlite3.connect(output)) as db:
+                db.executescript(SCHEMA)
+                db.executescript("""
+                    INSERT INTO metadata VALUES (0,7200,'salt',0);
+                    INSERT INTO traffic VALUES (1,'unknown',1),(200,'>20MB',1),(3600,'>20MB',2);
+                    INSERT INTO large VALUES (200,'LAX',499,NULL,NULL,NULL);
+                """)
+            with closing(sqlite3.connect(":memory:")) as db:
+                db.executescript(SCHEMA)
+                self.assertEqual(carry_history(db, output, 100, 7800), (100, 3600, "salt"))
+                self.assertEqual(db.execute("SELECT at FROM traffic").fetchall(), [(200,)])
+                self.assertEqual(db.execute("SELECT at FROM large").fetchall(), [(200,)])

@@ -294,6 +294,30 @@ export default {
       "label": "Delete promotion codes",
       "category": "Finance"
     },
+    "ops_ddiagnostics_dread": {
+      "label": "Read site-wide request timing and failure summaries",
+      "category": "Monitoring"
+    },
+    "ops_ddiagnostics_dedges_dread": {
+      "label": "Read site-wide edge statistics",
+      "category": "Monitoring"
+    },
+    "ops_ddiagnostics_dshapes_dread": {
+      "label": "Read site-wide request shape distributions",
+      "category": "Monitoring"
+    },
+    "ops_ddiagnostics_ddetails_dread": {
+      "label": "Read individual request timings (sensitive)",
+      "category": "Monitoring"
+    },
+    "ops_ddiagnostics_dusers_dread": {
+      "label": "Look up request timing by user (sensitive)",
+      "category": "Monitoring"
+    },
+    "accounts_ddiagnostics_dread": {
+      "label": "Read upstream timings for authorized accounts",
+      "category": "Monitoring"
+    },
     "ops_dread": {
       "label": "Read site-wide operational metrics",
       "category": "Monitoring"

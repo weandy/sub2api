@@ -294,6 +294,30 @@ export default {
       "label": "删除优惠码",
       "category": "财务"
     },
+    "ops_ddiagnostics_dread": {
+      "label": "读取全站请求链路汇总与失败阶段",
+      "category": "监控"
+    },
+    "ops_ddiagnostics_dedges_dread": {
+      "label": "读取全站回源节点汇总",
+      "category": "监控"
+    },
+    "ops_ddiagnostics_dshapes_dread": {
+      "label": "读取全站匿名请求结构分布",
+      "category": "监控"
+    },
+    "ops_ddiagnostics_ddetails_dread": {
+      "label": "读取单次请求计时（敏感）",
+      "category": "监控"
+    },
+    "ops_ddiagnostics_dusers_dread": {
+      "label": "按用户查询请求链路汇总（敏感）",
+      "category": "监控"
+    },
+    "accounts_ddiagnostics_dread": {
+      "label": "读取授权账户的上游请求计时",
+      "category": "监控"
+    },
     "ops_dread": {
       "label": "读取全站运维指标",
       "category": "监控"

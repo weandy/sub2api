@@ -13,14 +13,15 @@ ROUTES = {"/v1/responses", "/responses", "/backend-api/codex/responses"}
 THRESHOLDS = (30, 60, 90, 120)
 
 
-def records(paths, start, end, app, errors):
+def records(paths, start, end, app, errors, *, include_access=False):
     for path in paths:
         if not path.is_file() or path.stat().st_mtime < start.timestamp():
             continue
         with (gzip.open if path.suffix == ".gz" else open)(path, "rb") as stream:
             for line in stream:
                 if app and b"gateway.responses_diagnostics" not in line and b"security_audit.gateway_check_start" not in line:
-                    continue
+                    if not include_access or b"http.access" not in line:
+                        continue
                 try:
                     event = json.loads(line[line.index(b"{"):])
                     if app:
@@ -29,6 +30,7 @@ def records(paths, start, end, app, errors):
                         stamp = event["timestamp"]
                     at = datetime.fromisoformat(stamp)
                     if start <= at < end:
+                        event["_at"] = int(at.timestamp())
                         yield event
                 except (KeyError, TypeError, ValueError):
                     errors["app" if app else "edge"] += 1

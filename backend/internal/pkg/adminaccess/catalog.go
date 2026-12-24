@@ -20,6 +20,12 @@ type permissionDefinition struct {
 // 接口按方法和 Gin 完整路径精确登记；新增接口不会继承同目录权限。
 // 全站权限与账户规则独立，选中分组绝不会隐式授予全站操作。
 var definitions = []permissionDefinition{
+	{Permission{"ops.diagnostics.read", "读取全站请求链路汇总与失败阶段", "监控", "global"}, []string{"GET /ops/diagnostics/overview", "GET /ops/diagnostics/body-sizes", "GET /ops/diagnostics/stages", "GET /ops/diagnostics/failures"}},
+	{Permission{"ops.diagnostics.edges.read", "读取全站回源节点汇总", "监控", "global"}, []string{"GET /ops/diagnostics/edges"}},
+	{Permission{"ops.diagnostics.shapes.read", "读取全站匿名请求结构分布", "监控", "global"}, []string{"GET /ops/diagnostics/shapes"}},
+	{Permission{"ops.diagnostics.details.read", "读取单次请求计时（敏感）", "监控", "global"}, []string{"GET /ops/diagnostics/requests"}},
+	{Permission{"ops.diagnostics.users.read", "按用户查询请求链路汇总（敏感）", "监控", "global"}, []string{"GET /ops/diagnostics/users"}},
+	{Permission{"accounts.diagnostics.read", "读取授权账户的上游请求计时", "监控", "account"}, []string{"GET /ops/diagnostics/upstreams"}},
 	{Permission{"accounts.identity.read", "读取账户邮箱、套餐及创建时间（不含令牌）", "账户", "account"}, []string{"GET /accounts/:id"}},
 	{Permission{"accounts.usage.read", "读取及主动刷新授权账户额度与快照", "账户", "account"}, []string{"GET /accounts/:id/usage", "POST /accounts/usage/batch"}},
 	{Permission{"accounts.stats.read", "读取账户用量与费用统计", "账户", "account"}, []string{"GET /accounts/:id/today-stats", "POST /accounts/today-stats/batch", "GET /accounts/:id/stats"}},

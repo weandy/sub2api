@@ -84,6 +84,14 @@
         />
       </div>
 
+      <OpsRequestDiagnostics
+        v-if="opsEnabled && hasLoadedOnce && !isFullscreen"
+        :refresh-token="dashboardRefreshToken"
+        :time-range="timeRange"
+        :start="customStartTime"
+        :end="customEndTime"
+      />
+
       <!-- Row: Token Stats -->
       <div v-if="opsEnabled && showOpenAITokenStats && !(loading && !hasLoadedOnce)" class="grid grid-cols-1 gap-6">
         <OpsOpenAITokenStatsCard
@@ -165,6 +173,7 @@ import OpsErrorDistributionChart from './components/OpsErrorDistributionChart.vu
 import OpsErrorDetailsModal from './components/OpsErrorDetailsModal.vue'
 import OpsErrorTrendChart from './components/OpsErrorTrendChart.vue'
 import OpsLatencyChart from './components/OpsLatencyChart.vue'
+import OpsRequestDiagnostics from './components/OpsRequestDiagnostics.vue'
 import OpsThroughputTrendChart from './components/OpsThroughputTrendChart.vue'
 import OpsSwitchRateTrendChart from './components/OpsSwitchRateTrendChart.vue'
 import OpsAlertEventsCard from './components/OpsAlertEventsCard.vue'

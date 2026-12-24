@@ -1,0 +1,65 @@
+import { apiClient } from '../client'
+
+export interface UploadTotals {
+  requests: number
+  success: number
+  matched: number
+  complete: number
+  incomplete: number
+  timed: number
+  ge_30s: number
+  ge_60s: number
+  ge_120s: number
+  gap_ge_5s: number
+}
+
+export interface UploadOverview {
+  large: UploadTotals
+  hours: Record<string, UploadTotals>
+  sizes: Record<string, number>
+  users: number
+  slow_users: number
+  user_matched: number
+  unmatched_app: number
+}
+
+export interface DiagnosticSnapshot<T> {
+  since: number
+  until: number
+  parse_errors?: number
+  partial: boolean
+  outside: boolean
+  data: T
+}
+
+export interface RequestTiming {
+  at: number
+  status: number
+  complete: boolean | null
+  ratio: number | null
+  metrics: Record<string, number> | null
+}
+
+export type Stages = Record<string, { n: number; p50: number; p95: number; max: number }>
+interface Views {
+  overview: UploadOverview
+  'body-sizes': Record<string, number>
+  stages: Stages
+  edges: Record<string, UploadTotals>
+  shapes: Record<string, Record<string, number>>
+  failures: Record<string, number>
+  requests: RequestTiming[]
+  users: { large: UploadTotals; stages: Stages }
+  upstreams: { requests: number; stages: Stages }
+}
+
+export async function getDiagnostics<K extends keyof Views>(
+  view: K,
+  params: Record<string, string>,
+  signal: AbortSignal
+): Promise<DiagnosticSnapshot<Views[K]>> {
+  const { data } = await apiClient.get<DiagnosticSnapshot<Views[K]>>(
+    '/admin/ops/diagnostics/' + view, { params, signal }
+  )
+  return data
+}
