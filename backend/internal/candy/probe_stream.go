@@ -3,6 +3,8 @@ package candy
 import (
 	"bytes"
 	"encoding/json"
+	"log"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -65,6 +67,8 @@ type probeStream struct {
 	answer                         strings.Builder
 	stopped, done                  bool
 	seen                           map[int]string
+	sequenceBase                   int
+	unnumbered                     bool
 }
 
 func (s *probeStream) observeTier(raw json.RawMessage) {
@@ -223,19 +227,38 @@ func (s *probeStream) chat(data []byte) string {
 
 func (s *probeStream) responses(data []byte) string {
 	var f responseFrame
-	if json.Unmarshal(data, &f) != nil || f.Sequence == nil || f.Error != nil {
+	if json.Unmarshal(data, &f) != nil || f.Error != nil {
 		return "protocol_error"
 	}
-	if prev, ok := s.seen[*f.Sequence]; ok {
-		if prev != string(data) {
+	// A relay may omit numbering for the entire stream. Require its creation
+	// event and the same terminal message checks, and reject mixed numbering.
+	if !s.unnumbered && len(s.seen) == 0 && f.Sequence == nil && f.Type == "response.created" {
+		s.unnumbered = true
+	}
+	if s.unnumbered {
+		if f.Sequence != nil || s.done {
 			return "conflict"
 		}
-		return ""
+	} else {
+		if f.Sequence == nil {
+			return "protocol_error"
+		}
+		seq := *f.Sequence
+		if prev, ok := s.seen[seq]; ok {
+			if prev != string(data) {
+				return "conflict"
+			}
+			return ""
+		}
+		// Some relays start at 1. A later gap still invalidates the stream.
+		if len(s.seen) == 0 && seq == 1 {
+			s.sequenceBase = 1
+		}
+		if s.done || seq != len(s.seen)+s.sequenceBase {
+			return "conflict"
+		}
+		s.seen[seq] = string(data)
 	}
-	if s.done || *f.Sequence != len(s.seen) {
-		return "conflict"
-	}
-	s.seen[*f.Sequence] = string(data)
 	if f.ID != "" {
 		if !identifier.MatchString(f.ID) || s.id != "" && s.id != f.ID {
 			return "mismatch"
@@ -297,7 +320,7 @@ func (s *probeStream) responses(data []byte) string {
 				return "conflict"
 			}
 		}
-	case "response.completed":
+	case "response.completed", "response.done":
 		r := f.Response
 		if r == nil {
 			return "protocol_error"
@@ -409,7 +432,8 @@ func ParseProbeStream(protocol, model, effort string, raw []byte) ProbeResult {
 	if protocol == "chat" {
 		consume = s.chat
 	}
-	for _, frame := range bytes.Split(raw[:len(raw)-2], []byte("\n\n")) {
+	frames := bytes.Split(raw[:len(raw)-2], []byte("\n\n"))
+	for i, frame := range frames {
 		if len(frame) == 0 || (frame[0] == ':' && !bytes.ContainsRune(frame, '\n')) {
 			continue
 		}
@@ -417,15 +441,29 @@ func ParseProbeStream(protocol, model, effort string, raw []byte) ProbeResult {
 			event, rest, ok := bytes.Cut(frame, []byte("\n"))
 			var meta struct{ Type string }
 			if !ok || protocol != "responses" || !bytes.HasPrefix(rest, []byte("data:")) || json.Unmarshal(rest[5:], &meta) != nil || meta.Type != strings.TrimSpace(string(event[6:])) {
+				log.Printf("candy stream rejected reason=event_header frame=%d", i)
 				return fail("protocol_error")
 			}
 			frame = rest
 		}
 		data, ok := bytes.CutPrefix(frame, []byte("data:"))
 		if !ok || bytes.ContainsRune(data, '\n') {
+			log.Printf("candy stream rejected reason=frame_shape frame=%d data=%t", i, ok)
 			return fail("protocol_error")
 		}
-		if reason := consume(bytes.TrimSpace(data)); reason != "" {
+		data = bytes.TrimSpace(data)
+		// A relay may append the Chat terminator after a complete Responses
+		// event. It cannot substitute for terminal output or usage.
+		if protocol == "responses" && bytes.Equal(data, []byte("[DONE]")) {
+			if !s.done || i != len(frames)-1 {
+				return fail("conflict")
+			}
+			continue
+		}
+		if reason := consume(data); reason != "" {
+			if protocol == "responses" {
+				s.logRejectedFrame(i, data, reason)
+			}
 			return fail(reason)
 		}
 	}
@@ -440,4 +478,30 @@ func ParseProbeStream(protocol, model, effort string, raw []byte) ProbeResult {
 		s.usage = nil
 	}
 	return ProbeResult{Verdict: verdict, Answer: answer, Reason: reason, ResponseID: s.id, Usage: s.usage}
+}
+
+// Keep the diagnostic limited to protocol structure. Never log IDs, text,
+// reasoning, model aliases, headers or raw frames.
+var probeEventName = regexp.MustCompile(`^response\.[a-z_]{1,32}(\.[a-z_]{1,16})?$`)
+
+func (s *probeStream) logRejectedFrame(index int, data []byte, reason string) {
+	var f responseFrame
+	valid := json.Unmarshal(data, &f) == nil
+	kind := "other"
+	if f.Type == "codex.rate_limits" {
+		kind = "codex.rate_limits"
+	}
+	if probeEventName.MatchString(f.Type) {
+		kind = f.Type
+	}
+	sequence := -1
+	if f.Sequence != nil {
+		sequence = *f.Sequence
+	}
+	outputs := -1
+	if f.Response != nil {
+		outputs = len(f.Response.Output)
+	}
+	log.Printf("candy stream rejected reason=%s frame=%d kind=%s parsed=%t sequence=%d outputs=%d item_id_len=%d bound=%t terminal=%t",
+		reason, index, kind, valid, sequence, outputs, len(f.Item), s.item != "", s.done)
 }
