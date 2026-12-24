@@ -105,6 +105,7 @@ func TestCandyProbeHTTPPostgres(t *testing.T) {
 	call("GET", "/shadow?days=7", nil, &shadow, 200)
 	require.False(t, shadow.Settings.Enabled)
 	shadow.Settings.Enabled = true
+	shadow.Settings.Sample = 100
 	call("PUT", "/shadow", shadow.Settings, nil, 200)
 	call("PUT", "/shadow", shadow.Settings, nil, 409)
 	call("GET", "/shadow?days=30&plan=1", nil, &shadow, 200)
@@ -143,4 +144,38 @@ func TestCandyProbeHTTPPostgres(t *testing.T) {
 	require.NotContains(t, string(view.History), candy.Prompt)
 	require.NotContains(t, string(view.History), "response_hash")
 	t.Log("diagnostic, three wrong, review and stop via admin HTTP OK")
+
+	// With paid probes stopped, exercise the gateway provider, background
+	// collector and admin reader together. No transport or slot service exists.
+	stop()
+	gateway := &service.OpenAIGatewayService{}
+	h.Probes = service.ProvideCandyProbes(db, nil, nil, nil, nil, nil, gateway, nil)
+	stopCollector := h.Probes.Start()
+	defer stopCollector()
+	require.Eventually(t, func() bool { return h.Probes.Shadow.Watching(1) }, 8*time.Second, 100*time.Millisecond)
+	groupID := int64(2)
+	selection := &service.AccountSelectionResult{
+		Account: &service.Account{ID: 1, Type: service.AccountTypeOAuth}, Acquired: true,
+		ReleaseFunc: func() { t.Fatal("observation released a real slot") },
+	}
+	result := &service.OpenAIForwardResult{UpstreamEndpoint: "/v1/responses", ReasoningEffort: &cfg.Effort}
+	begin := func(entry, body string) *service.CandyTurn {
+		turn := gateway.BeginCandyShadow(context.Background(), selection, service.OpenAIAccountScheduleDecision{},
+			&groupID, cfg.Model, entry, []byte(body), false)
+		require.NotNil(t, turn)
+		return turn
+	}
+	begin("responses", `{"input":"sensitive-canary"}`).Finish(nil, result, nil)
+	begin("responses", `{"previous_response_id":"sensitive-canary"}`).Finish(nil, result, nil)
+	begin("ws", "").FinishWS(cfg.Model, result)
+	require.Eventually(t, func() bool {
+		call("GET", "/shadow?days=1&plan=1", nil, &shadow, 200)
+		return shadow.Total == 3
+	}, 4*time.Second, 100*time.Millisecond)
+	require.EqualValues(t, 2, shadow.Keep)
+	require.EqualValues(t, 1, shadow.Unknown)
+	require.Zero(t, shadow.Switch)
+	require.Contains(t, string(shadow.Items), "websocket")
+	require.Contains(t, string(shadow.Items), "bound")
+	require.EqualValues(t, 1, selection.Account.ID)
 }
