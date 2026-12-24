@@ -1,25 +1,51 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import { reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
-import { expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import admin from '@/i18n/locales/zh/admin/ops'
 import opsDiagnostics from '@/i18n/locales/zh/opsDiagnostics'
-import OpsRequestDiagnostics from '../OpsRequestDiagnostics.vue'
+import OpsDiagnosticsView from '../../OpsDiagnosticsView.vue'
 
 const fetchView = vi.hoisted(() => vi.fn())
+const settings = reactive({ loading: false, opsMonitoringEnabled: true, fetch: vi.fn() })
+const replace = vi.fn()
+const route = reactive({ query: {} as Record<string, string | string[]> })
+vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<main><slot /></main>' } }))
+vi.mock('@/stores', () => ({ useAdminSettingsStore: () => settings }))
+vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ replace }) }))
 vi.mock('@/api/admin/opsDiagnostics', () => ({ getDiagnostics: fetchView }))
 
-it('shows coverage, fetches sensitive views on demand and clears a previous lookup', async () => {
+enableAutoUnmount(afterEach)
+afterEach(() => { vi.useRealTimers() })
+
+function render() {
+  return mount(OpsDiagnosticsView, {
+    global: {
+      stubs: { RouterLink: RouterLinkStub },
+      plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { opsDiagnostics, admin } } })]
+    }
+  })
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  route.query = {}
+  settings.opsMonitoringEnabled = true
+  settings.loading = false
   const large = { requests: 14, success: 12, matched: 12, timed: 12, ge_60s: 1, complete: 12 }
   fetchView.mockImplementation(async (view: string) => {
     const data = view === 'overview'
-      ? { large, users: 3, slow_users: 1, user_matched: 12, unmatched_app: 2 }
-      : view === 'users' ? { large, stages: {} } : {}
+      ? { large, sizes: { '0-1MB': 86, '>20MB': 14 }, users: 3, slow_users: 1, user_matched: 12, unmatched_app: 2 }
+      : view === 'users' ? { large, stages: {} } : view === 'upstreams' ? { requests: 6, stages: {} } : {}
     return { since: 1, start: 1, end: 200, until: 200, partial: true, data }
   })
-  const wrapper = mount(OpsRequestDiagnostics, {
-    props: { refreshToken: 0, timeRange: '1h', start: null, end: null },
-    global: { plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { opsDiagnostics } } })] }
-  })
+})
+
+it('shows coverage, fetches sensitive views on demand and clears a previous lookup', async () => {
+  const wrapper = render()
   await flushPromises()
+  expect(wrapper.text()).toContain('14.0%')
+  expect(wrapper.text()).toContain('8.3%')
   expect(wrapper.text()).toContain('12 / 14')
   expect(wrapper.text()).toContain('仅部分覆盖')
   expect(fetchView.mock.calls.map(call => call[0])).toEqual(['overview', 'stages'])
@@ -28,23 +54,73 @@ it('shows coverage, fetches sensitive views on demand and clears a previous look
   await wrapper.get('input').setValue('123')
   await wrapper.get('form').trigger('submit')
   await flushPromises()
-  expect(fetchView).toHaveBeenLastCalledWith('users', { time_range: '1h', user_id: '123' }, expect.anything())
+  expect(fetchView).toHaveBeenLastCalledWith('users', { time_range: '24h', user_id: '123' }, expect.anything())
   expect(wrapper.text()).toContain('已匹配大请求 14 笔')
   await wrapper.get('form select').setValue('upstreams')
   expect(wrapper.text()).not.toContain('已匹配大请求')
-  await wrapper.setProps({ timeRange: '30d' })
+})
+
+it('only applies valid custom ranges, including exactly seven days', async () => {
+  const wrapper = render()
+  await flushPromises()
+  await wrapper.get('select[aria-label="统计区间"]').setValue('custom')
+  const [start, end] = wrapper.findAll('input[type="datetime-local"]')
+  await start.setValue('2026-12-01T10:00')
+  await end.setValue('2026-12-08T10:01')
+  await wrapper.get('form').trigger('submit')
   expect(wrapper.get('[role="alert"]').text()).toContain('7 天')
-  wrapper.unmount()
+  expect(fetchView).toHaveBeenCalledTimes(2)
+  await end.setValue('2026-12-08T10:00')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(fetchView).toHaveBeenLastCalledWith('stages', {
+    start_time: new Date('2026-12-01T10:00').toISOString(),
+    end_time: new Date('2026-12-08T10:00').toISOString()
+  }, expect.anything())
 })
 
 it('retries when the snapshot rotates between the overview and metrics', async () => {
-  fetchView.mockReset()
-  fetchView.mockResolvedValueOnce({ until: 1 }).mockResolvedValue({ until: 2 })
-  const wrapper = mount(OpsRequestDiagnostics, {
-    props: { refreshToken: 0, timeRange: '5m', start: null, end: null },
-    global: { plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { opsDiagnostics } } })] }
-  })
+  fetchView.mockResolvedValueOnce({ until: 1 })
+  render()
   await flushPromises()
   expect(fetchView.mock.calls.map(call => call[0])).toEqual(['overview', 'stages', 'overview', 'stages'])
+})
+
+it.each([
+  ['account_id', 'upstreams', 6],
+  ['user_id', 'users', 14]
+] as const)('refreshes a %s deep link every five minutes until unmount', async (param, view, count) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  route.query = { [param]: '123' }
+  const wrapper = render()
+  await flushPromises()
+  expect(wrapper.text()).toContain(`已匹配大请求 ${count} 笔`)
+  await vi.advanceTimersByTimeAsync(300000)
+  expect(fetchView.mock.calls.map(call => call[0])).toEqual(['overview', view, 'overview', view])
+  expect(fetchView).toHaveBeenLastCalledWith(view, { time_range: '24h', [param]: '123' }, expect.anything())
   wrapper.unmount()
+  await vi.advanceTimersByTimeAsync(300000)
+  expect(fetchView).toHaveBeenCalledTimes(4)
+})
+
+it.each([{ user_id: '0' }, { user_id: '9223372036854775808' }, { user_id: '1', account_id: '2' }, { account_id: ['2', '3'] }])(
+  'rejects invalid or ambiguous filters %o', async query => {
+    route.query = query
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('有效')
+    expect(fetchView).not.toHaveBeenCalled()
+  }
+)
+
+it('waits for an in-flight settings request before redirecting when monitoring is disabled', async () => {
+  settings.loading = true
+  render()
+  await flushPromises()
+  expect(fetchView).not.toHaveBeenCalled()
+  settings.opsMonitoringEnabled = false
+  settings.loading = false
+  await flushPromises()
+  expect(replace).toHaveBeenCalledWith('/admin/settings')
+  expect(fetchView).not.toHaveBeenCalled()
 })

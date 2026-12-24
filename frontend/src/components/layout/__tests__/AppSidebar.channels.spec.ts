@@ -4,6 +4,8 @@ import { nextTick, reactive } from 'vue'
 import AppSidebar from '../AppSidebar.vue'
 
 const auth = reactive({ isAdmin: true, isSimpleMode: true })
+const route = reactive({ path: '/admin/channels/monitor' })
+const settings = reactive({ customMenuItems: [], opsMonitoringEnabled: true, fetch: vi.fn() })
 const app = reactive({
   sidebarScrollTop: 0,
   publicSettingsLoaded: true,
@@ -18,10 +20,10 @@ vi.mock('@/stores', () => ({
   useAppStore: () => app,
   useAuthStore: () => auth,
   useOnboardingStore: () => ({}),
-  useAdminSettingsStore: () => ({ customMenuItems: [], fetch: vi.fn() })
+  useAdminSettingsStore: () => settings
 }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ path: '/admin/channels/monitor' }),
+  useRoute: () => route,
   useRouter: () => ({})
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
@@ -37,10 +39,12 @@ function renderLinks() {
   return () => wrapper.findAllComponents(RouterLinkStub).map((link) => link.props('to'))
 }
 
-describe('channel navigation', () => {
+describe('sidebar navigation', () => {
   beforeEach(() => {
     auth.isAdmin = true
     auth.isSimpleMode = true
+    route.path = '/admin/channels/monitor'
+    settings.opsMonitoringEnabled = true
     app.cachedPublicSettings = { available_channels_enabled: true, channel_monitor_enabled: true }
     vi.stubGlobal('matchMedia', () => ({ matches: false }))
   })
@@ -69,6 +73,32 @@ describe('channel navigation', () => {
     expect(links()).not.toContain('/available-channels')
     expect(links()).toContain('/monitor')
     expect(links().includes('/admin/channels/monitor')).toBe(isAdmin)
+  })
+
+  it('expands the ops parent without navigating and highlights only the selected page', async () => {
+    const wrapper = mount(AppSidebar, { global: { stubs: { RouterLink: RouterLinkStub } } })
+    const ops = wrapper.findAll('button').find(button => button.text() === 'nav.ops')!
+    const links = () => wrapper.findAllComponents(RouterLinkStub).filter(link => String(link.props('to')).startsWith('/admin/ops'))
+    expect(links()).toHaveLength(0)
+    await ops.trigger('click')
+    expect(links().map(link => link.props('to'))).toEqual(['/admin/ops', '/admin/ops/diagnostics'])
+    route.path = '/admin/ops/diagnostics'
+    await nextTick()
+    expect(links().map(link => link.classes().includes('sidebar-link-active'))).toEqual([false, true])
+    await ops.trigger('click')
+    expect(links()).toHaveLength(0)
+  })
+
+  it.each([true, false])('groups ops links behind the monitoring switch (simple=%s)', async (simple) => {
+    auth.isSimpleMode = simple
+    route.path = '/admin/ops/diagnostics'
+    const links = renderLinks()
+    expect(links()).toContain('/admin/ops')
+    expect(links()).toContain('/admin/ops/diagnostics')
+    settings.opsMonitoringEnabled = false
+    await nextTick()
+    expect(links()).not.toContain('/admin/ops')
+    expect(links()).not.toContain('/admin/ops/diagnostics')
   })
 
   it('keeps one copy of each link in the full admin sidebar', () => {

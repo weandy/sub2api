@@ -791,7 +791,17 @@ const adminNavItems = computed((): NavItem[] => {
   }
   const baseItems: NavItem[] = [
     { path: '/admin/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
-    { path: '/admin/ops', label: t('nav.ops'), icon: ChartIcon, featureFlag: flagOpsMonitoring },
+    {
+      path: '/admin/ops',
+      label: t('nav.ops'),
+      icon: ChartIcon,
+      expandOnly: true,
+      featureFlag: flagOpsMonitoring,
+      children: [
+        { path: '/admin/ops', label: t('admin.ops.title'), icon: ChartIcon },
+        { path: '/admin/ops/diagnostics', label: t('opsDiagnostics.title'), icon: SignalIcon },
+      ],
+    },
     { path: '/admin/users', label: t('nav.users'), icon: UsersIcon, hideInSimpleMode: true },
     { path: '/admin/groups', label: t('nav.groups'), icon: FolderIcon },
     {

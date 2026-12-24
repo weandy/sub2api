@@ -445,9 +445,20 @@ const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true,
       requiresAdmin: true,
-      title: 'Ops Monitoring',
+      title: 'Operations Overview',
       titleKey: 'admin.ops.title',
       descriptionKey: 'admin.ops.description'
+    }
+  },
+  {
+    path: '/admin/ops/diagnostics',
+    name: 'AdminOpsDiagnostics',
+    component: () => import('@/views/admin/ops/OpsDiagnosticsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Request Diagnostics',
+      titleKey: 'opsDiagnostics.title'
     }
   },
   {

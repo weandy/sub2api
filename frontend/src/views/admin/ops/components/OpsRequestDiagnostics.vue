@@ -1,14 +1,20 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatDateTimeLocalInput, parseDateTimeLocalInput } from '@/utils/format'
 import { getDiagnostics, type DiagnosticSnapshot, type RequestTiming, type Stages, type UploadOverview, type UploadTotals, type Views } from '@/api/admin/opsDiagnostics'
 
-const props = defineProps<{ refreshToken: number; timeRange: string; start: string | null; end: string | null }>()
+type LookupMode = 'users' | 'upstreams'
+const props = defineProps<{ initialLookup?: { mode: LookupMode; id: string } }>()
 const { t, locale } = useI18n()
 const label = (key: string) => t('opsDiagnostics.' + key)
 const tabs = ['stages', 'hoursTab', 'failures', 'edges', 'sizes', 'requests', 'lookup'] as const
-const tab = ref<typeof tabs[number]>('stages')
-const range = ref('follow')
+const tab = ref<typeof tabs[number]>(props.initialLookup ? 'lookup' : 'stages')
+const range = ref('24h')
+const draftStart = ref('')
+const draftEnd = ref('')
+const invalidRange = ref(false)
+const timeParams = ref<Record<string, string>>({ time_range: '24h' })
 const snapshot = ref<DiagnosticSnapshot<UploadOverview>>()
 const overview = computed(() => snapshot.value?.data)
 const totals = computed(() => overview.value?.large)
@@ -20,8 +26,9 @@ const shapes = ref<Record<string, Record<string, number>>>({})
 const failures = ref<Record<string, number>>({})
 const requests = ref<RequestTiming[]>([])
 const expanded = ref(-1)
-const mode = ref<'users' | 'upstreams'>('users')
-const target = ref('')
+const mode = ref<LookupMode>(props.initialLookup?.mode ?? 'users')
+const target = ref(props.initialLookup?.id ?? '')
+const submitted = ref(!!props.initialLookup)
 const lookupCount = ref<number>()
 const lookupError = ref(false)
 const stageNames = ['body_read', 'body_decode', 'body_parse', 'auth', 'security_audit', 'user_wait', 'account_wait', 'scheduler', 'write', 'wait_header', 'output', 'body_max_gap_ms', 'tail_wait_ms']
@@ -30,11 +37,7 @@ const maxStage = computed(() => Math.max(1, ...stageRows.value.map(name => stage
 const time = (v: number) => new Date(v * 1000).toLocaleString(locale.value, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 const ms = (v?: number) => v == null ? '—' : v >= 1000 ? (v / 1000).toFixed(2) + ' s' : v + ' ms'
 const percent = (n: number, total: number) => total ? (100 * n / total).toFixed(1) + '%' : '—'
-const timeParams = computed((): Record<string, string> => {
-  if (range.value !== 'follow') return { time_range: range.value }
-  if (props.timeRange !== 'custom') return { time_range: props.timeRange }
-  return { start_time: props.start || '', end_time: props.end || '' }
-})
+const totalRequests = computed(() => Object.values(overview.value?.sizes ?? {}).reduce((sum, n) => sum + n, 0))
 const groups = computed(() => tab.value === 'edges'
   ? Object.entries(edges.value).map(([key, row]) => ({ key, name: key === 'unmarked' ? label('unmarked') : key, row }))
   : Object.entries(overview.value?.hours || {}).reverse().map(([key, row]) => ({ key, name: time(Number(key)), row })))
@@ -46,15 +49,41 @@ const cards = computed(() => {
   if (!data) return []
   const s = data.large
   return [
-    [label('large'), s.requests],
-    [label('success'), s.success + ' / ' + s.requests],
-    [label('matched'), percent(s.matched, s.requests)],
-    [label('slow'), s.ge_60s + ' / ' + s.timed],
-    [label('impact'), data.slow_users + ' / ' + data.users]
+    { name: label('total'), value: totalRequests.value, detail: 'Responses' },
+    { name: label('large'), value: s.requests, detail: percent(s.requests, totalRequests.value) },
+    { name: label('success'), value: percent(s.success, s.requests), detail: s.success + ' / ' + s.requests },
+    { name: label('slow'), value: percent(s.ge_60s, s.timed), detail: s.ge_60s + ' / ' + s.timed },
+    { name: label('impact'), value: data.slow_users + ' / ' + data.users, detail: percent(data.slow_users, data.users) }
   ]
 })
 let controller: AbortController | undefined
-let lastFetch = 0
+let timer: number
+const refreshInterval = 5 * 60 * 1000
+
+function changeRange() {
+  invalidRange.value = false
+  if (range.value === 'custom') {
+    const now = Date.now() / 1000
+    draftStart.value = formatDateTimeLocalInput(snapshot.value?.start || now - 86400)
+    draftEnd.value = formatDateTimeLocalInput(snapshot.value?.end || now)
+    return
+  }
+  timeParams.value = { time_range: range.value }
+}
+
+function applyCustomRange() {
+  const start = parseDateTimeLocalInput(draftStart.value)
+  const end = parseDateTimeLocalInput(draftEnd.value)
+  if (start == null || end == null || end <= start || end - start > 7 * 86400) {
+    invalidRange.value = true
+    return
+  }
+  invalidRange.value = false
+  timeParams.value = {
+    start_time: new Date(start * 1000).toISOString(),
+    end_time: new Date(end * 1000).toISOString()
+  }
+}
 
 function clearLookup() {
   lookupCount.value = undefined
@@ -62,7 +91,12 @@ function clearLookup() {
   stages.value = {}
 }
 
-async function load(lookup = false, retry = true) {
+function submitLookup() {
+  submitted.value = true
+  void load()
+}
+
+async function load(retry = true) {
   controller?.abort()
   controller = new AbortController()
   const { signal } = controller
@@ -70,17 +104,12 @@ async function load(lookup = false, retry = true) {
   error.value = ''
   expanded.value = -1
   clearLookup()
-  if (params.time_range === '30d' || ('start_time' in params && (!params.start_time || !params.end_time || Date.parse(params.end_time) - Date.parse(params.start_time) > 604800000))) {
-    error.value = label('unsupported')
-    loading.value = false
-    return
-  }
+  let queryingTarget = false
   loading.value = true
   try {
     const current = await getDiagnostics('overview', params, signal)
     if (signal.aborted) return
     snapshot.value = current
-    lastFetch = Date.now()
     if (current.outside) return
     const read = async <K extends keyof Views>(view: K, query = params) => {
       const result = await getDiagnostics(view, query, signal)
@@ -106,7 +135,8 @@ async function load(lookup = false, retry = true) {
         shapes.value = await read('shapes')
         break
       case 'lookup':
-        if (lookup) {
+        if (submitted.value) {
+          queryingTarget = true
           const filter = mode.value === 'users' ? 'user_id' : 'account_id'
           const result = await read(mode.value, { ...params, [filter]: target.value })
           if (signal.aborted) return
@@ -118,10 +148,10 @@ async function load(lookup = false, retry = true) {
   } catch (reason) {
     if (signal.aborted) return
     if (retry && reason instanceof Error && reason.message === 'snapshot changed') {
-      await load(lookup, false)
+      await load(false)
       return
     }
-    if (lookup && snapshot.value) lookupError.value = true
+    if (queryingTarget) lookupError.value = true
     else error.value = label('failed')
   } finally {
     if (!signal.aborted) loading.value = false
@@ -129,126 +159,172 @@ async function load(lookup = false, retry = true) {
 }
 
 watch([timeParams, tab], () => { void load() }, { immediate: true })
-watch([mode, target], clearLookup)
-watch(() => props.refreshToken, () => {
-  if (!loading.value && Date.now() - lastFetch > 300000) void load(tab.value === 'lookup' && lookupCount.value !== undefined)
+watch([mode, target], () => {
+  submitted.value = false
+  clearLookup()
 })
-onBeforeUnmount(() => controller?.abort())
+onMounted(() => {
+  timer = window.setInterval(() => {
+    if (!loading.value) void load()
+  }, refreshInterval)
+})
+onBeforeUnmount(() => {
+  window.clearInterval(timer)
+  controller?.abort()
+})
 </script>
 
 <template>
-  <section class="diagnostics card p-4 sm:p-6">
-    <div class="flex flex-wrap items-center justify-between gap-3">
+  <section class="diagnostics space-y-4 pb-6">
+    <div class="card flex flex-wrap items-center justify-between gap-3 p-4 sm:px-6">
       <div>
-        <h3 class="text-base font-semibold">{{ label('title') }}</h3>
-        <p class="hint">{{ label('scope') }} · {{ snapshot ? t('opsDiagnostics.updated', { time: time(snapshot.until) }) : '—' }}</p>
+        <h1 class="text-lg font-semibold">{{ label('scope') }}</h1>
+        <p class="hint">
+          {{ label('autoRefresh') }}
+          <span v-if="snapshot"> · {{ t('opsDiagnostics.updated', { time: time(snapshot.until) }) }}</span>
+        </p>
       </div>
-      <div class="flex gap-2">
-        <select v-model="range" class="input w-auto text-sm" :aria-label="label('range')">
-          <option value="follow">{{ label('follow') }}</option>
-          <option v-for="n in [1, 6, 24]" :key="n" :value="n + 'h'">{{ t('opsDiagnostics.hours', { n }) }}</option>
-          <option value="7d">{{ label('week') }}</option>
+      <div class="flex flex-wrap gap-2">
+        <select v-model="range" class="input w-auto text-sm" :aria-label="label('range')" @change="changeRange">
+          <option v-for="preset in ['5m', '30m', '1h', '6h', '24h', '7d', 'custom']" :key="preset" :value="preset">
+            {{ t('admin.ops.timeRange.' + preset) }}
+          </option>
         </select>
         <button class="btn btn-secondary text-sm" :disabled="loading" @click="load()">{{ label('refresh') }}</button>
       </div>
+      <form v-if="range === 'custom'" class="flex w-full flex-wrap items-end gap-3" @submit.prevent="applyCustomRange">
+        <label class="text-sm">{{ t('admin.ops.customTimeRange.startTime') }}
+          <input v-model="draftStart" type="datetime-local" class="input mt-1 block" required />
+        </label>
+        <label class="text-sm">{{ t('admin.ops.customTimeRange.endTime') }}
+          <input v-model="draftEnd" type="datetime-local" class="input mt-1 block" required />
+        </label>
+        <button class="btn btn-primary">{{ label('apply') }}</button>
+        <p v-if="invalidRange" role="alert" class="text-sm text-amber-600">{{ label('unsupported') }}</p>
+      </form>
+      <p v-if="range === 'custom' && snapshot && !snapshot.outside" class="hint w-full">
+        {{ label('applied') }} · {{ time(snapshot.start) }} – {{ time(snapshot.end) }}
+      </p>
     </div>
     <p v-if="error" role="alert" class="mt-4 text-sm text-amber-600">{{ error }}</p>
     <p v-else-if="snapshot?.outside" role="status" class="mt-4 text-sm text-amber-600">{{ label('emptyScope') }}</p>
     <template v-else-if="snapshot && totals && overview">
-      <div class="mt-2 text-xs text-amber-600" role="status">
+      <div v-if="snapshot.partial || snapshot.parse_errors || Date.now() / 1000 - snapshot.until > 1200" class="text-xs text-amber-600" role="status">
         <p v-if="Date.now() / 1000 - snapshot.until > 1200">{{ label('stale') }}</p>
         <p v-if="snapshot.partial">{{ t('opsDiagnostics.partial', { time: time(snapshot.start) + ' – ' + time(snapshot.end) }) }}</p>
         <p v-if="snapshot.parse_errors">{{ t('opsDiagnostics.parse', { n: snapshot.parse_errors }) }}</p>
       </div>
-      <div class="my-4 grid grid-cols-2 gap-3 rounded-xl bg-gray-50 p-4 dark:bg-dark-800 sm:grid-cols-3 lg:grid-cols-5">
-        <div v-for="[name, value] in cards" :key="name">
-          <p class="hint">{{ name }}</p>
-          <p class="mt-1 text-lg font-semibold tabular-nums">{{ value }}</p>
+      <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+        <div v-for="card in cards" :key="card.name" class="card p-4 tabular-nums">
+          <p class="hint">{{ card.name }}</p>
+          <p class="my-1 text-2xl font-semibold">{{ card.value }}</p>
+          <p class="hint">{{ card.detail }}</p>
         </div>
       </div>
-      <div class="flex flex-wrap gap-1 border-b border-gray-200 pb-2 dark:border-dark-700">
-        <button v-for="item in tabs" :key="item" type="button" class="rounded-lg px-3 py-1.5 text-sm font-medium"
-          :aria-pressed="tab === item" :class="tab === item ? 'bg-primary-100 text-primary-700 dark:bg-primary-900/40 dark:text-primary-300' : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-dark-700'"
-          @click="tab = item">{{ label(item) }}</button>
-      </div>
-      <p v-if="loading" class="hint mt-4" role="status">{{ label('loading') }}</p>
-      <div v-else class="mt-3 overflow-x-auto text-sm">
-        <form v-if="tab === 'lookup'" class="mb-4 flex flex-wrap gap-2" @submit.prevent="load(true)">
-          <select v-model="mode" class="input w-auto" :aria-label="label('lookup')">
-            <option value="users">{{ label('users') }}</option>
-            <option value="upstreams">{{ label('upstreams') }}</option>
-          </select>
-          <input v-model.trim="target" required inputmode="numeric" pattern="[1-9][0-9]*" class="input max-w-40" :aria-label="label(mode)" :placeholder="label(mode)" />
-          <button class="btn btn-primary">{{ label('search') }}</button>
-          <p v-if="lookupError" class="w-full text-amber-600">{{ label('lookupError') }}</p>
-          <p v-if="lookupCount !== undefined" class="hint w-full">{{ t('opsDiagnostics.count', { n: lookupCount }) }} · {{ label('limited') }}</p>
-        </form>
-        <template v-if="tab === 'stages' || (tab === 'lookup' && lookupCount !== undefined)">
-          <table v-if="stageRows.length">
-            <thead><tr><th>{{ label('stage') }}</th><th>{{ label('sample') }}</th><th>P50</th><th>P95</th><th>{{ label('maximum') }}</th></tr></thead>
-            <tbody><tr v-for="name in stageRows" :key="name">
-              <td>{{ label(name) }}<div class="mt-1 h-1.5 overflow-hidden rounded bg-gray-100 dark:bg-dark-700">
-                <div class="h-full rounded bg-primary-500" :style="{ width: percent(stages[name].p95, maxStage) }"></div>
-              </div></td><td>{{ stages[name].n }}</td><td>{{ ms(stages[name].p50) }}</td><td>{{ ms(stages[name].p95) }}</td><td>{{ ms(stages[name].max) }}</td>
-            </tr></tbody>
-          </table>
-          <p v-else>{{ label('empty') }}</p>
-          <p class="hint mt-2">{{ label('stageHint') }}</p>
-        </template>
-        <template v-else-if="tab === 'hoursTab' || tab === 'edges'">
-          <table v-if="groups.length">
-            <thead><tr><th>{{ label(tab === 'edges' ? 'node' : 'time') }}</th><th>{{ label('large') }}</th><th>{{ label('success') }}</th><th>{{ label('matched') }}</th>
-              <th v-for="n in [30, 60, 120]" :key="n">{{ t('opsDiagnostics.limit', { n }) }}</th><th>{{ label('gap') }}</th></tr></thead>
-            <tbody><tr v-for="{ key, name, row } in groups" :key="key">
-              <td>{{ name }}</td><td>{{ row.requests }}</td><td>{{ row.success }}</td><td>{{ row.matched }}</td>
-              <td>{{ row.ge_30s }}</td><td>{{ row.ge_60s }}</td><td>{{ row.ge_120s }}</td><td>{{ row.gap_ge_5s }}</td>
-            </tr></tbody>
-          </table>
-          <p v-else>{{ label('empty') }}</p>
-        </template>
-        <div v-else-if="tab === 'failures'">
-          <p class="mb-3 font-medium">{{ label('failureCount') }} · {{ totals.requests - totals.success }}</p>
-          <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <div v-for="phase in phaseKeys" :key="phase">{{ label(phase === 'unknown' ? 'phaseUnknown' : phase) }} <b>{{ failures[phase] || 0 }}</b></div>
-          </div>
-          <div class="my-3 flex flex-wrap gap-4"><span v-for="code in codes" :key="code">HTTP {{ code }} · {{ failures[code] }}</span></div>
-          <p class="hint">{{ label('unmatchedHint') }}</p>
+      <div class="card min-w-0 p-4 sm:p-6">
+        <div class="flex flex-wrap gap-1 border-b border-gray-200 pb-2 dark:border-dark-700">
+          <button v-for="item in tabs" :key="item" type="button" class="rounded-lg px-3 py-1.5 text-sm font-medium"
+            :aria-pressed="tab === item" :class="tab === item ? 'bg-primary-100 text-primary-700 dark:bg-primary-900/40 dark:text-primary-300' : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-dark-700'"
+            @click="tab = item">{{ label(item) }}</button>
         </div>
-        <div v-else-if="tab === 'sizes'" class="grid gap-5 md:grid-cols-2">
-          <div><p class="mb-2 font-medium">{{ label('sizeTitle') }}</p>
-            <div v-for="size in sizes" :key="size" class="flex justify-between py-1"><span>{{ size === 'unknown' ? label('sizeUnknown') : size }}</span><b>{{ overview.sizes[size] || 0 }}</b></div>
+        <div class="mt-3 overflow-x-auto text-sm">
+          <form v-if="tab === 'lookup'" class="mb-4 flex flex-wrap gap-2" @submit.prevent="submitLookup">
+            <select v-model="mode" class="input w-auto" :aria-label="label('lookup')" :disabled="loading">
+              <option value="users">{{ label('users') }}</option>
+              <option value="upstreams">{{ label('upstreams') }}</option>
+            </select>
+            <input v-model.trim="target" required :disabled="loading" inputmode="numeric" pattern="[1-9][0-9]*" class="input max-w-40" :aria-label="label(mode)" :placeholder="label(mode)" />
+            <button class="btn btn-primary" :disabled="loading">{{ label('search') }}</button>
+            <p v-if="lookupError" class="w-full text-amber-600">{{ label('lookupError') }}</p>
+            <p v-if="lookupCount !== undefined" class="hint w-full">{{ t('opsDiagnostics.count', { n: lookupCount }) }} · {{ label('limited') }}</p>
+          </form>
+          <p v-if="loading" class="hint mt-4" role="status">{{ label('loading') }}</p>
+          <template v-else-if="tab === 'stages' || (tab === 'lookup' && lookupCount !== undefined)">
+            <table v-if="stageRows.length">
+              <thead><tr>
+                <th>{{ label('stage') }}</th>
+                <th>{{ label('sample') }}</th>
+                <th><span class="mr-1 inline-block h-2 w-2 rounded bg-primary-600 dark:bg-primary-400"></span>P50</th>
+                <th><span class="mr-1 inline-block h-2 w-2 rounded bg-primary-200 dark:bg-primary-800"></span>P95</th>
+                <th>{{ label('maximum') }}</th>
+              </tr></thead>
+              <tbody><tr v-for="name in stageRows" :key="name">
+                <td class="w-2/5 min-w-48">
+                  {{ label(name) }}
+                  <div class="mt-1.5 h-2 overflow-hidden rounded bg-gray-100 dark:bg-dark-700" aria-hidden="true">
+                    <div class="h-full rounded bg-primary-200 dark:bg-primary-800" :style="{ width: percent(stages[name].p95, maxStage) }">
+                      <div v-if="stages[name].p95 > 0" class="h-full rounded bg-primary-600 dark:bg-primary-400" :style="{ width: percent(stages[name].p50, stages[name].p95) }"></div>
+                    </div>
+                  </div>
+                </td>
+                <td>{{ stages[name].n }}</td>
+                <td>{{ ms(stages[name].p50) }}</td>
+                <td>{{ ms(stages[name].p95) }}</td>
+                <td>{{ ms(stages[name].max) }}</td>
+              </tr></tbody>
+            </table>
+            <p v-else>{{ label('empty') }}</p>
+            <p class="hint mt-2">{{ label('stageHint') }}</p>
+          </template>
+          <template v-else-if="tab === 'hoursTab' || tab === 'edges'">
+            <table v-if="groups.length">
+              <thead><tr><th>{{ label(tab === 'edges' ? 'node' : 'time') }}</th><th>{{ label('large') }}</th><th>{{ label('success') }}</th><th>{{ label('matched') }}</th>
+                <th v-for="n in [30, 60, 120]" :key="n">{{ t('opsDiagnostics.limit', { n }) }}</th><th>{{ label('gap') }}</th></tr></thead>
+              <tbody><tr v-for="{ key, name, row } in groups" :key="key">
+                <td>{{ name }}</td><td>{{ row.requests }}</td><td>{{ row.success }}</td><td>{{ row.matched }}</td>
+                <td>{{ row.ge_30s }}</td><td>{{ row.ge_60s }}</td><td>{{ row.ge_120s }}</td><td>{{ row.gap_ge_5s }}</td>
+              </tr></tbody>
+            </table>
+            <p v-else>{{ label('empty') }}</p>
+          </template>
+          <div v-else-if="tab === 'failures'">
+            <p class="mb-3 font-medium">{{ label('failureCount') }} · {{ totals.requests - totals.success }}</p>
+            <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <div v-for="phase in phaseKeys" :key="phase">{{ label(phase === 'unknown' ? 'phaseUnknown' : phase) }} <b>{{ failures[phase] || 0 }}</b></div>
+            </div>
+            <div class="my-3 flex flex-wrap gap-4"><span v-for="code in codes" :key="code">HTTP {{ code }} · {{ failures[code] }}</span></div>
+            <p class="hint">{{ label('unmatchedHint') }}</p>
           </div>
-          <div><p class="mb-2 font-medium">{{ label('structure') }}</p>
-            <p v-if="!Object.keys(shapes).length">{{ label('empty') }}</p>
-            <div v-for="(buckets, name) in shapes" :key="name" class="flex flex-wrap justify-between gap-2 py-1">
-              <span>{{ label(String(name)) }}</span><span v-for="(n, bucket) in buckets" :key="bucket">{{ bucket }} × {{ n }}</span>
+          <div v-else-if="tab === 'sizes'" class="grid gap-5 md:grid-cols-2">
+            <div><p class="mb-2 font-medium">{{ label('sizeTitle') }}</p>
+              <div v-for="size in sizes" :key="size" class="flex justify-between py-1"><span>{{ size === 'unknown' ? label('sizeUnknown') : size }}</span><b>{{ overview.sizes[size] || 0 }}</b></div>
+            </div>
+            <div><p class="mb-2 font-medium">{{ label('structure') }}</p>
+              <p v-if="!Object.keys(shapes).length">{{ label('empty') }}</p>
+              <div v-for="(buckets, name) in shapes" :key="name" class="flex flex-wrap justify-between gap-2 py-1">
+                <span>{{ label(String(name)) }}</span><span v-for="(n, bucket) in buckets" :key="bucket">{{ bucket }} × {{ n }}</span>
+              </div>
             </div>
           </div>
+          <template v-else-if="tab === 'requests'">
+            <p class="hint mb-2">{{ label('detailsHint') }}</p>
+            <table v-if="requests.length">
+              <thead><tr><th>{{ label('time') }}</th><th>{{ label('status') }}</th><th>{{ label('ratio') }}</th><th>{{ label('body_read') }}</th><th>{{ label('write') }}</th><th>{{ label('wait_header') }}</th><th>{{ label('output') }}</th></tr></thead>
+              <tbody><template v-for="(row, i) in requests" :key="i">
+                <tr class="cursor-pointer hover:bg-gray-50 dark:hover:bg-dark-800" @click="expanded = expanded === i ? -1 : i">
+                  <td><button :aria-expanded="expanded === i" :title="label('expand')" class="text-primary-600">{{ expanded === i ? '−' : '+' }} {{ time(row.at) }}</button></td>
+                  <td>{{ row.status }}</td><td>{{ row.ratio == null ? '—' : percent(row.ratio, 1) }}</td><td>{{ ms(row.metrics?.body_read) }}</td>
+                  <td>{{ ms(row.metrics?.write) }}</td><td>{{ ms(row.metrics?.wait_header) }}</td><td>{{ ms(row.metrics?.output) }}</td>
+                </tr>
+                <tr v-if="expanded === i"><td colspan="7">
+                  <div v-if="row.metrics" class="flex flex-wrap gap-4">
+                    <span v-for="n in [1, 5, 10, 15, 20]" :key="n">{{ n }} MB · {{ ms(row.metrics['body_' + n + 'mb']) }}</span>
+                    <span>{{ label('body_max_gap_ms') }} · {{ ms(row.metrics.body_max_gap_ms) }}</span>
+                    <span>{{ label('tail_wait_ms') }} · {{ ms(row.metrics.tail_wait_ms) }}</span>
+                  </div>
+                  <span v-else>{{ label('noMatch') }}</span>
+                </td></tr>
+              </template></tbody>
+            </table>
+            <p v-else>{{ label('empty') }}</p>
+          </template>
         </div>
-        <template v-else-if="tab === 'requests'">
-          <p class="hint mb-2">{{ label('detailsHint') }}</p>
-          <table v-if="requests.length">
-            <thead><tr><th>{{ label('time') }}</th><th>{{ label('status') }}</th><th>{{ label('ratio') }}</th><th>{{ label('body_read') }}</th><th>{{ label('write') }}</th><th>{{ label('wait_header') }}</th><th>{{ label('output') }}</th></tr></thead>
-            <tbody><template v-for="(row, i) in requests" :key="i">
-              <tr class="cursor-pointer hover:bg-gray-50 dark:hover:bg-dark-800" @click="expanded = expanded === i ? -1 : i">
-                <td><button :aria-expanded="expanded === i" :title="label('expand')" class="text-primary-600">{{ expanded === i ? '−' : '+' }} {{ time(row.at) }}</button></td>
-                <td>{{ row.status }}</td><td>{{ row.ratio == null ? '—' : percent(row.ratio, 1) }}</td><td>{{ ms(row.metrics?.body_read) }}</td>
-                <td>{{ ms(row.metrics?.write) }}</td><td>{{ ms(row.metrics?.wait_header) }}</td><td>{{ ms(row.metrics?.output) }}</td>
-              </tr>
-              <tr v-if="expanded === i"><td colspan="7">
-                <div v-if="row.metrics" class="flex flex-wrap gap-4">
-                  <span v-for="n in [1, 5, 10, 15, 20]" :key="n">{{ n }} MB · {{ ms(row.metrics['body_' + n + 'mb']) }}</span>
-                  <span>{{ label('body_max_gap_ms') }} · {{ ms(row.metrics.body_max_gap_ms) }}</span>
-                  <span>{{ label('tail_wait_ms') }} · {{ ms(row.metrics.tail_wait_ms) }}</span>
-                </div>
-                <span v-else>{{ label('noMatch') }}</span>
-              </td></tr>
-            </template></tbody>
-          </table>
-          <p v-else>{{ label('empty') }}</p>
-        </template>
+        <p class="hint mt-4">
+          {{ label('matched') }} {{ percent(totals.matched, totals.requests) }} ·
+          {{ t('opsDiagnostics.coverage', { complete: totals.complete, timed: totals.timed, users: overview.user_matched }) }} ·
+          {{ t('opsDiagnostics.unknown', { n: overview.unmatched_app }) }}
+        </p>
       </div>
-      <p class="hint mt-4">{{ t('opsDiagnostics.coverage', { complete: totals.complete, timed: totals.timed, users: overview.user_matched }) }} · {{ t('opsDiagnostics.unknown', { n: overview.unmatched_app }) }}</p>
     </template>
     <p v-else class="hint mt-3">{{ label('loading') }}</p>
   </section>

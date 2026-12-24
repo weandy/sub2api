@@ -1,6 +1,6 @@
 export default {
     ops: {
-      title: 'Ops Monitoring',
+      title: 'Operations Overview',
       description: 'Operational monitoring and troubleshooting',
       // Dashboard
       systemHealth: 'System Health',
