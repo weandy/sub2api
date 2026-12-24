@@ -23,8 +23,10 @@ def records(paths, start, end, app, errors):
                     continue
                 try:
                     event = json.loads(line[line.index(b"{"):])
-                    # Application file logs prefix JSON with the local ISO timestamp.
-                    stamp = line.split(None, 1)[0].decode() if app else event["timestamp"]
+                    if app:
+                        stamp = event.get("time") or line.split(None, 1)[0].decode()
+                    else:
+                        stamp = event["timestamp"]
                     at = datetime.fromisoformat(stamp)
                     if start <= at < end:
                         yield event
@@ -50,7 +52,8 @@ def summarize(app_events, edge_events):
             if not event.get("join_id"):
                 ingress["declared_large_no_join_id"] += 1
         node = event.get("edge") or ""
-        once(edges, event.get("join_id"), node if re.fullmatch("[A-Z]{3}", node) else "unmarked")
+        label = node if re.fullmatch("[A-Z]{3}", node) else "unmarked"
+        once(edges, event.get("join_id"), (label, event.get("status")))
 
     totals = Counter(large_started=0, incomplete=0, complete_non_200=0, account_matched=0, gap_ge_5s=0)
     for seconds in THRESHOLDS:
@@ -78,28 +81,44 @@ def summarize(app_events, edge_events):
     durations = []
     nodes = defaultdict(Counter)
     affected = defaultdict(set)
+    failures = Counter(requests=0, account_matched=0)
+    failed_accounts = defaultdict(set)
     for key, report in reports.items():
         if report is None:
             totals["duplicate_large_ids"] += 1
             continue
         status, elapsed, progress = report
-        node = nodes[edges.get(key) or "unmatched"]
+        label, edge_status = edges.get(key) or ("unmatched", None)
+        node = nodes[label]
         totals["large_started"] += 1
         node["started"] += 1
+        account = accounts.get(key)
         if not progress["complete"]:
             totals["incomplete"] += 1
             node["incomplete"] += 1
             if progress["tail_wait_ms"] >= 5000:
                 totals["incomplete_tail_ge_5s"] += 1
-            continue
-        if status != 200:
+        elif status != 200:
             totals["complete_non_200"] += 1
+        elif edge_status is not None and edge_status != 200:
+            totals["app_200_edge_non_200"] += 1
+        if not progress["complete"] or status != 200 or edge_status not in (None, 200):
+            failures["requests"] += 1
+            if account is not None:
+                failures["account_matched"] += 1
+                failed_accounts[0].add(account)
+            for seconds in THRESHOLDS:
+                if elapsed >= seconds * 1000:
+                    failures[f"ge_{seconds}s"] += 1
+                    if account is not None:
+                        failed_accounts[seconds].add(account)
             continue
+        if edge_status is None:
+            totals["app_200_edge_unknown"] += 1
         durations.append(elapsed)
         node["complete_200"] += 1
         if progress["body_max_gap_ms"] >= 5000:
             totals["gap_ge_5s"] += 1
-        account = accounts.get(key)
         if account is not None:
             totals["account_matched"] += 1
             affected[0].add(account)
@@ -118,6 +137,8 @@ def summarize(app_events, edge_events):
     return {
         "ingress": ingress,
         "large_uploads": totals,
+        "failed_uploads": failures,
+        "distinct_failed_accounts": {f"ge_{s}s": len(failed_accounts[s]) for s in (0, *THRESHOLDS)},
         "edge": nodes,
         "distinct_accounts": {f"ge_{s}s": len(affected[s]) for s in (0, *THRESHOLDS)},
     }

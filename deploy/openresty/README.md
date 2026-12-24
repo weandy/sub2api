@@ -70,6 +70,8 @@ gateway:
 
 `durations_ms.body_1mb/5mb/10mb/15mb/20mb`（每项均有 `body_` 前缀）从首次读取起算，只记录到达的里程碑。用 `offsets_ms.first_data - read_begin` 观察首批等待。`body_max_gap_ms` 和 `body_stall_1s_count/5s_count/10s_count` 测量相邻两次返回数据的间隔，达到阈值累计计数。末次数据到结束或失败的等待单列 `tail_wait_ms`，零数据时从开始读取算起。上述间隔包括本机调度、内存分配及代理背压，无法单独归因到某一网络段。
 
-`upload_summary.py` 使用 Python 3.11+ 在日志主机运行。传入 `--app-dir`（带 ISO 时间前缀的 sub2api.log 及轮转文件）、`--edge-log`（入口 JSONL 路径）和 `--since`（本版本启用时间，带时区）。按日志写入时间统计最近 24 小时，剔除最近 15 秒。定时执行时仅将成功输出原子替换到权限 0600 的本地文件。
+`upload_summary.py` 使用 Python 3.11+ 在日志主机运行。传入 `--app-dir`（console 或 JSON 格式的 sub2api.log 及轮转文件）、`--edge-log`（入口 JSONL 路径）和 `--since`（本版本启用时间，带时区）。按日志写入时间统计最近 24 小时，剔除最近 15 秒。定时执行时仅将成功输出原子替换到权限 0600 的本地文件。
 
-入口 `declared_large` 仅看声明长度，非 200 和缺失关联号单列。应用 `large_started` 统计有进度的大包，`incomplete` 也可能来自限额或内存拒绝。分位数和耗时阈值仅使用收齐的 HTTP 200。节点未匹配为 `unmatched`，匹配但无线索为 `unmarked`。账号数从同窗口安全审计开始事件在内存去重，仅输出总数和达到阈值的账号数，`ge_0s` 为可匹配的大包账号数。跨窗口、提前退出、未审计和缺失日志会降低匹配率，需同时检查 `account_matched`、`complete_200`、`parse_errors` 及统计截止时间。
+入口 `declared_large` 仅看声明长度，非 200 和缺失关联号单列。应用 `large_started` 统计有进度的大包，`incomplete` 也可能来自限额或内存拒绝。分位数和 `complete_200` 采用收齐的应用 HTTP 200，排除已知入口非 200，入口结果未知的子集计入 `app_200_edge_unknown`。未收齐、应用或匹配入口非 200 均在 `failed_uploads` 单独统计收包耗时阈值。节点未匹配为 `unmatched`，匹配但无线索为 `unmarked`。
+
+账号数从同窗口安全审计开始事件在内存去重，成功与失败分别输出总数和达到阈值的账号数，`ge_0s` 为可匹配的大包账号数。跨窗口、提前退出、未审计和缺失日志会降低匹配率，需同时检查 `account_matched`、`complete_200`、`parse_errors` 及统计截止时间。收包期间中断通常早于安全审计，无法推算这些请求的真实账号数。
