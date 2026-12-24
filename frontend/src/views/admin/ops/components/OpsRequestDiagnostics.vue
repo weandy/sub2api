@@ -8,7 +8,7 @@ type LookupMode = 'users' | 'upstreams'
 const props = defineProps<{ initialLookup?: { mode: LookupMode; id: string } }>()
 const { t, locale } = useI18n()
 const label = (key: string) => t('opsDiagnostics.' + key)
-const tabs = ['stages', 'hoursTab', 'failures', 'edges', 'sizes', 'requests', 'lookup'] as const
+const tabs = ['stages', 'speed', 'hoursTab', 'failures', 'edges', 'sizes', 'requests', 'lookup'] as const
 const tab = ref<typeof tabs[number]>(props.initialLookup ? 'lookup' : 'stages')
 const range = ref('24h')
 const draftStart = ref('')
@@ -18,6 +18,17 @@ const timeParams = ref<Record<string, string>>({ time_range: '24h' })
 const snapshot = ref<DiagnosticSnapshot<UploadOverview>>()
 const overview = computed(() => snapshot.value?.data)
 const totals = computed(() => overview.value?.large)
+const upload = computed(() => totals.value?.upload)
+const speedBands = ['< 0.5', '0.5 – < 1', '1 – < 2', '2 – < 5', '≥ 5']
+const cohorts = computed(() => {
+  const data = upload.value
+  if (!data) return []
+  return [
+    { name: '< 1 MB/s', stats: data.below_1, samples: data.samples },
+    { name: '< 0.5 MB/s', stats: data.below_0_5, samples: data.samples },
+    { name: label('slow'), stats: data.ge_60s, samples: totals.value?.timed ?? 0 }
+  ]
+})
 const loading = ref(false)
 const error = ref('')
 const stages = ref<Stages>({})
@@ -269,7 +280,75 @@ onBeforeUnmount(() => {
             <p v-else>{{ label('empty') }}</p>
             <p class="hint mt-2">{{ label('stageHint') }}</p>
           </template>
+          <template v-else-if="tab === 'speed'">
+            <template v-if="upload">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="font-semibold">{{ label('speedDistribution') }}</h3>
+                <button class="text-primary-600 dark:text-primary-400" @click="tab = 'edges'">{{ label('compareEdges') }} →</button>
+              </div>
+              <p class="hint mt-1">{{ t('opsDiagnostics.speedCoverage', { n: upload.samples, total: totals.success, users: upload.speed_users }) }}</p>
+              <div v-if="upload.samples" class="mt-4 space-y-3 tabular-nums">
+                <div v-for="(count, i) in upload.bands" :key="speedBands[i]" class="flex items-center gap-2">
+                  <span class="w-20 shrink-0">{{ speedBands[i] }}</span>
+                  <div class="h-2 flex-1 overflow-hidden rounded bg-gray-100 dark:bg-dark-700">
+                    <div class="h-full rounded" :class="i < 2 ? 'bg-amber-500' : 'bg-primary-500'"
+                      :style="{ width: percent(count, upload.samples) }"></div>
+                  </div>
+                  <span class="min-w-12 text-right">{{ count }}</span>
+                  <span class="w-16 text-right">{{ percent(count, upload.samples) }}</span>
+                </div>
+              </div>
+              <p v-else class="mt-3">{{ label('noSpeed') }}</p>
+              <h3 class="mb-2 mt-6 font-semibold">{{ label('concentration') }}</h3>
+              <div class="overflow-x-auto">
+                <table>
+                  <thead><tr>
+                    <th>{{ label('criterion') }}</th><th>{{ label('requestShare') }}</th>
+                    <th>{{ label('tagged') }}</th><th>{{ label('affected') }}</th>
+                    <th>{{ label('topOne') }}</th><th>{{ label('topThree') }}</th>
+                  </tr></thead>
+                  <tbody><tr v-for="{ name, stats, samples } in cohorts" :key="name">
+                    <td>{{ name }}</td>
+                    <td>{{ stats.requests }} / {{ samples }} · {{ percent(stats.requests, samples) }}</td>
+                    <td>{{ stats.tagged }} / {{ stats.requests }}</td><td>{{ stats.users }}</td>
+                    <td>{{ percent(stats.top1, stats.tagged) }}</td>
+                    <td>{{ percent(stats.top3, stats.tagged) }}</td>
+                  </tr></tbody>
+                </table>
+              </div>
+              <p class="hint mt-3">{{ label('concentrationHint') }}</p>
+              <p class="hint">{{ label('speedHint') }}</p>
+            </template>
+            <p v-else>{{ label('noSpeed') }}</p>
+          </template>
           <template v-else-if="tab === 'hoursTab' || tab === 'edges'">
+            <template v-if="tab === 'edges' && groups.length">
+              <h3 class="mb-2 font-semibold">{{ label('edgeCoverage') }}</h3>
+              <div class="overflow-x-auto">
+                <table>
+                  <thead><tr>
+                    <th>{{ label('node') }}</th><th>{{ label('uniqueUsers') }}</th>
+                    <th>{{ label('measured') }}</th><th>{{ label('lowRequests') }}</th>
+                    <th>{{ label('lowUsers') }}</th><th>{{ label('veryLowUsers') }}</th>
+                    <th>{{ label('longUsers') }}</th>
+                  </tr></thead>
+                  <tbody><tr v-for="{ key, name, row } in groups" :key="key">
+                    <td>{{ name }}</td>
+                    <template v-if="row.upload">
+                      <td>{{ row.upload.matched_users }}</td>
+                      <td>{{ row.upload.samples }} / {{ row.success }}</td>
+                      <td>{{ row.upload.below_1.requests }} · {{ percent(row.upload.below_1.requests, row.upload.samples) }}</td>
+                      <td>{{ row.upload.below_1.users }} / {{ row.upload.speed_users }}</td>
+                      <td>{{ row.upload.below_0_5.users }} / {{ row.upload.speed_users }}</td>
+                      <td>{{ row.upload.ge_60s.users }}</td>
+                    </template>
+                    <td v-else colspan="6">—</td>
+                  </tr></tbody>
+                </table>
+              </div>
+              <p class="hint mt-2">{{ label('edgeHint') }}</p>
+              <h3 class="mb-2 mt-6 font-semibold">{{ label('edgeTimings') }}</h3>
+            </template>
             <table v-if="groups.length">
               <thead><tr><th>{{ label(tab === 'edges' ? 'node' : 'time') }}</th><th>{{ label('large') }}</th><th>{{ label('success') }}</th><th>{{ label('matched') }}</th>
                 <th v-for="n in [30, 60, 120]" :key="n">{{ t('opsDiagnostics.limit', { n }) }}</th><th>{{ label('gap') }}</th></tr></thead>

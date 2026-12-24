@@ -66,6 +66,7 @@ func TestOpsDiagnosticsScopeAndCoverage(t *testing.T) {
 	require.Equal(t, 2, totals.Matched)
 	require.Equal(t, 1, totals.Incomplete)
 	require.Equal(t, 1, totals.Timed)
+	require.Nil(t, totals.Upload)
 	restricted := scopedStatisticsServiceContext("accounts.diagnostics.read")
 	_, err = read(restricted, "upstreams", 2)
 	require.Equal(t, 404, infraerrors.Code(err))
@@ -112,4 +113,66 @@ func TestOpsDiagnosticsScopeAndCoverage(t *testing.T) {
 	require.Contains(t, string(data), `"n":5`)
 	require.NotContains(t, string(data), `"max"`)
 	require.NotContains(t, string(data), `"p50":90`)
+}
+
+func TestOpsDiagnosticsUploadDistribution(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "snapshot.sqlite")
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	defer db.Close()
+	_, err = db.Exec(`
+		CREATE TABLE metadata(start,until,salt,parse_errors);
+		INSERT INTO metadata VALUES(0,900,'test',0);
+		CREATE TABLE traffic(at,size,requests);
+		CREATE TABLE large(at,edge,status,user_tag,account_tag,data,speed_band);
+		INSERT INTO large VALUES
+		  (10,'HKG',200,'alpha',NULL,'{"complete":true,"body_read":25000}',0),
+		  (20,'HKG',200,'alpha',NULL,'{"complete":true,"body_read":60000}',0),
+		  (30,'HKG',200,'beta',NULL,'{"complete":true,"body_read":22000}',1),
+		  (40,'HKG',200,NULL,NULL,'{"complete":true,"body_read":22000}',1),
+		  (50,'HKG',200,'gamma',NULL,'{"complete":true,"body_read":15000}',1),
+		  (60,'LAX',200,'alpha',NULL,'{"complete":true,"body_read":80000}',0),
+		  (70,'LAX',200,'delta',NULL,'{"complete":true,"body_read":15000}',1),
+		  (80,'LAX',200,'beta',NULL,'{"complete":true,"body_read":8000}',2),
+		  (90,'LAX',200,NULL,NULL,'{"complete":true,"body_read":5000}',3),
+		  (100,'LAX',200,'epsilon',NULL,'{"complete":true,"body_read":1000}',4),
+		  (110,'LAX',200,'legacy',NULL,'{"complete":true,"body_read":90000}',NULL),
+		  (120,'LAX',499,'legacy',NULL,'{"complete":true,"body_read":20000}',0),
+		  (130,'LAX',200,'legacy',NULL,'{"complete":false,"body_read":20000}',0),
+		  (140,'LAX',200,NULL,NULL,'{"complete":true,"body_read":0}',0),
+		  (150,'LAX',200,NULL,NULL,'{"complete":true,"body_read":1000}',5),
+		  (160,NULL,NULL,NULL,NULL,NULL,NULL),
+		  (170,'SJC',200,'alpha',NULL,NULL,NULL),
+		  (300,'SJC',200,'alpha',NULL,'{"complete":true,"body_read":25000}',0);`)
+	require.NoError(t, err)
+	read := func(ctx context.Context, view string) *DiagnosticsResult {
+		report, err := readDiagnostics(ctx, path, view, 0, 300, 0, false)
+		require.NoError(t, err)
+		raw, err := json.Marshal(report)
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), "alpha")
+		require.NotContains(t, string(raw), "speed_band")
+		return report
+	}
+	ctx := context.Background()
+	overview := read(ctx, "overview").Data.(map[string]any)
+	dist := overview["large"].(uploadTotals).Upload
+	require.Equal(t, 10, dist.Samples)
+	require.Equal(t, [5]int{3, 4, 1, 1, 1}, dist.Bands)
+	require.Equal(t, 6, dist.MatchedUsers)
+	require.Equal(t, 5, dist.SpeedUsers)
+	require.Equal(t, uploadCohort{Requests: 7, Tagged: 6, Users: 4, Top1: 3, Top3: 5}, dist.Slow)
+	require.Equal(t, uploadCohort{Requests: 3, Tagged: 3, Users: 1, Top1: 3, Top3: 3}, dist.VerySlow)
+	require.Equal(t, uploadCohort{Requests: 3, Tagged: 3, Users: 2, Top1: 2, Top3: 3}, dist.Long)
+	require.Equal(t, 2, overview["slow_users"])
+	edges := read(ctx, "edges").Data.(map[string]*uploadTotals)
+	require.Equal(t, 3, edges["HKG"].Upload.SpeedUsers)
+	require.Equal(t, 4, edges["LAX"].Upload.SpeedUsers)
+	require.Equal(t, 2, edges["LAX"].Upload.Slow.Users)
+	require.Equal(t, 1, edges["SJC"].Upload.MatchedUsers)
+	require.Zero(t, edges["SJC"].Upload.Samples)
+	restricted := adminaccess.WithPrincipal(ctx, &adminaccess.Principal{Policy: adminaccess.Policy{GlobalPermissions: []string{"ops.diagnostics.edges.read"}}})
+	limited := read(restricted, "edges").Data.(map[string]*uploadTotals)
+	require.Nil(t, limited["SJC"].Upload)
+	require.NotNil(t, limited["LAX"].Upload)
 }

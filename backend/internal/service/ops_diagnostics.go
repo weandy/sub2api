@@ -69,16 +69,110 @@ func (m *uploadMetrics) decode(raw []byte) error {
 }
 
 type uploadTotals struct {
-	Requests   int `json:"requests"`
-	Success    int `json:"success"`
-	Matched    int `json:"matched"`
-	Complete   int `json:"complete"`
-	Incomplete int `json:"incomplete"`
-	Timed      int `json:"timed"`
-	Slow30     int `json:"ge_30s"`
-	Slow60     int `json:"ge_60s"`
-	Slow120    int `json:"ge_120s"`
-	Stalled    int `json:"gap_ge_5s"`
+	Requests   int                 `json:"requests"`
+	Success    int                 `json:"success"`
+	Matched    int                 `json:"matched"`
+	Complete   int                 `json:"complete"`
+	Incomplete int                 `json:"incomplete"`
+	Timed      int                 `json:"timed"`
+	Slow30     int                 `json:"ge_30s"`
+	Slow60     int                 `json:"ge_60s"`
+	Slow120    int                 `json:"ge_120s"`
+	Stalled    int                 `json:"gap_ge_5s"`
+	Upload     *uploadDistribution `json:"upload,omitempty"`
+}
+
+// Only counts leave the aggregation. Unknown users contribute to the request
+// totals, but never form a shared user in the concentration denominator.
+type uploadCohort struct {
+	Requests int `json:"requests"`
+	Tagged   int `json:"tagged"`
+	Users    int `json:"users"`
+	Top1     int `json:"top1"`
+	Top3     int `json:"top3"`
+	counts   map[string]int
+}
+
+func (c *uploadCohort) add(user []byte) {
+	c.Requests++
+	if len(user) == 0 {
+		return
+	}
+	if c.counts == nil {
+		c.counts = make(map[string]int)
+	}
+	c.Tagged++
+	c.counts[string(user)]++
+}
+
+func (c *uploadCohort) finish() {
+	c.Users = len(c.counts)
+	var top [3]int
+	for _, n := range c.counts {
+		for i := range top {
+			if n > top[i] {
+				top[i], n = n, top[i]
+			}
+		}
+	}
+	c.Top1 = top[0]
+	c.Top3 = top[0] + top[1] + top[2]
+	c.counts = nil
+}
+
+type uploadDistribution struct {
+	Samples      int             `json:"samples"`
+	Bands        [5]int          `json:"bands"`
+	MatchedUsers int             `json:"matched_users"`
+	SpeedUsers   int             `json:"speed_users"`
+	Slow         uploadCohort    `json:"below_1"`
+	VerySlow     uploadCohort    `json:"below_0_5"`
+	Long         uploadCohort    `json:"ge_60s"`
+	users        map[string]bool // value records whether any speed measurement exists
+}
+
+func (d *uploadDistribution) observe(code int, m uploadMetrics, band sql.NullInt64, user []byte) {
+	complete := code == 200 && m.Complete != nil && *m.Complete
+	elapsed := m.Values["body_read"]
+	measured := complete && elapsed > 0 && band.Valid && band.Int64 >= 0 && band.Int64 < int64(len(d.Bands))
+	if len(user) > 0 {
+		if d.users == nil {
+			d.users = make(map[string]bool)
+		}
+		key := string(user)
+		d.users[key] = d.users[key] || measured
+	}
+	if complete && elapsed >= 60000 {
+		d.Long.add(user)
+	}
+	if !measured {
+		return
+	}
+	d.Samples++
+	d.Bands[band.Int64]++
+	if band.Int64 < 2 {
+		d.Slow.add(user)
+	}
+	if band.Int64 == 0 {
+		d.VerySlow.add(user)
+	}
+}
+
+func (d *uploadDistribution) finish(restricted bool) *uploadDistribution {
+	d.MatchedUsers = len(d.users)
+	for _, measured := range d.users {
+		if measured {
+			d.SpeedUsers++
+		}
+	}
+	d.users = nil
+	d.Slow.finish()
+	d.VerySlow.finish()
+	d.Long.finish()
+	if restricted && d.Samples < 5 {
+		return nil
+	}
+	return d
 }
 
 func (s *uploadTotals) count(status int, m uploadMetrics) {
@@ -217,7 +311,18 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 		}
 		result.Data = sizes
 	}
-	query := "SELECT at,edge,status,user_tag,data FROM large WHERE at>=? AND at<?"
+	// A rolling upgrade may serve an older snapshot until the next publication.
+	band := "NULL"
+	if view == "overview" || view == "edges" {
+		var available bool
+		if err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('large') WHERE name='speed_band')").Scan(&available); err != nil {
+			return nil, err
+		}
+		if available {
+			band = "speed_band"
+		}
+	}
+	query := "SELECT at,edge,status,user_tag,data," + band + " FROM large WHERE at>=? AND at<?"
 	args := []any{start, end}
 	if view == "requests" {
 		query += " AND status IS NOT NULL"
@@ -251,7 +356,7 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 func projectDiagnostics(rows *sql.Rows, view string, sizes any, restricted bool) (any, error) {
 	var totals uploadTotals
 	var unmatched, tagged int
-	users, slowUsers := map[string]bool{}, map[string]bool{}
+	var distribution uploadDistribution
 	nodes := map[string]*uploadTotals{}
 	hours := map[int64]*uploadTotals{}
 	stages := map[string][]int64{}
@@ -260,10 +365,10 @@ func projectDiagnostics(rows *sql.Rows, view string, sizes any, restricted bool)
 	details := make([]map[string]any, 0)
 	for rows.Next() {
 		var at int64
-		var status sql.NullInt64
+		var status, band sql.NullInt64
 		var node sql.NullString
 		var user, raw []byte
-		if err := rows.Scan(&at, &node, &status, &user, &raw); err != nil {
+		if err := rows.Scan(&at, &node, &status, &user, &raw, &band); err != nil {
 			return nil, err
 		}
 		if !status.Valid {
@@ -285,9 +390,10 @@ func projectDiagnostics(rows *sql.Rows, view string, sizes any, restricted bool)
 				name = "unmarked"
 			}
 			if nodes[name] == nil {
-				nodes[name] = &uploadTotals{}
+				nodes[name] = &uploadTotals{Upload: &uploadDistribution{}}
 			}
 			nodes[name].count(code, m)
+			nodes[name].Upload.observe(code, m, band, user)
 		case "failures":
 			if code != 200 {
 				phase := "unknown"
@@ -316,12 +422,9 @@ func projectDiagnostics(rows *sql.Rows, view string, sizes any, restricted bool)
 				hours[hour] = &uploadTotals{}
 			}
 			hours[hour].count(code, m)
-			if user != nil {
+			distribution.observe(code, m, band, user)
+			if len(user) > 0 {
 				tagged++
-				users[string(user)] = true
-				if code == 200 && m.Complete != nil && *m.Complete && m.Values["body_read"] >= 60000 {
-					slowUsers[string(user)] = true
-				}
 			}
 		}
 		if (view == "stages" || view == "users" || view == "upstreams") && code == 200 && m.Complete != nil && *m.Complete {
@@ -340,6 +443,9 @@ func projectDiagnostics(rows *sql.Rows, view string, sizes any, restricted bool)
 	case "requests":
 		return details, nil
 	case "edges":
+		for _, node := range nodes {
+			node.Upload = node.Upload.finish(restricted)
+		}
 		return nodes, nil
 	case "failures":
 		return failures, nil
@@ -358,7 +464,9 @@ func projectDiagnostics(rows *sql.Rows, view string, sizes any, restricted bool)
 		}
 		return shapes, nil
 	case "overview":
-		return map[string]any{"large": totals, "hours": hours, "sizes": sizes, "unmatched_app": unmatched, "user_matched": tagged, "users": len(users), "slow_users": len(slowUsers)}, nil
+		totals.Upload = distribution.finish(restricted)
+		return map[string]any{"large": totals, "hours": hours, "sizes": sizes, "unmatched_app": unmatched,
+			"user_matched": tagged, "users": distribution.MatchedUsers, "slow_users": distribution.Long.Users}, nil
 	case "stages", "users", "upstreams":
 		distribution := map[string]map[string]int64{}
 		for name, v := range stages {

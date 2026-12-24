@@ -77,6 +77,45 @@ it('hides the old totals while the next time range is pending', async () => {
   expect(wrapper.text()).toContain(opsDiagnostics.emptyScope)
 })
 
+it('shows speed bands, concentration among identified requests and distinct users per edge', async () => {
+  const upload = {
+    samples: 10, bands: [3, 4, 1, 1, 1], speed_users: 5, matched_users: 6,
+    below_1: { requests: 7, tagged: 6, users: 4, top1: 3, top3: 5 },
+    below_0_5: { requests: 3, tagged: 3, users: 1, top1: 3, top3: 3 },
+    ge_60s: { requests: 1, tagged: 0, users: 0, top1: 0, top3: 0 }
+  }
+  const large = { requests: 14, success: 12, matched: 12, timed: 12, ge_60s: 1, complete: 12, upload }
+  const wrapper = render()
+  await flushPromises()
+  const snapshot = { since: 1, start: 1, end: 200, until: 200 }
+  const overview = { ...snapshot, data: { large, users: 6, slow_users: 0, sizes: { '>20MB': 14 } } }
+  fetchView.mockResolvedValueOnce(overview)
+  await wrapper.findAll('button').find(button => button.text() === '收包速度')!.trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('可测速请求 10 / 入口成功大请求 12')
+  expect(wrapper.text()).toContain('40.0%')
+  const rows = wrapper.findAll('tbody tr')
+  expect(rows[0].findAll('td').map(cell => cell.text())).toEqual(
+    ['< 1 MB/s', '7 / 10 · 70.0%', '6 / 7', '4', '50.0%', '83.3%']
+  )
+  expect(rows[2].findAll('td').slice(-2).map(cell => cell.text())).toEqual(['—', '—'])
+  fetchView.mockResolvedValueOnce(overview).mockResolvedValueOnce({ ...snapshot, data: { HKG: large } })
+  await wrapper.findAll('button').find(button => button.text().includes('按回源节点查看'))!.trigger('click')
+  await flushPromises()
+  expect(wrapper.get('tbody tr').findAll('td').map(cell => cell.text())).toEqual(
+    ['HKG', '6', '10 / 12', '7 · 70.0%', '4 / 5', '1 / 5', '0']
+  )
+})
+
+it('handles snapshots without speed measurements', async () => {
+  const wrapper = render()
+  await flushPromises()
+  await wrapper.findAll('button').find(button => button.text() === '收包速度')!.trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain(opsDiagnostics.noSpeed)
+  expect(wrapper.text()).not.toContain('NaN')
+})
+
 it('only applies valid custom ranges, including exactly seven days', async () => {
   const wrapper = render()
   await flushPromises()

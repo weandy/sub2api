@@ -23,7 +23,7 @@ SCHEMA = """
 CREATE TABLE metadata (start INTEGER, until INTEGER, salt BLOB, parse_errors INTEGER);
 CREATE TABLE traffic (at INTEGER, size TEXT, requests INTEGER, PRIMARY KEY(at,size));
 CREATE TABLE large (at INTEGER, edge TEXT, status INTEGER, user_tag BLOB, account_tag BLOB,
-                    data TEXT, event_tag BLOB);
+                    data TEXT, event_tag BLOB, speed_band INTEGER);
 CREATE INDEX by_time ON large(at);
 CREATE INDEX by_user ON large(user_tag,at) WHERE user_tag IS NOT NULL;
 CREATE INDEX by_account ON large(account_tag,at) WHERE account_tag IS NOT NULL;
@@ -33,6 +33,18 @@ CREATE INDEX by_account ON large(account_tag,at) WHERE account_tag IS NOT NULL;
 def tag(salt, kind, value):
     if type(value) is int and value > 0:
         return hmac.digest(salt, f"{kind}:{value}".encode(), hashlib.sha256)
+
+
+def speed_band(diag):
+    # Decimal MB/s. Compare bytes per millisecond before any rounding.
+    progress = diag.get("body_progress", {})
+    received = progress.get("body_received_bytes")
+    elapsed = diag.get("durations_ms", {}).get("body_read")
+    if progress.get("complete") is not True or type(received) is not int or type(elapsed) is not int:
+        return None
+    if not (0 < received < 2**63 and 0 < elapsed < 2**63):
+        return None
+    return sum(received >= elapsed * limit for limit in (500, 1000, 2000, 5000))
 
 
 def metrics(diag):
@@ -86,7 +98,7 @@ def build(db, app_events, edge_events, salt, cutoff):
                 continue
             verified = (event.get("single_send_account_verified") is True and
                         diag.get("sends") == 1 and len(diag.get("attempts", [])) == 1)
-            diagnostics[key] = (event["_at"], metrics(diag), verified)
+            diagnostics[key] = (event["_at"], metrics(diag), verified, speed_band(diag))
 
     traffic, joins = Counter(), Counter()
     pending = []
@@ -118,9 +130,10 @@ def build(db, app_events, edge_events, salt, cutoff):
         if at < cutoff or (not declared and not matched):
             continue
         token = hmac.digest(salt, ("ingress:" + key).encode(), hashlib.sha256) if key else None
-        db.execute("INSERT INTO large VALUES (?,?,?,?,?,?,?)", (
+        db.execute("INSERT INTO large VALUES (?,?,?,?,?,?,?,?)", (
             at, edge, status, users.get(key) if matched else None,
-            accounts.get(key) if matched and matched[2] else None, matched[1] if matched else None, token))
+            accounts.get(key) if matched and matched[2] else None, matched[1] if matched else None, token,
+            matched[3] if matched and status == 200 else None))
     # Without a unique ingress match, count the observation separately. It may
     # describe an already-counted 499. Never assign it to an ingress by time.
     for key, entry in diagnostics.items():
@@ -134,8 +147,8 @@ def orphan_tag(salt, key):
     return hmac.digest(salt, ("orphan:" + key).encode(), hashlib.sha256)
 
 
-def has_event_tags(db):
-    return any(row[1] == "event_tag" for row in db.execute("PRAGMA table_info(large)"))
+def large_columns(db):
+    return {row[1] for row in db.execute("PRAGMA table_info(large)")}
 
 
 def verify_overlap(db, output, cutoff):
@@ -150,11 +163,14 @@ def verify_overlap(db, output, cutoff):
                 raise ValueError("incomplete ingress log overlap")
         # Check the multiset of actual observations. Extra rows in the same
         # second cannot compensate for a missing timing, identity or edge.
-        tagged = has_event_tags(old)
+        available = large_columns(old)
+        tagged = "event_tag" in available
         identity = "at,status,edge,event_tag" if tagged else "at,status,edge"
         # Missing fields may be filled by late events. Every already observed
         # value must still be present for the same ingress identity.
         columns = ["data", "user_tag"] + (["account_tag"] if tagged else [])
+        if "speed_band" in available:
+            columns.append("speed_band")
         for column in [None, *columns]:
             sql = f"SELECT {identity}"
             if column:
@@ -178,7 +194,7 @@ def verify_overlap(db, output, cutoff):
                 raise ValueError("incomplete app-only log overlap")
 
 
-def carry_history(db, output, start, end):
+def carry_history(db, output, start, end, *, rebuild=False):
     # Re-read the most recent hour for late access/diagnostic pairs. Copy only
     # retained rows into a fresh file so expired data never lives in free pages.
     if not output.exists():
@@ -190,7 +206,8 @@ def carry_history(db, output, start, end):
         if until <= start:
             return start, start, secrets.token_bytes(32)
         since = max(since, start)
-        if not has_event_tags(old):
+        available = large_columns(old)
+        if rebuild or "event_tag" not in available:
             # Rebuild pre-release snapshots without reusing unverified account
             # labels. verify_overlap still protects their original observations.
             return since, since, salt
@@ -198,8 +215,10 @@ def carry_history(db, output, start, end):
         window = (since, cutoff)
         db.executemany("INSERT INTO traffic VALUES (?,?,?)",
                        old.execute("SELECT at,size,requests FROM traffic WHERE at>=? AND at<?", window))
-        db.executemany("INSERT INTO large VALUES (?,?,?,?,?,?,?)",
-                       old.execute("SELECT at,edge,status,user_tag,account_tag,data,event_tag FROM large WHERE at>=? AND at<?", window))
+        band = "speed_band" if "speed_band" in available else "NULL"
+        db.executemany("INSERT INTO large VALUES (?,?,?,?,?,?,?,?)",
+                       old.execute(f"SELECT at,edge,status,user_tag,account_tag,data,event_tag,{band} "
+                                   "FROM large WHERE at>=? AND at<?", window))
         return since, cutoff, salt
 
 
@@ -209,6 +228,7 @@ def main():
     parser.add_argument("--edge-log", type=Path, required=True)
     parser.add_argument("--since", type=datetime.fromisoformat, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--rebuild", action="store_true", help="Re-read retained logs and verify the entire previous window")
     args = parser.parse_args()
     if not args.since.tzinfo or not (args.app_dir / "sub2api.log").is_file() or not args.edge_log.is_file():
         parser.error("require zoned start time and both live logs")
@@ -222,7 +242,8 @@ def main():
     try:
         with closing(sqlite3.connect(path)) as db, db:
             db.executescript(SCHEMA)
-            since, cutoff, salt = carry_history(db, args.output, int(start.timestamp()), int(end.timestamp()))
+            since, cutoff, salt = carry_history(db, args.output, int(start.timestamp()), int(end.timestamp()),
+                                                rebuild=args.rebuild)
             # Read both sides across the boundary, including audit events that
             # precede completion. Only publish records from the refreshed range.
             read_from = datetime.fromtimestamp(max(since, cutoff - 3600), timezone.utc)

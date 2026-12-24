@@ -9,10 +9,29 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from diagnostics_db import SCHEMA, build, carry_history, metrics, records, tag, verify_overlap
+from diagnostics_db import SCHEMA, build, carry_history, metrics, records, speed_band, tag, verify_overlap
 
 
 class SnapshotTest(unittest.TestCase):
+    def test_speed_bands_and_missing_measurements(self):
+        def sample(n, ms=20000, complete=True):
+            return {"body_progress": {"complete": complete, "body_received_bytes": n},
+                    "durations_ms": {"body_read": ms}, "wire_size": ">20MB"}
+
+        for i, boundary in enumerate((10000000, 20000000, 40000000, 100000000)):
+            self.assertEqual(speed_band(sample(boundary - 1)), i)
+            self.assertEqual(speed_band(sample(boundary)), i + 1)
+        for bad in ({}, sample(0), sample(True), sample(None), sample(100, 0),
+                    sample(100, -1), sample(100, complete=False)):
+            self.assertIsNone(speed_band(bad))
+        app = [dict(join_id=k, _at=120, diagnostics=sample(21654321)) for k in ("ok", "failed")]
+        edge = [dict(join_id="ok", _at=120, status=200), dict(join_id="failed", _at=120, status=499)]
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript(SCHEMA)
+            build(db, app, edge, b"salt", 0)
+            self.assertEqual(db.execute("SELECT speed_band FROM large ORDER BY status").fetchall(), [(2,), (None,)])
+            self.assertNotIn("21654321", db.execute("SELECT data FROM large LIMIT 1").fetchone()[0])
+
     def test_join_and_redaction(self):
         diag = {"decoded_size": ">20MB", "body_progress": {"complete": True},
                 "durations_ms": {"body_read": 32000, "auth": 3},
@@ -67,10 +86,10 @@ class SnapshotTest(unittest.TestCase):
                 old.executescript(SCHEMA)
                 old.executescript("""
                     INSERT INTO metadata VALUES (0,7200,'salt',0);
-                    INSERT INTO large VALUES (4001,'LAX',200,NULL,NULL,'{"body_read":12}',X'01');
+                    INSERT INTO large VALUES (4001,'LAX',200,NULL,NULL,'{"body_read":12}',X'01',1);
                 """)
             db.executescript(SCHEMA)
-            db.execute("""INSERT INTO large VALUES (4001,'LAX',200,NULL,NULL,'{"body_read":37}',X'02')""")
+            db.execute("""INSERT INTO large VALUES (4001,'LAX',200,NULL,NULL,'{"body_read":37}',X'02',1)""")
             with self.assertRaisesRegex(ValueError, "incomplete diagnostic"):
                 verify_overlap(db, output, 3600)
             db.execute("UPDATE large SET event_tag=X'01',user_tag=X'11'")
@@ -82,6 +101,13 @@ class SnapshotTest(unittest.TestCase):
                 verify_overlap(db, output, 3600)
             db.execute("UPDATE large SET event_tag=X'01'")
             verify_overlap(db, output, 3600)
+            db.execute("UPDATE large SET speed_band=NULL")
+            with self.assertRaisesRegex(ValueError, "incomplete diagnostic"):
+                verify_overlap(db, output, 3600)
+            with closing(sqlite3.connect(output)) as old:
+                old.execute("ALTER TABLE large DROP COLUMN speed_band")
+            verify_overlap(db, output, 3600)
+            self.assertEqual(carry_history(db, output, 100, 7800, rebuild=True), (100, 100, "salt"))
             with closing(sqlite3.connect(output)) as old:
                 old.execute("ALTER TABLE large DROP COLUMN event_tag")
             self.assertEqual(carry_history(db, output, 100, 7800), (100, 100, "salt"))
@@ -108,6 +134,7 @@ class SnapshotTest(unittest.TestCase):
                 db.executescript("""
                     INSERT INTO metadata VALUES (0,7200,'salt',0);
                     INSERT INTO traffic VALUES (1,'unknown',1),(200,'>20MB',1),(3600,'>20MB',2);
+                    ALTER TABLE large DROP COLUMN speed_band;
                     INSERT INTO large VALUES (200,'LAX',499,NULL,NULL,NULL,NULL);
                 """)
             with closing(sqlite3.connect(":memory:")) as db:
@@ -115,6 +142,7 @@ class SnapshotTest(unittest.TestCase):
                 self.assertEqual(carry_history(db, output, 100, 7800), (100, 3600, "salt"))
                 self.assertEqual(db.execute("SELECT at FROM traffic").fetchall(), [(200,)])
                 self.assertEqual(db.execute("SELECT at FROM large").fetchall(), [(200,)])
+                self.assertIsNone(db.execute("SELECT speed_band FROM large").fetchone()[0])
                 with self.assertRaisesRegex(ValueError, "incomplete ingress"):
                     verify_overlap(db, output, 3600)
                 db.execute("INSERT INTO traffic VALUES (3600,'>20MB',2)")

@@ -1,5 +1,23 @@
 import { apiClient } from '../client'
 
+export interface UploadCohort {
+  requests: number
+  tagged: number
+  users: number
+  top1: number
+  top3: number
+}
+
+export interface UploadDistribution {
+  samples: number
+  bands: [number, number, number, number, number]
+  matched_users: number
+  speed_users: number
+  below_1: UploadCohort
+  below_0_5: UploadCohort
+  ge_60s: UploadCohort
+}
+
 export interface UploadTotals {
   requests: number
   success: number
@@ -11,6 +29,7 @@ export interface UploadTotals {
   ge_60s: number
   ge_120s: number
   gap_ge_5s: number
+  upload?: UploadDistribution
 }
 
 export interface UploadOverview {
