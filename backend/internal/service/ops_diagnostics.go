@@ -20,6 +20,8 @@ import (
 )
 
 type DiagnosticsResult struct {
+	Start       int64 `json:"start"`
+	End         int64 `json:"end"`
 	Since       int64 `json:"since"`
 	Until       int64 `json:"until"`
 	ParseErrors int   `json:"parse_errors,omitempty"`
@@ -115,7 +117,7 @@ func (s *uploadTotals) count(status int, m uploadMetrics) {
 	}
 }
 
-func (s *OpsService) RequestDiagnostics(ctx context.Context, view string, start, end time.Time, target int64) (*DiagnosticsResult, error) {
+func (s *OpsService) RequestDiagnostics(ctx context.Context, view string, start, end time.Time, target int64, relative bool) (*DiagnosticsResult, error) {
 	if err := s.RequireMonitoringEnabled(ctx); err != nil {
 		return nil, err
 	}
@@ -136,7 +138,7 @@ func (s *OpsService) RequestDiagnostics(ctx context.Context, view string, start,
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	result, err := readDiagnostics(ctx, filepath.Join(dir, "responses-diagnostics.sqlite"), view, start.Unix(), end.Unix(), target)
+	result, err := readDiagnostics(ctx, filepath.Join(dir, "responses-diagnostics.sqlite"), view, start.Unix(), end.Unix(), target, relative)
 	if err != nil {
 		return nil, infraerrors.ServiceUnavailable("DIAGNOSTICS_UNAVAILABLE", "Responses diagnostics snapshot unavailable")
 	}
@@ -145,7 +147,7 @@ func (s *OpsService) RequestDiagnostics(ctx context.Context, view string, start,
 
 // The collector publishes by atomic rename. Use a single connection per view
 // so the salt, counts and samples all come from the same immutable snapshot.
-func readDiagnostics(ctx context.Context, path, view string, start, end, target int64) (*DiagnosticsResult, error) {
+func readDiagnostics(ctx context.Context, path, view string, start, end, target int64, relative bool) (*DiagnosticsResult, error) {
 	path = filepath.ToSlash(path)
 	if filepath.VolumeName(path) != "" {
 		path = "/" + path
@@ -166,8 +168,28 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 	if err = conn.QueryRowContext(ctx, "SELECT start,until,salt,parse_errors FROM metadata").Scan(&result.Since, &result.Until, &salt, &result.ParseErrors); err != nil {
 		return nil, err
 	}
-	result.Outside = end <= result.Since || start >= result.Until
-	result.Partial = start < result.Since || end > result.Until+360
+	restricted := adminaccess.RestrictedFromContext(ctx) != nil && view != "requests"
+	if relative {
+		duration := end - start
+		end = result.Until
+		if restricted {
+			end -= end % 300
+		}
+		start = end - duration
+	} else if restricted {
+		// Only whole five-minute buckets are available to summary readers.
+		start = (start + 299) / 300 * 300
+		end = end / 300 * 300
+	}
+	result.Start, result.End = start, min(end, result.Until)
+	if result.Start < result.Since {
+		result.Start = result.Since
+	}
+	result.Outside = result.End <= result.Start
+	result.Partial = start < result.Since || end > result.Until
+	if result.Outside {
+		result.Start, result.End = 0, 0
+	}
 	if view != "overview" {
 		result.ParseErrors = 0
 	}
@@ -222,11 +244,11 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 		return nil, err
 	}
 	defer rows.Close()
-	result.Data, err = projectDiagnostics(rows, view, result.Data)
+	result.Data, err = projectDiagnostics(rows, view, result.Data, restricted)
 	return &result, err
 }
 
-func projectDiagnostics(rows *sql.Rows, view string, sizes any) (any, error) {
+func projectDiagnostics(rows *sql.Rows, view string, sizes any, restricted bool) (any, error) {
 	var totals uploadTotals
 	var unmatched, tagged int
 	users, slowUsers := map[string]bool{}, map[string]bool{}
@@ -322,15 +344,38 @@ func projectDiagnostics(rows *sql.Rows, view string, sizes any) (any, error) {
 	case "failures":
 		return failures, nil
 	case "shapes":
+		if restricted {
+			for name, buckets := range shapes {
+				for bucket, count := range buckets {
+					if count < 5 {
+						delete(buckets, bucket)
+					}
+				}
+				if len(buckets) == 0 {
+					delete(shapes, name)
+				}
+			}
+		}
 		return shapes, nil
 	case "overview":
 		return map[string]any{"large": totals, "hours": hours, "sizes": sizes, "unmatched_app": unmatched, "user_matched": tagged, "users": len(users), "slow_users": len(slowUsers)}, nil
 	case "stages", "users", "upstreams":
 		distribution := map[string]map[string]int64{}
 		for name, v := range stages {
-			slices.Sort(v)
 			n := len(v)
-			distribution[name] = map[string]int64{"n": int64(n), "p50": v[(n-1)/2], "p95": v[(95*n-1)/100], "max": v[n-1]}
+			if restricted && n < 5 {
+				continue
+			}
+			slices.Sort(v)
+			p50, p95 := v[(n-1)/2], v[(95*n-1)/100]
+			if restricted {
+				if name == "sends" || name == "body_stall_1s_count" || name == "body_stall_5s_count" || name == "body_stall_10s_count" {
+					continue
+				}
+				distribution[name] = map[string]int64{"n": int64(n), "p50": p50 / 100 * 100, "p95": p95 / 100 * 100}
+			} else {
+				distribution[name] = map[string]int64{"n": int64(n), "p50": p50, "p95": p95, "max": v[n-1]}
+			}
 		}
 		if view == "stages" {
 			return distribution, nil

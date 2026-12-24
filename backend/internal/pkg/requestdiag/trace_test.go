@@ -11,6 +11,25 @@ import (
 	"time"
 )
 
+func TestRequestDiagSendOwnership(t *testing.T) {
+	ctx, d := Begin(context.Background(), "identity", false, 0)
+	req, _ := http.NewRequestWithContext(ctx, "POST", "http://example.invalid", nil)
+	_, finish := TraceHTTP(UpstreamForAccount(req, 782341))
+	finish(nil)
+	report, _ := d.Finish(200, false)
+	if !report.SingleSendMatches(782341) || report.SingleSendMatches(782342) || report.SingleSendMatches(0) {
+		t.Fatal("only the actual sending account can be attributed")
+	}
+	raw, err := json.Marshal(report)
+	if err != nil || strings.Contains(string(raw), "782341") {
+		t.Fatal("sender identity in diagnostic report")
+	}
+	report.Sends++
+	if report.SingleSendMatches(782341) {
+		t.Fatal("multi-send request attributed to a single account")
+	}
+}
+
 func TestRequestDiagCategories(t *testing.T) {
 	const tool = `{"name":"private_tool","parameters":{"type":"object"}}`
 	const out = `{"output":[{"type":"input_image","image_url":"data:private"}],"type":"function_call_output"}`

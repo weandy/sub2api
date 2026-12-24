@@ -13,13 +13,19 @@ type upstreamKey struct{}
 // Upstream scopes tracing to model sends. Other HTTP calls (for example a
 // moderation request) may inherit the same request context.
 func Upstream(req *http.Request) *http.Request {
+	return UpstreamForAccount(req, 0)
+}
+
+// The account ID stays in process. Only a successful equality check reaches logs.
+func UpstreamForAccount(req *http.Request, accountID int64) *http.Request {
 	if From(req.Context()) == nil {
 		return req
 	}
-	return req.WithContext(context.WithValue(req.Context(), upstreamKey{}, true))
+	return req.WithContext(context.WithValue(req.Context(), upstreamKey{}, accountID))
 }
 
 type Attempt struct {
+	accountID     int64
 	StartMS       int64  `json:"start_ms"`
 	ElapsedMS     int64  `json:"elapsed_ms"`
 	Status        int    `json:"status,omitempty"`
@@ -35,6 +41,10 @@ type Attempt struct {
 	WriteError    bool   `json:"write_error,omitempty"`
 }
 
+func (r Report) SingleSendMatches(accountID int64) bool {
+	return accountID > 0 && r.Sends == 1 && len(r.Attempts) == 1 && r.Attempts[0].accountID == accountID
+}
+
 func interval(start, end time.Time) *int64 {
 	if start.IsZero() || end.Before(start) {
 		return nil
@@ -48,7 +58,8 @@ func interval(start, end time.Time) *int64 {
 // suppress phase differences that would span separate writes.
 func TraceHTTP(req *http.Request) (*http.Request, func(*http.Response)) {
 	ctx := req.Context()
-	if ctx.Value(upstreamKey{}) != true {
+	accountID, traced := ctx.Value(upstreamKey{}).(int64)
+	if !traced {
 		return req, nil
 	}
 	d := From(ctx)
@@ -56,7 +67,7 @@ func TraceHTTP(req *http.Request) (*http.Request, func(*http.Response)) {
 	var mu sync.Mutex
 	var get, got, wrote, first time.Time
 	var writes int
-	a := Attempt{StartMS: start.Sub(d.start).Milliseconds()}
+	a := Attempt{accountID: accountID, StartMS: start.Sub(d.start).Milliseconds()}
 	if req.ContentLength > 0 {
 		a.RequestSize = sizeBucket(int(min(req.ContentLength, 20_000_001)))
 	}

@@ -52,11 +52,18 @@ func (h *OpsHandler) RequestDiagnostics(view string) gin.HandlerFunc {
 			response.BadRequest(c, "Unsupported diagnostics filter")
 			return
 		}
-		data, err := h.opsService.RequestDiagnostics(c.Request.Context(), view, start, end, target)
+		relative := c.Query("start_time") == "" && c.Query("end_time") == ""
+		scope := map[string]any{"start": start.Unix(), "end": end.Unix(), "relative": relative}
+		if target > 0 {
+			scope[param] = target
+		}
+		c.Set("diagnostics_audit_scope", scope)
+		data, err := h.opsService.RequestDiagnostics(c.Request.Context(), view, start, end, target, relative)
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return
 		}
+		scope["start"], scope["end"] = data.Start, data.End
 		response.Success(c, data)
 	}
 }

@@ -23,8 +23,10 @@ SCHEMA = """
 CREATE TABLE metadata (start INTEGER, until INTEGER, salt BLOB, parse_errors INTEGER);
 CREATE TABLE traffic (at INTEGER, size TEXT, requests INTEGER, PRIMARY KEY(at,size));
 CREATE TABLE large (at INTEGER, edge TEXT, status INTEGER, user_tag BLOB, account_tag BLOB,
-                    data TEXT);
+                    data TEXT, orphan_tag BLOB);
 CREATE INDEX by_time ON large(at);
+CREATE INDEX by_user ON large(user_tag,at) WHERE user_tag IS NOT NULL;
+CREATE INDEX by_account ON large(account_tag,at) WHERE account_tag IS NOT NULL;
 """
 
 
@@ -61,7 +63,10 @@ def metrics(diag):
 
 
 def build(db, app_events, edge_events, salt, cutoff):
+    db.execute("CREATE TEMP TABLE IF NOT EXISTS linked (at INTEGER, token BLOB, PRIMARY KEY(at,token))")
     users, accounts, diagnostics = {}, {}, {}
+    app_counts = Counter()
+    orphans = []
     for event in app_events:
         if event.get("path") in ROUTES and event.get("method") == "POST":
             key = event.get("request_id")
@@ -70,8 +75,18 @@ def build(db, app_events, edge_events, salt, cutoff):
             if event.get("component") == "http.access" and "errors" not in event:
                 once(accounts, key, tag(salt, "account", event.get("account_id")))
         diag = event.get("diagnostics")
-        if isinstance(diag, dict) and any(diag.get(k) in LARGE for k in ("declared_size", "wire_size", "decoded_size")):
-            once(diagnostics, event.get("join_id"), (event["_at"], metrics(diag)))
+        if not isinstance(diag, dict):
+            continue
+        key = event.get("join_id")
+        if key:
+            app_counts[key] += 1
+        if any(diag.get(k) in LARGE for k in ("declared_size", "wire_size", "decoded_size")):
+            if not key or key in diagnostics:
+                orphans.append((event["_at"], None))
+                continue
+            verified = (event.get("single_send_account_verified") is True and
+                        diag.get("sends") == 1 and len(diag.get("attempts", [])) == 1)
+            diagnostics[key] = (event["_at"], metrics(diag), verified)
 
     traffic, joins = Counter(), Counter()
     pending = []
@@ -84,7 +99,7 @@ def build(db, app_events, edge_events, salt, cutoff):
         at = event["_at"]
         if at >= cutoff:
             traffic[at, size] += 1
-        if key:
+        if key in diagnostics:
             joins[key] += 1
         if size in LARGE or key in diagnostics:
             node = event.get("edge") or ""
@@ -93,18 +108,57 @@ def build(db, app_events, edge_events, salt, cutoff):
     db.executemany("INSERT INTO traffic VALUES (?,?,?)",
                    ((at, size, n) for (at, size), n in traffic.items()))
     for key, at, edge, status, declared in pending:
-        matched = diagnostics.pop(key, None) if joins[key] == 1 else None
+        matched = diagnostics.pop(key, None) if joins[key] == 1 and app_counts[key] == 1 else None
+        if matched:
+            db.execute("INSERT INTO linked VALUES (?,?)", (matched[0], orphan_tag(salt, key)))
+        if matched and matched[0] < cutoff <= at:
+            # Reconcile a late ingress with a previously retained app-only row.
+            db.execute("DELETE FROM large WHERE status IS NULL AND at=? AND orphan_tag=?",
+                       (matched[0], orphan_tag(salt, key)))
         if at < cutoff or (not declared and not matched):
             continue
-        db.execute("INSERT INTO large VALUES (?,?,?,?,?,?)", (
+        db.execute("INSERT INTO large VALUES (?,?,?,?,?,?,NULL)", (
             at, edge, status, users.get(key) if matched else None,
-            accounts.get(key) if matched else None, matched[1] if matched else None))
+            accounts.get(key) if matched and matched[2] else None, matched[1] if matched else None))
     # Without a unique ingress match, count the observation separately. It may
     # describe an already-counted 499. Never assign it to an ingress by time.
-    for entry in diagnostics.values():
-        if entry and entry[0] >= cutoff:
-            db.execute("INSERT INTO large VALUES (?,NULL,NULL,NULL,NULL,?)", entry)
+    for key, entry in diagnostics.items():
+        orphans.append((entry[0], orphan_tag(salt, key)))
+    db.executemany("INSERT INTO large(at,orphan_tag) VALUES (?,?)",
+                   ((at, token) for at, token in orphans if at >= cutoff))
     return sum(traffic.values())
+
+
+def orphan_tag(salt, key):
+    return hmac.digest(salt, ("orphan:" + key).encode(), hashlib.sha256)
+
+
+def verify_overlap(db, output, cutoff):
+    if not output.exists():
+        return
+    # A valid but truncated input can produce zero parse errors. Refuse to
+    # replace the snapshot if even one old ingress bucket would shrink.
+    with closing(sqlite3.connect(output.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as old:
+        for at, size, n in old.execute("SELECT at,size,requests FROM traffic WHERE at>=?", (cutoff,)):
+            row = db.execute("SELECT requests FROM traffic WHERE at=? AND size=?", (at, size)).fetchone()
+            if not row or row[0] < n:
+                raise ValueError("incomplete ingress log overlap")
+        for at, status, n, matched, users, accounts in old.execute("""
+                SELECT at,status,count(*),count(data),count(user_tag),count(account_tag)
+                FROM large WHERE status IS NOT NULL AND at>=? GROUP BY at,status""", (cutoff,)):
+            current = db.execute("""
+                SELECT count(*),count(data),count(user_tag),count(account_tag)
+                FROM large WHERE at=? AND status=?""", (at, status)).fetchone()
+            if any(a < b for a, b in zip(current, (n, matched, users, accounts))):
+                raise ValueError("incomplete diagnostic log overlap")
+        for at, token, n in old.execute("""
+                SELECT at,orphan_tag,count(*) FROM large
+                WHERE status IS NULL AND at>=? GROUP BY at,orphan_tag""", (cutoff,)):
+            remaining = db.execute("""
+                SELECT count(*) FROM large WHERE at=? AND status IS NULL AND orphan_tag IS ?""",
+                (at, token)).fetchone()[0]
+            if remaining < n and not db.execute("SELECT 1 FROM linked WHERE at=? AND token=?", (at, token)).fetchone():
+                raise ValueError("incomplete app-only log overlap")
 
 
 def carry_history(db, output, start, end):
@@ -123,8 +177,8 @@ def carry_history(db, output, start, end):
         window = (since, cutoff)
         db.executemany("INSERT INTO traffic VALUES (?,?,?)",
                        old.execute("SELECT at,size,requests FROM traffic WHERE at>=? AND at<?", window))
-        db.executemany("INSERT INTO large VALUES (?,?,?,?,?,?)",
-                       old.execute("SELECT at,edge,status,user_tag,account_tag,data FROM large WHERE at>=? AND at<?", window))
+        db.executemany("INSERT INTO large VALUES (?,?,?,?,?,?,?)",
+                       old.execute("SELECT at,edge,status,user_tag,account_tag,data,orphan_tag FROM large WHERE at>=? AND at<?", window))
         return since, cutoff, salt
 
 
@@ -156,6 +210,7 @@ def main():
             count = build(db, app, edge, salt, cutoff)
             if sum(errors.values()) > max(5, count // 20) or (not count and errors):
                 raise ValueError("excessive log parsing errors")
+            verify_overlap(db, args.output, cutoff)
             db.execute("INSERT INTO metadata VALUES (?,?,?,?)",
                        (since, int(end.timestamp()), salt, sum(errors.values())))
         owner = (args.app_dir / "sub2api.log").stat()

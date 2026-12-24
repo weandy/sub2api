@@ -11,7 +11,7 @@ export default {
   failed: '诊断快照暂不可用，请检查采集任务。',
   unsupported: '请选择不超过 7 天的时间范围。',
   stale: '快照超过 20 分钟未更新',
-  partial: '此窗口仅部分覆盖，最早可查 {time}',
+  partial: '此窗口仅部分覆盖，实际统计 {time}',
   parse: '有 {n} 条日志无法解析',
   large: '大请求',
   success: '入口 HTTP 200',

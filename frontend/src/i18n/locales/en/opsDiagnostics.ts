@@ -11,7 +11,7 @@ export default {
   failed: 'Snapshot unavailable. Check the collector.',
   unsupported: 'Select a range of up to 7 days.',
   stale: 'Snapshot over 20 minutes old',
-  partial: 'Partial coverage, available from {time}',
+  partial: 'Partial coverage, showing {time}',
   parse: '{n} records could not be parsed',
   large: 'Large requests',
   success: 'Ingress HTTP 200',

@@ -27,7 +27,7 @@ func TestOpsDiagnosticsScopeAndCoverage(t *testing.T) {
     CREATE TABLE metadata(start,until,salt,parse_errors);
     INSERT INTO metadata VALUES(1,2000,'test',0);
     CREATE TABLE traffic(at,size,requests);
-    INSERT INTO traffic VALUES(99,'>20MB',7);
+    INSERT INTO traffic VALUES(300,'>20MB',7);
     INSERT INTO traffic VALUES(120,'>20MB',3);
     CREATE TABLE large(at,edge,status,user_tag,account_tag,data);
     INSERT INTO large VALUES(130,'LAX',499,NULL,NULL,NULL),
@@ -47,7 +47,7 @@ func TestOpsDiagnosticsScopeAndCoverage(t *testing.T) {
 		2: {ID: 2, GroupIDs: []int64{2}, Platform: PlatformOpenAI, Type: AccountTypeOAuth},
 	}}}
 	read := func(ctx context.Context, view string, target int64) (*DiagnosticsResult, error) {
-		return svc.RequestDiagnostics(ctx, view, time.Unix(100, 0), time.Unix(200, 0), target)
+		return svc.RequestDiagnostics(ctx, view, time.Unix(0, 0), time.Unix(300, 0), target, false)
 	}
 	ctx := adminaccess.WithPrincipal(context.Background(), &adminaccess.Principal{Policy: adminaccess.Policy{GlobalPermissions: []string{"ops.diagnostics.read"}}})
 	for _, view := range []string{"edges", "shapes", "requests", "users", "upstreams"} {
@@ -73,7 +73,18 @@ func TestOpsDiagnosticsScopeAndCoverage(t *testing.T) {
 	require.NoError(t, err)
 	data, err := json.Marshal(result)
 	require.NoError(t, err)
-	require.Contains(t, string(data), `"p50":90`)
+	require.Contains(t, string(data), `"requests":1`)
+	require.NotContains(t, string(data), "p50")
+	single, err := read(ctx, "stages", 0)
+	require.NoError(t, err)
+	require.Empty(t, single.Data)
+	single, err = svc.RequestDiagnostics(ctx, "overview", time.Unix(159, 0), time.Unix(161, 0), 0, false)
+	require.NoError(t, err)
+	require.True(t, single.Outside)
+	latest, err := svc.RequestDiagnostics(context.Background(), "overview", time.Unix(1990, 0), time.Unix(2290, 0), 0, true)
+	require.NoError(t, err)
+	require.Equal(t, int64(1700), latest.Start)
+	require.Equal(t, int64(2000), latest.End)
 	require.NotContains(t, string(data), "body_read")
 	for _, view := range []string{"body-sizes", "stages", "requests", "edges", "failures", "shapes", "users"} {
 		report, err = read(context.Background(), view, 3)
@@ -89,4 +100,16 @@ func TestOpsDiagnosticsScopeAndCoverage(t *testing.T) {
 			require.NotContains(t, string(data), "0-1KB")
 		}
 	}
+	_, err = db.Exec(`INSERT INTO large SELECT * FROM large WHERE status=200
+		UNION ALL SELECT * FROM large WHERE status=200
+		UNION ALL SELECT * FROM large WHERE status=200
+		UNION ALL SELECT * FROM large WHERE status=200`)
+	require.NoError(t, err)
+	multi, err := read(restricted, "upstreams", 1)
+	require.NoError(t, err)
+	data, err = json.Marshal(multi)
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"n":5`)
+	require.NotContains(t, string(data), `"max"`)
+	require.NotContains(t, string(data), `"p50":90`)
 }

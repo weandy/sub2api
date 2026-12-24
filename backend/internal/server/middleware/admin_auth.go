@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
@@ -271,6 +272,15 @@ func recordAdminKeyRequest(c *gin.Context, audit *service.AuditLogService, item 
 		entry.Extra = map[string]any{"admin_key_id": item.ID, "admin_key_name": item.Name, "full_access": item.Policy.FullAccess}
 		uid := item.CreatedBy
 		entry.ActorUserID = &uid
+		if strings.HasPrefix(c.FullPath(), "/api/v1/admin/ops/diagnostics/") {
+			entry.RequestID, _ = c.Request.Context().Value(ctxkey.RequestID).(string)
+			if action := auditSensitiveReads[c.Request.Method+" "+c.FullPath()]; action != "" {
+				entry.Extra["diagnostic_action"] = action
+			}
+			if scope, ok := c.Get("diagnostics_audit_scope"); ok {
+				entry.Extra["diagnostics_scope"] = scope
+			}
+		}
 	}
 	if reason := c.GetString("admin_key_denial_reason"); reason != "" {
 		if entry.Extra == nil {

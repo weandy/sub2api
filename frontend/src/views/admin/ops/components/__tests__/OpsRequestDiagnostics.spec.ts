@@ -13,7 +13,7 @@ it('shows coverage, fetches sensitive views on demand and clears a previous look
     const data = view === 'overview'
       ? { large, users: 3, slow_users: 1, user_matched: 12, unmatched_app: 2 }
       : view === 'users' ? { large, stages: {} } : {}
-    return { since: 1, until: 200, partial: true, data }
+    return { since: 1, start: 1, end: 200, until: 200, partial: true, data }
   })
   const wrapper = mount(OpsRequestDiagnostics, {
     props: { refreshToken: 0, timeRange: '1h', start: null, end: null },
@@ -34,5 +34,17 @@ it('shows coverage, fetches sensitive views on demand and clears a previous look
   expect(wrapper.text()).not.toContain('已匹配大请求')
   await wrapper.setProps({ timeRange: '30d' })
   expect(wrapper.get('[role="alert"]').text()).toContain('7 天')
+  wrapper.unmount()
+})
+
+it('retries when the snapshot rotates between the overview and metrics', async () => {
+  fetchView.mockReset()
+  fetchView.mockResolvedValueOnce({ until: 1 }).mockResolvedValue({ until: 2 })
+  const wrapper = mount(OpsRequestDiagnostics, {
+    props: { refreshToken: 0, timeRange: '5m', start: null, end: null },
+    global: { plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { opsDiagnostics } } })] }
+  })
+  await flushPromises()
+  expect(fetchView.mock.calls.map(call => call[0])).toEqual(['overview', 'stages', 'overview', 'stages'])
   wrapper.unmount()
 })

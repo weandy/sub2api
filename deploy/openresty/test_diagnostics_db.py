@@ -9,7 +9,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from diagnostics_db import SCHEMA, build, carry_history, metrics, records, tag
+from diagnostics_db import SCHEMA, build, carry_history, metrics, records, tag, verify_overlap
 
 
 class SnapshotTest(unittest.TestCase):
@@ -21,7 +21,7 @@ class SnapshotTest(unittest.TestCase):
                 "private": {"bytes": "1-5MB"}}, "body": "private"}
         audit = dict(method="POST", path="/v1/responses", request_id="unique")
         app = [dict(audit, stage="http", user_id=17), dict(audit, component="http.access", account_id=31)]
-        app.extend(dict(join_id=k, diagnostics=diag, _at=120) for k in
+        app.extend(dict(join_id=k, diagnostics=diag, _at=120, single_send_account_verified=True) for k in
                    ("unique", "ambiguous", "duplicated", "duplicated", "missing"))
         edge = [dict(join_id="unique", content_length="unknown", status=499, _at=120, edge="LAX")]
         edge.extend(dict(join_id=k, content_length="10-20MB", status=499, _at=120)
@@ -29,13 +29,36 @@ class SnapshotTest(unittest.TestCase):
         with closing(sqlite3.connect(":memory:")) as db:
             db.executescript(SCHEMA)
             self.assertEqual(build(db, app, edge, b"salt", 100), 5)
-            self.assertEqual(db.execute("SELECT count(status),count(data),count(*) FROM large").fetchone(), (5, 3, 7))
+            self.assertEqual(db.execute("SELECT count(status),count(*) FROM large").fetchone(), (5, 9))
             user, account, raw = db.execute("SELECT user_tag,account_tag,data FROM large WHERE edge='LAX'").fetchone()
             self.assertEqual(user, tag(b"salt", "user", 17))
             self.assertEqual(account, tag(b"salt", "account", 31))
             self.assertNotIn("private", raw)
             self.assertEqual(json.loads(raw)["write"], 42)
             self.assertNotIn("write", json.loads(metrics(dict(diag, sends=2))))
+
+    def test_legacy_failover_duplicate_and_missing_ids(self):
+        diag = {"sends": 1, "attempts": [{"write_ms": 5}], "decoded_size": ">20MB"}
+        app = [dict(join_id=k, diagnostics=diag, _at=120) for k in ("legacy", "failover", "mixed", "")]
+        app[1]["single_send_account_verified"] = False
+        app.append(dict(join_id="mixed", diagnostics={"decoded_size": "1-5MB"}, _at=120))
+        app.extend(dict(component="http.access", method="POST", path="/responses",
+                        request_id=k, account_id=23) for k in ("legacy", "failover"))
+        edges = [dict(join_id=k, content_length=">20MB", status=499, _at=120)
+                 for k in ("legacy", "failover", "mixed")]
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript(SCHEMA)
+            build(db, app, edges, b"salt", 100)
+            self.assertEqual(db.execute("SELECT count(data),count(account_tag) FROM large WHERE status=499").fetchone(), (2, 0))
+            self.assertEqual(db.execute("SELECT count(*) FROM large WHERE status IS NULL").fetchone(), (2,))
+
+    def test_late_ingress_reconciles_across_cutoff(self):
+        app = [dict(join_id="late", diagnostics={"wire_size": ">20MB"}, _at=3599)]
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript(SCHEMA)
+            build(db, app, [], b"salt", 0)
+            build(db, app, [dict(join_id="late", status=499, _at=3601)], b"salt", 3600)
+            self.assertEqual(db.execute("SELECT status FROM large").fetchall(), [(499,)])
 
     def test_rotation_and_incremental_window(self):
         with tempfile.TemporaryDirectory() as root:
@@ -58,10 +81,17 @@ class SnapshotTest(unittest.TestCase):
                 db.executescript("""
                     INSERT INTO metadata VALUES (0,7200,'salt',0);
                     INSERT INTO traffic VALUES (1,'unknown',1),(200,'>20MB',1),(3600,'>20MB',2);
-                    INSERT INTO large VALUES (200,'LAX',499,NULL,NULL,NULL);
+                    INSERT INTO large VALUES (200,'LAX',499,NULL,NULL,NULL,NULL);
                 """)
             with closing(sqlite3.connect(":memory:")) as db:
                 db.executescript(SCHEMA)
                 self.assertEqual(carry_history(db, output, 100, 7800), (100, 3600, "salt"))
                 self.assertEqual(db.execute("SELECT at FROM traffic").fetchall(), [(200,)])
                 self.assertEqual(db.execute("SELECT at FROM large").fetchall(), [(200,)])
+                with self.assertRaisesRegex(ValueError, "incomplete ingress"):
+                    verify_overlap(db, output, 3600)
+                db.execute("INSERT INTO traffic VALUES (3600,'>20MB',2)")
+                verify_overlap(db, output, 3600)
+                db.execute("DELETE FROM large")
+                with self.assertRaisesRegex(ValueError, "incomplete diagnostic"):
+                    verify_overlap(db, output, 100)

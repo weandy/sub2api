@@ -24,6 +24,8 @@ export interface UploadOverview {
 }
 
 export interface DiagnosticSnapshot<T> {
+  start: number
+  end: number
   since: number
   until: number
   parse_errors?: number
@@ -41,7 +43,7 @@ export interface RequestTiming {
 }
 
 export type Stages = Record<string, { n: number; p50: number; p95: number; max: number }>
-interface Views {
+export interface Views {
   overview: UploadOverview
   'body-sizes': Record<string, number>
   stages: Stages

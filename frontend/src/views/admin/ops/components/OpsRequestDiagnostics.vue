@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getDiagnostics, type DiagnosticSnapshot, type RequestTiming, type Stages, type UploadOverview, type UploadTotals } from '@/api/admin/opsDiagnostics'
+import { getDiagnostics, type DiagnosticSnapshot, type RequestTiming, type Stages, type UploadOverview, type UploadTotals, type Views } from '@/api/admin/opsDiagnostics'
 
 const props = defineProps<{ refreshToken: number; timeRange: string; start: string | null; end: string | null }>()
 const { t, locale } = useI18n()
@@ -62,7 +62,7 @@ function clearLookup() {
   stages.value = {}
 }
 
-async function load(lookup = false) {
+async function load(lookup = false, retry = true) {
   controller?.abort()
   controller = new AbortController()
   const { signal } = controller
@@ -77,41 +77,50 @@ async function load(lookup = false) {
   }
   loading.value = true
   try {
-    if (!lookup) {
-      const current = await getDiagnostics('overview', params, signal)
-      if (signal.aborted) return
-      snapshot.value = current
-      lastFetch = Date.now()
-      if (current.outside) return
+    const current = await getDiagnostics('overview', params, signal)
+    if (signal.aborted) return
+    snapshot.value = current
+    lastFetch = Date.now()
+    if (current.outside) return
+    const read = async <K extends keyof Views>(view: K, query = params) => {
+      const result = await getDiagnostics(view, query, signal)
+      if (signal.aborted || result.until !== current.until || result.start !== current.start || result.end !== current.end) {
+        throw new Error('snapshot changed')
+      }
+      return result.data
     }
     switch (tab.value) {
       case 'stages':
-        stages.value = (await getDiagnostics('stages', params, signal)).data
+        stages.value = await read('stages')
         break
       case 'requests':
-        requests.value = (await getDiagnostics('requests', params, signal)).data
+        requests.value = await read('requests')
         break
       case 'edges':
-        edges.value = (await getDiagnostics('edges', params, signal)).data
+        edges.value = await read('edges')
         break
       case 'failures':
-        failures.value = (await getDiagnostics('failures', params, signal)).data
+        failures.value = await read('failures')
         break
       case 'sizes':
-        shapes.value = (await getDiagnostics('shapes', params, signal)).data
+        shapes.value = await read('shapes')
         break
       case 'lookup':
         if (lookup) {
           const filter = mode.value === 'users' ? 'user_id' : 'account_id'
-          const result = (await getDiagnostics(mode.value, { ...params, [filter]: target.value }, signal)).data
+          const result = await read(mode.value, { ...params, [filter]: target.value })
           if (signal.aborted) return
           stages.value = result.stages
           lookupCount.value = 'large' in result ? result.large.requests : result.requests
         }
         break
     }
-  } catch {
+  } catch (reason) {
     if (signal.aborted) return
+    if (retry && reason instanceof Error && reason.message === 'snapshot changed') {
+      await load(lookup, false)
+      return
+    }
     if (lookup && snapshot.value) lookupError.value = true
     else error.value = label('failed')
   } finally {
@@ -122,7 +131,7 @@ async function load(lookup = false) {
 watch([timeParams, tab], () => { void load() }, { immediate: true })
 watch([mode, target], clearLookup)
 watch(() => props.refreshToken, () => {
-  if (!loading.value && tab.value !== 'lookup' && Date.now() - lastFetch > 300000) void load()
+  if (!loading.value && Date.now() - lastFetch > 300000) void load(tab.value === 'lookup' && lookupCount.value !== undefined)
 })
 onBeforeUnmount(() => controller?.abort())
 </script>
@@ -148,7 +157,7 @@ onBeforeUnmount(() => controller?.abort())
     <template v-else-if="snapshot && totals && overview">
       <div class="mt-2 text-xs text-amber-600" role="status">
         <p v-if="Date.now() / 1000 - snapshot.until > 1200">{{ label('stale') }}</p>
-        <p v-if="snapshot.partial">{{ t('opsDiagnostics.partial', { time: time(snapshot.since) }) }}</p>
+        <p v-if="snapshot.partial">{{ t('opsDiagnostics.partial', { time: time(snapshot.start) + ' – ' + time(snapshot.end) }) }}</p>
         <p v-if="snapshot.parse_errors">{{ t('opsDiagnostics.parse', { n: snapshot.parse_errors }) }}</p>
       </div>
       <div class="my-4 grid grid-cols-2 gap-3 rounded-xl bg-gray-50 p-4 dark:bg-dark-800 sm:grid-cols-3 lg:grid-cols-5">
