@@ -5,7 +5,7 @@ import CandyProbe from '../CandyProbe.vue'
 
 const api = vi.hoisted(() => ({
   view: vi.fn(), plan: vi.fn(), policy: vi.fn(), preview: vi.fn(), stop: vi.fn(),
-  diagnose: vi.fn(), review: vi.fn()
+  diagnose: vi.fn(), review: vi.fn(), unfreeze: vi.fn()
 }))
 vi.mock('@/api/admin/candyProbe', () => ({ probeAPI: () => api }))
 vi.mock('vue-i18n', async original => ({
@@ -47,6 +47,26 @@ describe('controlled candy probes', () => {
     api.plan.mockResolvedValue(plan)
   })
   afterEach(() => vi.restoreAllMocks())
+
+  it('requires settlement and explicit review before lifting a billing freeze', async () => {
+    const frozen = { ...view, policy: { ...view.policy, enabled: false, auto: false, manual: false, frozen: 'overrun' },
+      ledger: { ...view.ledger, incidents: [{ id: 31, disposition: 'overrun', micros: 55000, reserved: 50000 }] } }
+    api.view.mockResolvedValueOnce({ ...frozen, can_unfreeze: false })
+      .mockResolvedValueOnce({ ...frozen, can_unfreeze: true })
+    const { wrapper, button } = await open()
+    await button('policy').trigger('click')
+    expect(wrapper.text()).toContain('0.055')
+    expect(button('unfreeze').attributes('disabled')).toBeDefined()
+    await button('refresh').trigger('click')
+    await flushPromises()
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    await button('unfreeze').trigger('click')
+    expect(api.unfreeze).not.toHaveBeenCalled()
+    await button('unfreeze').trigger('click')
+    await flushPromises()
+    expect(api.unfreeze).toHaveBeenCalledWith(2)
+    expect(api.policy).not.toHaveBeenCalled()
+  })
 
   it('previews the jitter range and persists the selected percentage', async () => {
     const { wrapper } = await open()

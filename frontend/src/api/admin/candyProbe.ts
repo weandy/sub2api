@@ -16,16 +16,34 @@ export interface ProbePlan extends Omit<SimPlan, 'settings'> {
 export interface Preflight extends SimPreview {
   manual_blocked: string
   route: string
+  request_id_header: string
+  verified_account_at: string | null
+  feed_until: string | null
   issuer: string
   until: string | null
 }
 
 export interface ProbeView {
+  can_unfreeze: boolean
   policy: Simulation['policy']
   defaults: ProbeSettings
   plans: ProbePlan[]
   bindings: Record<string, string>
   ledger: Omit<Simulation['ledger'], 'pending'> & {
+    incidents: {
+      id: number
+      disposition: 'bill_conflict' | 'overrun' | 'unmatched'
+      received_at: string
+      resolved_by: number | null
+      attempt_id: number | null
+      account_id: number | null
+      day: string | null
+      reserved: number | null
+      actual: number | null
+      micros: number
+      binding: string | null
+      revoked: boolean
+    }[]
     pending: { id: number; account_id: number; intent_at: string; reserved: number }[]
   }
   history: Omit<Simulation['history'], 'items'> & {
@@ -44,6 +62,9 @@ export function probeAPI(account: number) {
     },
     async stop(revision: number) {
       return (await apiClient.post<ProbeView>(base + '/stop', { revision })).data
+    },
+    async unfreeze(revision: number) {
+      await apiClient.post(base + '/unfreeze', { revision })
     },
     async preview(settings: ProbeSettings) {
       return (await apiClient.post<Preflight>(base + '/preview', settings)).data

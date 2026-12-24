@@ -79,8 +79,11 @@
             <p v-if="preview" class="break-all rounded-lg bg-gray-50 p-3 dark:bg-dark-700">
               <strong>{{ preview.blocked ? label(preview.blocked) : label('ready') }}</strong>
               · {{ preview.mapped || '—' }} · {{ label('route') }} {{ preview.route || '—' }}
+              <span v-if="preview.request_id_header" class="block">{{ label('requestHeader') }} {{ preview.request_id_header }}</span>
+              <span v-if="preview.verified_account_at" class="block">{{ label('snapshotAt') }} {{ preview.verified_account_at }}</span>
               <span v-if="preview.issuer" class="block">
                 {{ preview.issuer }} · {{ preview.binding }} · {{ preview.version }} · {{ label('until') }} {{ date(preview.until) }}
+                · {{ label('feedUntil') }} {{ date(preview.feed_until) }}
                 · {{ label('reserveSim') }} {{ money(preview.reserve) }}
               </span>
               <span v-if="preview.manual_blocked" class="block text-amber-700 dark:text-amber-300">{{ label(preview.manual_blocked) }}</span>
@@ -100,6 +103,26 @@
           </form>
         </template>
         <template v-else-if="tab === 'policy'">
+          <section v-if="data.policy.frozen || data.ledger.incidents?.length" class="space-y-2 rounded-lg border border-amber-500/50 p-3">
+            <strong>{{ label('incidents') }}</strong>
+            <div v-for="issue in data.ledger.incidents" :key="issue.id" class="break-words border-t border-gray-200 pt-2 dark:border-dark-600">
+              <p>#{{ issue.id }} · {{ label(issue.disposition) }} · {{ date(issue.received_at) }}
+                <span v-if="issue.resolved_by"> · {{ label('reconciledBy') }} #{{ issue.resolved_by }}</span>
+              </p>
+              <p v-if="issue.attempt_id">
+                {{ label('accountID') }} #{{ issue.account_id }} · {{ issue.binding }} · {{ label(issue.revoked ? 'retired' : 'retireNeeded') }}
+                · {{ label('attemptId') }} #{{ issue.attempt_id }} · {{ issue.day }}
+              </p>
+              <p>{{ label('receiptAmount') }} {{ money(issue.micros) }}
+                · {{ label('reserveSim') }} {{ issue.reserved == null ? '—' : money(issue.reserved) }}
+                · {{ label('settled') }} {{ issue.actual == null ? '—' : money(issue.actual) }}
+              </p>
+            </div>
+            <template v-if="data.policy.frozen">
+              <p>{{ label('unfreezeHint') }}</p>
+              <button class="btn btn-secondary" :disabled="!data.can_unfreeze" @click="unfreeze">{{ label('unfreeze') }}</button>
+            </template>
+          </section>
           <form class="space-y-4" @submit.prevent="savePolicy">
             <p>{{ label('scope') }}</p>
             <div class="flex flex-wrap gap-5">
@@ -261,6 +284,15 @@ function stop() {
     await stepUp.run(() => api.stop(revision))
     await load()
     notice.value = label('stopped')
+  })
+}
+function unfreeze() {
+  if (!data.value?.can_unfreeze || !window.confirm(label('confirmUnfreeze'))) return
+  const revision = data.value.policy.revision
+  return run(async () => {
+    await stepUp.run(() => api.unfreeze(revision))
+    await load()
+    notice.value = label('unfrozen')
   })
 }
 function check() {
