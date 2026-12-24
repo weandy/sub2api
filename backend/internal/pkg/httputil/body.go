@@ -127,9 +127,7 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 		if errors.As(err, &readErr) {
 			readErr.Elapsed = time.Since(startedAt)
 		}
-		if diag != nil {
-			diag.BodyFailed(classifyRequestBodyReadError(req, err))
-		}
+		recordBodyFailure(diag, req, err)
 		return requestBodyBuffer{}, err
 	}
 
@@ -145,9 +143,7 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 	diag.Add("body_decode", decodeStart)
 	if err != nil {
 		err = fmt.Errorf("decode Content-Encoding %q: %w", enc, err)
-		if diag != nil {
-			diag.BodyFailed(classifyRequestBodyReadError(req, err))
-		}
+		recordBodyFailure(diag, req, err)
 		return requestBodyBuffer{}, err
 	}
 
@@ -157,6 +153,17 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 	diag.Decoded(len(decoded.data))
 
 	return decoded, nil
+}
+
+func recordBodyFailure(diag *requestdiag.Trace, req *http.Request, err error) {
+	if diag == nil {
+		return
+	}
+	if errors.Is(err, ErrRequestBodyMemoryBudget) {
+		diag.BodyFailed("memory_budget")
+		return
+	}
+	diag.BodyFailed(classifyRequestBodyReadError(req, err))
 }
 
 // Read bounded chunks as bytes arrive, then assemble the exact-size result.
@@ -242,6 +249,9 @@ func ReadLenientJSONRequestBodyWithPrealloc(req *http.Request, maxNormalizedByte
 		return nil, err
 	}
 	normalized, err := normalizeLenientJSONRequestBody(req.Context(), body.data, maxNormalizedBytes)
+	if err != nil {
+		recordBodyFailure(requestdiag.From(req.Context()), req, err)
+	}
 	if err != nil || normalized.charged > 0 {
 		body.release(req.Context())
 	}

@@ -13,8 +13,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestdiag"
 	"github.com/klauspost/compress/zstd"
 )
+
+func TestRequestDiagBodyMemoryExhausted(t *testing.T) {
+	ctx, trace := requestdiag.Begin(context.Background(), "identity", false, 0)
+	ctx, release := WithRequestBodyMemoryBudget(ctx, NewBodyMemoryBudget(1))
+	defer release()
+	req := httptest.NewRequestWithContext(ctx, "POST", "/", strings.NewReader("test"))
+	if _, err := ReadRequestBodyWithPrealloc(req); !errors.Is(err, ErrRequestBodyMemoryBudget) {
+		t.Fatal(err)
+	}
+	report, _ := trace.Finish(503, false)
+	if report.BodyError != "memory_budget" {
+		t.Fatal(report.BodyError)
+	}
+}
 
 func TestRequestBodyMemoryBudgetSharedUntilRelease(t *testing.T) {
 	budget := NewBodyMemoryBudget(1024)

@@ -181,7 +181,7 @@ func (d *Trace) Finish(status int, canceled bool) (Report, bool) {
 			r.LogRate = 1
 		}
 	}
-	for _, event := range []string{"forward", "first_frame", "first_semantic", "first_text", "first_tool"} {
+	for _, event := range []string{"forward", "first_frame", "first_semantic", "first_text", "first_tool", "first_write", "first_flush"} {
 		if r.Offsets[event] >= 8000 {
 			r.LogRate = 1
 		}

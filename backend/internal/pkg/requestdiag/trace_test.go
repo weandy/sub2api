@@ -152,6 +152,15 @@ func TestRequestDiagFirstValidatedShape(t *testing.T) {
 }
 
 func TestRequestDiagTimingSelection(t *testing.T) {
+	for _, event := range []string{"first_write", "first_flush"} {
+		_, slow := Begin(context.Background(), "identity", false, 0)
+		slow.draw = 0.99
+		slow.start = time.Now().Add(-9 * time.Second)
+		slow.Mark(event)
+		if _, keep := slow.Finish(200, false); !keep {
+			t.Fatal(event)
+		}
+	}
 	_, d := Begin(context.Background(), "identity", false, 1)
 	d.draw = 0.99
 	d.start = time.Now().Add(-time.Minute)
