@@ -61,10 +61,7 @@ func TestCandyProbeHTTPPostgres(t *testing.T) {
 		c.Set("auth_method", service.AuditAuthMethodJWT)
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 17})
 	})
-	h := admin.NewCandyHandler(nil, nil)
-	h.Probes = probes
-	stepCount := 0
-	h.ProbeStepUp = func(c *gin.Context) { stepCount++ }
+	h := admin.ProvideCandyHandler(nil, nil, nil, probes)
 	registerCandyProbeRoutes(group, &handler.Handlers{Admin: &handler.AdminHandlers{Candy: h}})
 	call := func(method, path string, input, output any, status int) {
 		raw, err := json.Marshal(input)
@@ -144,7 +141,6 @@ func TestCandyProbeHTTPPostgres(t *testing.T) {
 	call("POST", "/stop", gin.H{"revision": view.Policy.Revision}, &view, 200)
 	require.False(t, view.Policy.Enabled)
 	require.Equal(t, int64(2), view.Policy.Epoch)
-	require.Greater(t, stepCount, 5)
 	require.NotContains(t, string(view.History), candy.Prompt)
 	require.NotContains(t, string(view.History), "response_hash")
 	t.Log("diagnostic, three wrong, review and stop via admin HTTP OK")

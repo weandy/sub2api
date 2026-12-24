@@ -98,4 +98,4 @@ DF 或 OAuth 的受信核账作业提供实扣微元。上游可证明客户端�
 {"event":"certificate-1","receipt":{"correlation":"example-correlation","bill_ref":"proof-1","no_charge":true,"currency":"CNY","micros":0}}
 ```
 
-发生冲突或超额时，全站冻结。核账端在新的权威回执中增加 `resolve_receipt`，填后台异常行的回执 ID，保留原始账单和更正历史。A6 以 `a6` 对象携带 token_name、quota、other 替代 micros。确认原扣款无误时也须重新提供凭证。完成纠偏和涉事授权撤销、结清在途与待核后，管理员可二次验证解除冻结。重新开通计划需重新诊断校准。
+发生冲突或超额时，全站冻结。核账端在新的权威回执中增加 `resolve_receipt`，填后台异常行的回执 ID，保留原始账单和更正历史。A6 以 `a6` 对象携带 token_name、quota、other 替代 micros。确认原扣款无误时也须重新提供凭证。完成纠偏和涉事授权撤销、结清在途与待核后，管理员可登录后台确认并解除冻结。重新开通计划需重新诊断校准。

@@ -275,7 +275,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	store := repository.NewCandyStore(db)
 	simulator := candy.ProvideSimulator(db)
 	probes := service.ProvideCandyProbes(db, accountRepository, groupRepository, channelRepository, settingRepository, concurrencyService, openAIGatewayService, pluginManager)
-	candyHandler := admin.ProvideCandyHandler(store, accountRepository, simulator, probes, totpService, userService)
+	candyHandler := admin.ProvideCandyHandler(store, accountRepository, simulator, probes)
 	channelHandler := admin.NewChannelHandler(channelService, billingService, pricingService)
 	channelMonitorHandler := admin.NewChannelMonitorHandler(channelMonitorService)
 	channelMonitorRequestTemplateRepository := repository.NewChannelMonitorRequestTemplateRepository(client, db)

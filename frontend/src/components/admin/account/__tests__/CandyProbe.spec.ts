@@ -33,7 +33,7 @@ const view = {
 async function open(type: 'oauth' | 'apikey' = 'oauth') {
   const wrapper = mount(CandyProbe, {
     props: { account: { id: 1, type, group_ids: [2, 3] } as Account },
-    global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, TotpStepUpDialog: true } }
+    global: { stubs: { BaseDialog: { template: '<div><slot /></div>' } } }
   })
   await flushPromises()
   const button = (name: string) => wrapper.findAll('button').find(b => b.text() === 'admin.candyProbe.' + name)!

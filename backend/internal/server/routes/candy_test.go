@@ -37,16 +37,17 @@ func TestCandyProbeGuards(t *testing.T) {
 	group := r.Group("/api/v1/admin", func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyUserRole), service.RoleAdmin)
 		c.Set("auth_method", c.GetHeader("Method"))
+		if c.GetHeader("Actor") == "user" {
+			c.Set(string(middleware.ContextKeyUserRole), service.RoleUser)
+		}
 		if c.GetHeader("Actor") != "" {
 			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 17})
 		}
 	})
-	h := admin.NewCandyHandler(nil, nil)
-	h.Probes = &candy.Probes{}
-	h.ProbeStepUp = func(c *gin.Context) { c.AbortWithStatus(http.StatusUnauthorized) }
+	h := admin.ProvideCandyHandler(nil, nil, nil, &candy.Probes{})
 	registerCandyProbeRoutes(group, &handler.Handlers{Admin: &handler.AdminHandlers{Candy: h}})
 	call := func(method, path, auth, actor string) int {
-		req := httptest.NewRequest(method, "/api/v1/admin/candy/accounts/1/probes"+path, strings.NewReader("{}"))
+		req := httptest.NewRequest(method, "/api/v1/admin/candy/accounts/1/probes"+path, strings.NewReader(`{"unknown_field":true}`))
 		req.Header.Set("Method", auth)
 		req.Header.Set("Actor", actor)
 		w := httptest.NewRecorder()
@@ -57,7 +58,10 @@ func TestCandyProbeGuards(t *testing.T) {
 	for path, method := range map[string]string{"/shadow": "PUT", "/policy": "PUT", "/stop": "POST", "/plan": "PUT", "/review": "PUT", "/diagnose": "POST", "/unfreeze": "POST"} {
 		require.Equal(t, 403, call(method, path, service.AuditAuthMethodAdminAPIKey, "actor"))
 		require.Equal(t, 403, call(method, path, jwt, ""))
-		require.Equal(t, 401, call(method, path, jwt, "actor"))
+		require.Equal(t, 403, call(method, path, service.AuditAuthMethodMCPOAuth, "actor"))
+		require.Equal(t, 403, call(method, path, jwt, "user"))
+		// A signed-in administrator reaches strict input validation without TOTP.
+		require.Equal(t, 400, call(method, path, jwt, "actor"))
 	}
 	require.Equal(t, 404, call("POST", "/receipt", jwt, "actor"))
 	require.Equal(t, 403, call("GET", "/shadow", service.AuditAuthMethodAdminAPIKey, "actor"))

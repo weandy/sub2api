@@ -185,15 +185,11 @@
       </fieldset>
     </div>
   </BaseDialog>
-  <TotpStepUpDialog :controller="stepUp" />
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
-import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
-import { useStepUp, isStepUpCancelled, isStepUpBlocked } from '@/composables/useStepUp'
 import type { Account } from '@/types'
 import type { SimFilter, SimEvent } from '@/api/admin/candySimulation'
 import { probeAPI, type ProbeSettings, type ProbePolicy, type ProbePlan, type Preflight, type ProbeView } from '@/api/admin/candyProbe'
@@ -207,8 +203,6 @@ const api = probeAPI(props.account.id)
 const groups = computed(() => props.account.group_ids ?? props.account.groups?.map(g => g.id) ?? [])
 const groupName = (id: number) => props.account.groups?.find(g => g.id === id)?.name
 const label = useSimLabels(true)
-const { t } = useI18n()
-const stepUp = useStepUp()
 const tabs = ['plans', 'policy', 'records', 'shadow'] as const
 const tab = ref<typeof tabs[number]>('plans')
 const data = ref<ProbeView>()
@@ -310,13 +304,12 @@ async function run(action: () => Promise<void>) {
   try {
     await action()
   } catch (err) {
-    if (isStepUpCancelled(err)) return
     if (err instanceof Error && err.message === 'currencyMismatch') {
       error.value = label('currencyMismatch')
       return
     }
     const status = (err as { status?: number }).status
-    error.value = isStepUpBlocked(err) ? t('stepUp.notEnabled') : label(status === 409 ? 'conflictSim' : status === 400 ? 'invalidSim' : 'error')
+    error.value = label(status === 409 ? 'conflictSim' : status === 400 ? 'invalidSim' : 'error')
   } finally {
     busy.value = false
   }
@@ -329,7 +322,7 @@ function clearFlags() {
 function savePolicy() {
   const input = { ...policy.value!, daily_micros: micros(daily.value), routine_micros: micros(routine.value) }
   return run(async () => {
-    await stepUp.run(() => api.policy(input))
+    await api.policy(input)
     await load()
     notice.value = label('saved')
   })
@@ -337,7 +330,7 @@ function savePolicy() {
 function stop() {
   const revision = data.value!.policy.revision
   return run(async () => {
-    await stepUp.run(() => api.stop(revision))
+    await api.stop(revision)
     await load()
     notice.value = label('stopped')
   })
@@ -346,7 +339,7 @@ function unfreeze() {
   if (!data.value?.can_unfreeze || !window.confirm(label('confirmUnfreeze'))) return
   const revision = data.value.policy.revision
   return run(async () => {
-    await stepUp.run(() => api.unfreeze(revision))
+    await api.unfreeze(revision)
     await load()
     notice.value = label('unfrozen')
   })
@@ -364,7 +357,7 @@ function save() {
       return
     }
     if (input.enabled && !window.confirm(label('confirmSchedule') + ' ' + usd(pre.reserve))) return
-    const saved = await stepUp.run(() => api.plan(input, pre.evidence, current.value))
+    const saved = await api.plan(input, pre.evidence, current.value)
     await load(saved.id)
     notice.value = label('saved')
   })
@@ -372,7 +365,7 @@ function save() {
 function disable(action: 'archive' | 'pause') {
   if (!current.value || (action === 'archive' && !window.confirm(label('archiveConfirm')))) return
   return run(async () => {
-    await stepUp.run(() => api.plan(current.value!.settings, '', current.value, action))
+    await api.plan(current.value!.settings, '', current.value, action)
     await load(action === 'archive' ? 0 : selected.value)
   })
 }
@@ -381,7 +374,7 @@ function diagnose() {
   const plan = current.value!
   const key = crypto.randomUUID()
   return run(async () => {
-    const result = await stepUp.run(() => api.diagnose(plan, key))
+    const result = await api.diagnose(plan, key)
     await load()
     notice.value = label('queued') + ' #' + result.id
   })
@@ -399,7 +392,7 @@ function showHistory() {
 }
 function review(event: SimEvent, value: string) {
   return run(async () => {
-    await stepUp.run(() => api.review(event, value))
+    await api.review(event, value)
     data.value = await readView(filter.value)
   })
 }
