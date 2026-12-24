@@ -51,9 +51,84 @@ export interface ProbeView {
   }
 }
 
+export interface ShadowSettings {
+  revision: number
+  enabled: boolean
+  sample_percent: number
+  fresh_minutes: number
+  min_spare: number
+  min_samples: number
+}
+
+interface CacheProof {
+  hits: number
+  total: number
+  samples: number
+}
+
+export interface ShadowProof {
+  plan: number
+  revision: number
+  event?: number
+  confirmed?: string
+  deadline?: string
+  correct?: string
+  mapped?: string
+  supply?: {
+    version: number
+    domain: string
+    market: CacheProof
+    continuation: CacheProof
+    price_micros: number
+    limit_micros: number
+    measured_at: string
+    valid_until: string
+    discount_verified: boolean
+    baseline: boolean
+  }
+}
+
+export interface ShadowView {
+  settings: ShadowSettings
+  active_revision: number
+  updated: string | null
+  dropped: number
+  total: number
+  keep: number
+  switch: number
+  unknown: number
+  items: {
+    at: string
+    snapshot: string
+    settings: ShadowSettings
+    entry: string
+    group: number
+    model?: string
+    protocol?: string
+    effort?: string
+    actual: number
+    proposed: number
+    outcome: 'switch' | 'keep' | 'unknown'
+    reason: string
+    source: ShadowProof
+    order: {
+      path: string
+      remaining: number
+      candidates?: { account: number, known: boolean, used: number, capacity: number, waiting: number }[]
+    }
+    checks?: { proof: ShadowProof, reason: string }[]
+  }[]
+}
+
 export function probeAPI(account: number) {
   const base = '/admin/candy/accounts/' + account + '/probes'
   return {
+    async shadow(days: number, plan: number) {
+      return (await apiClient.get<ShadowView>(base + '/shadow', { params: { days, plan } })).data
+    },
+    async saveShadow(input: ShadowSettings) {
+      await apiClient.put(base + '/shadow', input)
+    },
     async view(params: SimFilter) {
       return (await apiClient.get<ProbeView>(base, { params })).data
     },

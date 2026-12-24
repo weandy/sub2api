@@ -1,7 +1,7 @@
 <template>
   <BaseDialog :show="true" :title="label('title') + ' · ' + account.name + ' #' + account.id" width="extra-wide" @close="emit('close')">
     <div class="space-y-4 text-sm text-gray-800 dark:text-gray-200">
-      <div class="flex flex-wrap items-center justify-between gap-2">
+      <div v-if="tab !== 'shadow'" class="flex flex-wrap items-center justify-between gap-2">
         <p>{{ label('intro') }}</p>
         <button class="btn btn-secondary" :disabled="busy" @click="refresh">{{ label('refresh') }}</button>
         <button v-if="data" class="btn btn-secondary text-red-600 dark:text-red-400"
@@ -10,16 +10,16 @@
       <p v-if="error" role="alert" class="text-red-600 dark:text-red-400">{{ error }}</p>
       <p v-if="notice" role="status" class="text-primary-600 dark:text-primary-400">{{ notice }}</p>
       <fieldset v-if="data && cfg && policy" :disabled="busy" class="min-w-0 space-y-4">
-        <div class="flex flex-wrap gap-x-5 gap-y-2 rounded-lg bg-gray-50 p-3 dark:bg-dark-700">
+        <div v-if="tab !== 'shadow'" class="flex flex-wrap gap-x-5 gap-y-2 rounded-lg bg-gray-50 p-3 dark:bg-dark-700">
           <strong>{{ label(data.policy.enabled ? 'running' : 'stopped') }} · {{ label('epoch') }} {{ data.policy.epoch }}</strong>
           <strong v-if="data.policy.frozen" class="text-red-500">{{ label('frozen') }} · {{ label(data.policy.frozen) }}</strong>
           <span>{{ label('inflight') }} {{ data.ledger.inflight }}</span>
           <span>{{ label('held') }} {{ money(data.ledger.held) }}</span>
           <span>{{ label('cancelled') }} {{ data.ledger.cancelled }}</span>
         </div>
-        <div class="flex flex-wrap gap-2">
-          <button v-for="key in tabs" :key="key" class="btn" :class="tab === key ? 'btn-primary' : 'btn-secondary'"
-            @click="tab = key">{{ label(key) }}</button>
+        <div class="tabs grid grid-cols-2 md:grid-cols-4">
+          <button v-for="key in tabs" :key="key" class="tab px-2" :class="{ 'tab-active': tab === key }"
+            :aria-pressed="tab === key" @click="tab = key; error = notice = ''">{{ label(key) }}</button>
         </div>
         <template v-if="tab === 'plans'">
           <div class="flex gap-2">
@@ -157,6 +157,7 @@
             </p>
           </details>
         </template>
+        <CandyShadow v-else-if="tab === 'shadow'" :account="account.id" :plans="data.plans" :selected="selected" />
         <CandySimHistory v-else :data="data" :filter="filter" @filter="filterHistory" @review="review" />
       </fieldset>
     </div>
@@ -174,6 +175,7 @@ import type { Account } from '@/types'
 import type { SimFilter, SimPolicy, SimEvent } from '@/api/admin/candySimulation'
 import { probeAPI, type ProbeSettings, type ProbePlan, type Preflight, type ProbeView } from '@/api/admin/candyProbe'
 import CandySimHistory from './CandySimHistory.vue'
+import CandyShadow from './CandyShadow.vue'
 import { useSimLabels, target, money, date } from './candySimFormat'
 
 const emit = defineEmits<{ close: [] }>()
@@ -184,7 +186,7 @@ const groupName = (id: number) => props.account.groups?.find(g => g.id === id)?.
 const label = useSimLabels(true)
 const { t } = useI18n()
 const stepUp = useStepUp()
-const tabs = ['plans', 'policy', 'records'] as const
+const tabs = ['plans', 'policy', 'records', 'shadow'] as const
 const tab = ref<typeof tabs[number]>('plans')
 const data = ref<ProbeView>()
 const policy = ref<SimPolicy>()

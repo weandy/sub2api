@@ -5,7 +5,7 @@ import CandyProbe from '../CandyProbe.vue'
 
 const api = vi.hoisted(() => ({
   view: vi.fn(), plan: vi.fn(), policy: vi.fn(), preview: vi.fn(), stop: vi.fn(),
-  diagnose: vi.fn(), review: vi.fn(), unfreeze: vi.fn()
+  diagnose: vi.fn(), review: vi.fn(), unfreeze: vi.fn(), shadow: vi.fn(), saveShadow: vi.fn()
 }))
 vi.mock('@/api/admin/candyProbe', () => ({ probeAPI: () => api }))
 vi.mock('vue-i18n', async original => ({
@@ -47,6 +47,59 @@ describe('controlled candy probes', () => {
     api.plan.mockResolvedValue(plan)
   })
   afterEach(() => vi.restoreAllMocks())
+
+  it('keeps sampling separate from paid probes and persists the full account policy', async () => {
+    const settings = { enabled: false, revision: 0, sample_percent: 10, fresh_minutes: 30, min_spare: 1, min_samples: 30 }
+    const initial = { items: [], settings, active_revision: 0, total: 0, keep: 0, switch: 0, unknown: 0, dropped: 0 }
+    api.shadow.mockResolvedValue(initial)
+    const { wrapper, button } = await open()
+    await button('shadow').trigger('click')
+    await flushPromises()
+    const action = (key: string) => wrapper.findAll('button').find(b => b.text() === 'admin.candyShadow.' + key)!
+    expect(api.shadow).toHaveBeenCalledWith(1, 0)
+    expect(wrapper.text()).toContain('admin.candyShadow.start')
+    await action('settings').trigger('click')
+    await wrapper.get('[role="switch"]').trigger('click')
+    await wrapper.get('[name="min_spare"]').setValue('3')
+    await action('days7').trigger('click')
+    await flushPromises()
+    expect(api.shadow).toHaveBeenLastCalledWith(7, 0)
+    const expected = { ...settings, enabled: true, min_spare: 3 }
+    api.shadow.mockResolvedValue({ ...initial, settings: { ...expected, revision: 1 } })
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.saveShadow).toHaveBeenCalledWith(expected)
+    expect(wrapper.text()).toContain('admin.candyShadow.pending')
+    expect(api.policy).not.toHaveBeenCalled()
+    expect(api.diagnose).not.toHaveBeenCalled()
+  })
+
+  it('filters shadow history by plan and expands the ordered evidence', async () => {
+    const settings = { enabled: true, revision: 4, sample_percent: 10, fresh_minutes: 30, min_spare: 1, min_samples: 30 }
+    const row = {
+      at: '2026-12-24T02:34:56Z', snapshot: '2026-12-24T02:34:55Z',
+      actual: 1, proposed: 42, entry: 'responses', model: 'public', group: 2, effort: 'high', settings,
+      outcome: 'switch', reason: 'eligible', source: {
+        plan: 9, revision: 7, event: 27, confirmed: '2026-12-24T02:32:00Z', deadline: '2026-12-24T03:02:00Z'
+      },
+      order: { path: 'legacy', remaining: 2, candidates: [{ account: 3 }, { account: 42 }] },
+      checks: [{ proof: { plan: 10, revision: 1 }, reason: 'same_domain' }, { proof: { plan: 11, revision: 2 }, reason: 'eligible' }]
+    }
+    api.shadow.mockResolvedValue({ items: [row], settings, active_revision: 4, total: 1, keep: 0, switch: 1, unknown: 0, dropped: 0 })
+    const { wrapper, button } = await open()
+    await button('shadow').trigger('click')
+    await flushPromises()
+    await wrapper.get('select').setValue('9')
+    await flushPromises()
+    expect(api.shadow).toHaveBeenLastCalledWith(1, 9)
+    expect(wrapper.text()).toContain('#42')
+    await wrapper.get('tbody button').trigger('click')
+    expect(wrapper.text()).toContain('admin.candyShadow.same_domain')
+    expect(wrapper.text()).toContain('#27')
+    expect(wrapper.text()).not.toContain('undefined')
+    await button('records').trigger('click')
+    expect(wrapper.text()).not.toContain('admin.candyShadow.same_domain')
+  })
 
   it('requires settlement and explicit review before lifting a billing freeze', async () => {
     const frozen = { ...view, policy: { ...view.policy, enabled: false, auto: false, manual: false, frozen: 'overrun' },
