@@ -88,8 +88,8 @@ type uploadCohort struct {
 	Requests int `json:"requests"`
 	Tagged   int `json:"tagged"`
 	Users    int `json:"users"`
-	Top1     int `json:"top1"`
-	Top3     int `json:"top3"`
+	Top1     int `json:"top1,omitempty"`
+	Top3     int `json:"top3,omitempty"`
 	counts   map[string]int
 }
 
@@ -105,8 +105,12 @@ func (c *uploadCohort) add(user []byte) {
 	c.counts[string(user)]++
 }
 
-func (c *uploadCohort) finish() {
+func (c *uploadCohort) finish(restricted bool) {
 	c.Users = len(c.counts)
+	if restricted && c.Users < 5 {
+		c.counts = nil
+		return
+	}
 	var top [3]int
 	for _, n := range c.counts {
 		for i := range top {
@@ -166,9 +170,9 @@ func (d *uploadDistribution) finish(restricted bool) *uploadDistribution {
 		}
 	}
 	d.users = nil
-	d.Slow.finish()
-	d.VerySlow.finish()
-	d.Long.finish()
+	d.Slow.finish(restricted)
+	d.VerySlow.finish(restricted)
+	d.Long.finish(restricted)
 	if restricted && d.Samples < 5 {
 		return nil
 	}

@@ -4,8 +4,8 @@ export interface UploadCohort {
   requests: number
   tagged: number
   users: number
-  top1: number
-  top3: number
+  top1?: number
+  top3?: number
 }
 
 export interface UploadDistribution {

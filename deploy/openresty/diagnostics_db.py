@@ -246,7 +246,9 @@ def main():
                                                 rebuild=args.rebuild)
             # Read both sides across the boundary, including audit events that
             # precede completion. Only publish records from the refreshed range.
-            read_from = datetime.fromtimestamp(max(since, cutoff - 3600), timezone.utc)
+            # The audit for the earliest retained ingress may predate the
+            # retention boundary. build() applies cutoff to all published rows.
+            read_from = datetime.fromtimestamp(cutoff - 3600, timezone.utc)
             app = records(args.app_dir.glob("sub2api*.log*"), read_from, end, True, errors, include_access=True)
             edge = records(args.edge_log.parent.glob(args.edge_log.name + "*"), read_from, end, False, errors)
             count = build(db, app, edge, salt, cutoff)

@@ -311,8 +311,8 @@ onBeforeUnmount(() => {
                     <td>{{ name }}</td>
                     <td>{{ stats.requests }} / {{ samples }} · {{ percent(stats.requests, samples) }}</td>
                     <td>{{ stats.tagged }} / {{ stats.requests }}</td><td>{{ stats.users }}</td>
-                    <td>{{ percent(stats.top1, stats.tagged) }}</td>
-                    <td>{{ percent(stats.top3, stats.tagged) }}</td>
+                    <td>{{ stats.top1 == null ? '—' : percent(stats.top1, stats.tagged) }}</td>
+                    <td>{{ stats.top3 == null ? '—' : percent(stats.top3, stats.tagged) }}</td>
                   </tr></tbody>
                 </table>
               </div>

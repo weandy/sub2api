@@ -175,4 +175,15 @@ func TestOpsDiagnosticsUploadDistribution(t *testing.T) {
 	limited := read(restricted, "edges").Data.(map[string]*uploadTotals)
 	require.Nil(t, limited["SJC"].Upload)
 	require.NotNil(t, limited["LAX"].Upload)
+	redacted, err := json.Marshal(limited)
+	require.NoError(t, err)
+	require.NotContains(t, string(redacted), "top1")
+	require.NotContains(t, string(redacted), "top3")
+	var cohort uploadCohort
+	for _, id := range []string{"a", "a", "b", "c", "d", "e"} {
+		cohort.add([]byte(id))
+	}
+	cohort.finish(true)
+	require.Equal(t, 2, cohort.Top1)
+	require.Equal(t, 4, cohort.Top3)
 }

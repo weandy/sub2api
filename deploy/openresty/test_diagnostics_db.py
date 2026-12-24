@@ -6,13 +6,46 @@ import tempfile
 import unittest
 from collections import Counter
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
-from diagnostics_db import SCHEMA, build, carry_history, metrics, records, speed_band, tag, verify_overlap
+from diagnostics_db import SCHEMA, build, carry_history, main, metrics, records, speed_band, tag, verify_overlap
 
 
 class SnapshotTest(unittest.TestCase):
+    def test_rebuild_keeps_audit_before_seven_day_boundary(self):
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        boundary = now - timedelta(days=7, seconds=15)
+        before = (boundary - timedelta(minutes=2)).isoformat()
+        after = (boundary + timedelta(minutes=2)).isoformat()
+        audit = dict(time=before, stage="http", method="POST", path="/responses", user_id=9,
+                     request_id="cross", msg="security_audit.gateway_check_start")
+        diag = dict(time=after, msg="gateway.responses_diagnostics", join_id="cross",
+                    diagnostics={"wire_size": "10-20MB", "durations_ms": {"body_read": 30000},
+                                 "body_progress": {"complete": True, "body_received_bytes": 12000000}})
+        ingress = [dict(timestamp=before, join_id="expired", status=200, content_length=">20MB"),
+                   dict(timestamp=after, join_id="cross", status=200, content_length="10-20MB")]
+        with tempfile.TemporaryDirectory() as root:
+            output = Path(root) / "history.sqlite"
+            edge = Path(root) / "edge.jsonl"
+            edge.write_text("\n".join(map(json.dumps, ingress)))
+            (Path(root) / "sub2api.log").write_text("\n".join(map(json.dumps, [audit, diag])))
+            with closing(sqlite3.connect(output)) as old:
+                old.executescript(SCHEMA)
+                old.execute("ALTER TABLE large DROP COLUMN speed_band")
+                old.execute("INSERT INTO metadata VALUES (?,?,?,0)",
+                            (int(boundary.timestamp()) - 3600, int(now.timestamp()) - 300, b"salt"))
+                old.commit()
+            args = ["collector", "--app-dir", root, "--edge-log", str(edge), "--output", str(output),
+                    "--since", (now - timedelta(days=8)).isoformat(), "--rebuild"]
+            with patch("sys.argv", args):
+                main()
+            with closing(sqlite3.connect(output)) as db:
+                self.assertEqual(db.execute("SELECT sum(requests) FROM traffic").fetchone(), (1,))
+                self.assertEqual(db.execute("SELECT user_tag,speed_band FROM large").fetchall(),
+                                 [(tag(b"salt", "user", 9), 0)])
+
     def test_speed_bands_and_missing_measurements(self):
         def sample(n, ms=20000, complete=True):
             return {"body_progress": {"complete": complete, "body_received_bytes": n},
