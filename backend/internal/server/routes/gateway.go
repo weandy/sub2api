@@ -11,6 +11,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestdiag"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -701,9 +702,12 @@ func compositeTargetPlatformMiddleware(
 		// Live 入口按 session.model 分发并改写（与白名单准入、Live handler 的
 		// 解析保持一致），避免顶层 model 别名与 session 模型不一致时改错对象。
 		routePath := c.FullPath()
+		diag := requestdiag.From(c.Request.Context())
+		resolveStart := diag.Start()
 		model := requestmodel.FromBodyForRoute(routePath, c.GetHeader("Content-Type"), body)
 		if model != "" {
 			decision, err := resolver.Resolve(c.Request.Context(), apiKey.Group.ID, model, compositeRouteEndpointForPath(c.Request.URL.Path))
+			diag.Add("composite_resolve", resolveStart)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"type": "server_error", "message": "Failed to resolve composite model route"}})
 				c.Abort()
@@ -768,7 +772,10 @@ func compositeTargetPlatformMiddleware(
 			c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), decision))
 			if upstreamModel := strings.TrimSpace(decision.UpstreamModel); upstreamModel != "" && upstreamModel != model && gjson.ValidBytes(body) {
 				if _, modelPath := requestmodel.JSONModelPathForRoute(routePath, body); modelPath != "" {
+					diag.ObserveShape(body, true)
+					rewriteStart := diag.Start()
 					body = service.RewriteCompositeRequestModel(body, modelPath, upstreamModel)
+					diag.Add("body_rewrite", rewriteStart)
 				}
 			}
 		}

@@ -1,0 +1,63 @@
+package service
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestdiag"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+func TestRequestDiagSSE(t *testing.T) {
+	const events = "data: {\"type\":\"response.created\"}\n\n" +
+		"data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{}\"}\n\n" +
+		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n" +
+		"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n"
+	for _, passthrough := range []bool{false, true} {
+		ctx, trace := requestdiag.Begin(context.Background(), "identity", false, 0)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequestWithContext(ctx, "POST", "/v1/responses", nil)
+		svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}}
+		resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(events))}
+		account := &Account{ID: 1, Platform: PlatformOpenAI}
+		if passthrough {
+			_, err := svc.handleStreamingResponsePassthrough(ctx, resp, c, account, time.Now(), "mock", "mock")
+			require.NoError(t, err)
+		} else {
+			_, err := svc.handleStreamingResponse(ctx, resp, c, account, time.Now(), "mock", "mock")
+			require.NoError(t, err)
+		}
+		report, _ := trace.Finish(200, false)
+		for _, event := range []string{"first_frame", "first_semantic", "first_text", "first_tool"} {
+			require.Contains(t, report.Offsets, event)
+		}
+		require.Contains(t, rec.Body.String(), "hello")
+		require.True(t, rec.Flushed)
+	}
+}
+
+func TestRequestDiagNoTextForMetadataOrReasoning(t *testing.T) {
+	_, trace := requestdiag.Begin(context.Background(), "identity", false, 0)
+	observer := sseDiagnostics{trace: trace}
+	observer.finishFrame()
+	observer.observe("response.created", `{}`)
+	require.False(t, observer.frame)
+	observer.finishFrame()
+	require.True(t, observer.frame)
+	require.False(t, observer.semantic)
+	observer.observe("response.reasoning_text.delta", `{"delta":"thought"}`)
+	observer.observe("response.output_text.delta", `{"delta":""}`)
+	require.True(t, observer.semantic)
+	require.False(t, observer.text)
+	observer.observe("response.completed", `{"response":{"output":[{"content":[{"type":"output_text","text":"ok"}]},{"type":"function_call"}]}}`)
+	require.True(t, observer.text)
+	require.True(t, observer.tool)
+}

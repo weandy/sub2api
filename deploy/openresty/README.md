@@ -1,0 +1,63 @@
+# Responses 请求延迟诊断
+
+仅针对 POST 的 `/v1/responses`、`/responses` 和 `/backend-api/codex/responses`。入口数据覆盖三个路径。完整的分段计时针对 OpenAI HTTP 转发，SSE 事件覆盖原生 Responses 和透传。协议转换、插件接管、非流式请求及提前退出时，部分字段会缺失。WebSocket 升级和子路径在采集范围之外。
+
+## 1. 入口统计
+
+将两个片段放在 OpenResty 可读的目录，例如 `/etc/openresty/sub2api/`。
+
+- 在 `http {}` 内、站点配置之前加入 `include /etc/openresty/sub2api/diagnostics-http.conf;`。
+- 在代理站点原有的 `access_log` **同一层级**加入 `include /etc/openresty/sub2api/diagnostics-access.conf;`。子层一旦声明自己的访问日志就会覆盖父层继承。若父层有多个站点共享日志，请在目标站点同时保留原日志指令，核对最终命中的 location。
+- 核对日志路径与权限，使用站点实际运行的 OpenResty 二进制和配置执行 `openresty -t`，通过后再按站点流程重载。移除两个 include 并重新检查、重载即可关闭。
+
+默认写入相对安装前缀的 `logs/sub2api-responses.jsonl`，每个匹配请求完成时一条，缓冲 32 KiB，最长每 2 秒刷出。请纳入现有日志轮转。记录编码枚举、协议、状态、边缘节点三字码和长度桶。`request_length` 包括请求行和头，`content_length` 来自声明值，缺失记为 `unknown`。节点码仅作边缘线索。
+
+`request_s` 是代理处理请求的总秒数。`upstream_connect_s`、`upstream_header_s` 和 `upstream_response_s` 分别表示代理连接应用、获取响应头和获取响应的用时，可能包含多次尝试或缺失值。流式转发时收包和上游处理可能重叠。只比较各层自己的时间间隔，无法用总时长相减直接求出客户端上传耗时。
+
+## 2. 应用分段计时
+
+合并到现有配置的 `gateway` 下，按实例加载配置。两个布尔开关默认关闭。以下配置开启计时和结构抽样。只采计时时，将 `request_shape_sampling` 设为 `false`。关闭 `request_diagnostics` 即可停用两项应用采集。代理日志可独立启停。
+
+```yaml
+gateway:
+  request_diagnostics: true
+  request_shape_sampling: true
+  large_request_shape_rate: 0.5
+```
+
+环境变量依次为 `GATEWAY_REQUEST_DIAGNOSTICS`、`GATEWAY_REQUEST_SHAPE_SAMPLING`、`GATEWAY_LARGE_REQUEST_SHAPE_RATE`。变更后按应用部署流程重启对应实例。
+
+在应用 INFO 日志中筛选 `msg=gateway.responses_diagnostics`。建议用 JSON 格式。诊断事件跳过 Ops 系统日志入库。仅对两边均唯一且非空的 `join_id` 做关联，它取自网关签发的响应头 `X-Request-ID`。若代理提前断开或取不到合法 UUID，单独计入缺失率。关联号仅用于短期匹配，聚合时删除。限制诊断日志读取权限，建议明细最多保留 7 天。
+
+| 应用字段 | 口径 |
+|---|---|
+| `wire_size`、`decoded_size`、`audit_size` | 实际读到的 HTTP 实体、解码后的正文、提交审计时的正文大小桶。读包失败时 `body_error` 为固定分类，前者可能只有部分数据 |
+| `durations_ms` | 同一阶段多次执行累计毫秒。缺失表示未观测到，0 也可能表示不足 1 ms |
+| `body_read`、`body_assemble`、`body_decode` | 首次真实读取到 EOF 或失败、读完后合并缓冲、已有内容编码的解码。预读回填直接复用 |
+| `auth`、`allowlist_scan`、`conflict_scan`、`composite_resolve`、`body_parse`、`body_rewrite` | 鉴权、白名单模型提取、重复字段扫描、合成路由解析、处理器校验解析及主要改写 |
+| `security_audit`、`account_audit` | 入口审计和选号后检查的前台耗时，异步任务的后台运行时间另计 |
+| `user_slot`、`account_slot`、`user_wait`、`account_wait` | 槽位获取总耗时已包含相应等待分支。等待期间可能发心跳 |
+| `billing`、`balance_reserve`、`scheduler` | 资格复查、余额预留、调度选号 |
+| `attempts`、`sends` | 保留前 4 次模型 HTTP 发送明细和总次数。`start_ms` 相对应用入口，`elapsed_ms` 到响应头完成或错误。其余间隔相对本次发送 |
+| `connect_ms`、`write_ms`、`wait_header_ms` | 获取连接（含池等待）、拿到连接至写完请求、写完至响应头返回。结合 `reused`、`http_major` 和 `connections` 看。提前响应、重复或缺少回调时省略无法计算的阶段 |
+| `offsets_ms` | 相对诊断中间件入口的首次事件，包括读包、解码、处理器、审计、转发和下游写入。上游 SSE 的 `first_frame` 取完整数据帧结束，`first_semantic` 沿用语义判断，`first_text`、`first_tool` 分别记录回答文本、函数或自定义工具事件 |
+| `first_write`、`first_flush` | 应用首次写入及刷新，可能只是心跳。客户端实际看到文字的时间需客户端计时 |
+
+## 3. 结构抽样和分析
+
+按解码后的字节数分档，1 MB = 1,000,000 B，右端包含边界。
+
+| 大小 | 结构抽样概率 |
+|---|---:|
+| ≤ 1 MB | 0.1% |
+| 1–5 MB | 0.5% |
+| 5–10 MB | 2% |
+| > 10 MB | 默认 50%，可用 `large_request_shape_rate` 在 0 到 1 间调整 |
+
+抽中后只扫描已校验的原始 JSON。每实例同时最多 1 次，输入上限 64 MiB，跳过嵌套值的深度上限 64，软截止 25 ms。`shape_status` 为 `ok` 时读取 `shape`，其余按 `busy`、`size`、`depth`、`timeout`、`changed`、`invalid` 统计跳过原因。缺少状态表示未抽中或未进入抽样点。观察 `shape_scan` 和各档完成率，特别留意密集工具历史的超时偏差。
+
+`shape` 只包含指令、文本、内联图片、内联文件、引用、工具定义、工具调用、工具结果、推理及其他类别的数量桶和字节桶。按原始 JSON 值计量，含转义和引号。工具结果内嵌图片计入工具结果。未知数据与外层标点计入其他。日志不含正文、动态键、工具名、URL、用户标识或正文哈希。
+
+应用计时默认抽取 1%，解码后超过 10 MB 时抽取 25%，至少覆盖全部结构样本。达到 8 秒的主要分段或首输出事件、408、5xx、取消、重复发送和部分传输异常全留。全局日志级别、重复日志采样和采集器丢弃仍会影响落盘。
+
+分析时按大小、流式标志、重试和结果分组，先统计入口总量、可关联率和结构成功率。计时样本估计总体分布时按 `1/log_rate` 加权，结构样本使用 `1/shape_rate`。先比较 `body_read`、两类排队、审计、`write_ms` 与 `wait_header_ms` 的 P50、P95，再看同档内各结构类别的字节桶。扫描超时和资源不足造成的缺失需要单列，概率权重无法消除这种偏差。

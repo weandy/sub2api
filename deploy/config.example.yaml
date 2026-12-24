@@ -289,6 +289,11 @@ gateway:
   # Keep below the reverse proxy's `client_body_timeout` so the application's structured 408 is the one the client sees.
   # 需低于反向代理的 `client_body_timeout`，确保客户端看到的是应用返回的结构化 408。
   request_body_read_timeout_seconds: 120
+  # HTTP Responses 匿名分段计时及独立的结构抽样开关，后者依赖前者。
+  request_diagnostics: false
+  request_shape_sampling: false
+  # 解码后超过 10,000,000 字节的结构采样概率，范围 0 至 1。
+  large_request_shape_rate: 0.5
   downstream_write_timeout_seconds: 120
   # Pure-text endpoint body limit (embeddings and alpha/search), default 32 MiB.
   # 纯文本端点请求体上限（embeddings、alpha/search），默认 32 MiB。

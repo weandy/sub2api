@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestdiag"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -441,6 +442,14 @@ func (h *ConcurrencyHelper) waitForSlotWithPingTimeout(c *gin.Context, slotType 
 		}
 		if result.Acquired {
 			return result.ReleaseFunc, nil
+		}
+	}
+
+	if diag := requestdiag.From(ctx); diag != nil {
+		if slotType == "user" {
+			defer diag.Add("user_wait", diag.Start())
+		} else {
+			defer diag.Add("account_wait", diag.Start())
 		}
 	}
 

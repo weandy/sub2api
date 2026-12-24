@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestdiag"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 
 	"github.com/gin-gonic/gin"
@@ -63,7 +64,10 @@ func RejectConflictingRequestFields() gin.HandlerFunc {
 		}
 		requestmodel.ResetRequestBody(c.Request, body)
 
+		diag := requestdiag.From(c.Request.Context())
+		start := diag.Start()
 		field, conflict := requestmodel.ConflictingField(c.GetHeader("Content-Type"), body)
+		diag.Add("conflict_scan", start)
 		if !conflict {
 			c.Next()
 			return

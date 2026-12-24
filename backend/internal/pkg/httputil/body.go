@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestdiag"
 )
 
 const (
@@ -108,30 +110,51 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 		}
 	}
 
+	diag := requestdiag.From(req.Context())
+	var reader io.Reader = req.Body
+	var measured *requestdiag.Reader
+	if diag != nil {
+		measured = &requestdiag.Reader{Source: req.Body, Trace: diag}
+		reader = measured
+	}
 	startedAt := time.Now()
-	raw, err := readRequestBodyChunksWithBudget(req.Context(), req.Body, capHint, req.ContentLength)
+	raw, err := readRequestBodyChunksWithBudget(req.Context(), reader, capHint, req.ContentLength)
+	if measured != nil {
+		measured.Finish()
+	}
 	if err != nil {
 		var readErr *RequestBodyReadError
 		if errors.As(err, &readErr) {
 			readErr.Elapsed = time.Since(startedAt)
+		}
+		if diag != nil {
+			diag.BodyFailed(classifyRequestBodyReadError(req, err))
 		}
 		return requestBodyBuffer{}, err
 	}
 
 	enc := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Encoding")))
 	if enc == "" || enc == "identity" {
+		diag.Decoded(len(raw.data))
 		return raw, nil
 	}
 
 	defer raw.release(req.Context())
+	decodeStart := diag.Start()
 	decoded, err := decompressRequestBodyWithBudget(req.Context(), enc, raw.data)
+	diag.Add("body_decode", decodeStart)
 	if err != nil {
-		return requestBodyBuffer{}, fmt.Errorf("decode Content-Encoding %q: %w", enc, err)
+		err = fmt.Errorf("decode Content-Encoding %q: %w", enc, err)
+		if diag != nil {
+			diag.BodyFailed(classifyRequestBodyReadError(req, err))
+		}
+		return requestBodyBuffer{}, err
 	}
 
 	req.Header.Del("Content-Encoding")
 	req.Header.Del("Content-Length")
 	req.ContentLength = int64(len(decoded.data))
+	diag.Decoded(len(decoded.data))
 
 	return decoded, nil
 }
