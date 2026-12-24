@@ -1089,6 +1089,10 @@ type GatewayConfig struct {
 	OpenAIHighEffortFirstOutputTimeoutSeconds int `mapstructure:"openai_high_effort_first_output_timeout_seconds"`
 	// 请求体最大字节数，用于网关请求体大小限制
 	MaxBodySize int64 `mapstructure:"max_body_size"`
+	// RequestDiagnostics enables anonymous, sampled HTTP Responses diagnostics.
+	RequestDiagnostics    bool    `mapstructure:"request_diagnostics"`
+	RequestShapeSampling  bool    `mapstructure:"request_shape_sampling"`
+	LargeRequestShapeRate float64 `mapstructure:"large_request_shape_rate"`
 	// RequestBodyMemoryBudgetBytes bounds buffered ingress allocations per instance; 0 disables it.
 	// When unset in config and env it defaults to 1/4 of the memory limit (at least 1 GiB).
 	RequestBodyMemoryBudgetBytes int64 `mapstructure:"request_body_memory_budget_bytes"`
@@ -2694,6 +2698,9 @@ func setDefaults() {
 	viper.SetDefault("gateway.antigravity_fallback_cooldown_minutes", 1)
 	viper.SetDefault("gateway.antigravity_extra_retries", 10)
 	viper.SetDefault("gateway.max_body_size", int64(256*1024*1024))
+	viper.SetDefault("gateway.request_diagnostics", false)
+	viper.SetDefault("gateway.request_shape_sampling", false)
+	viper.SetDefault("gateway.large_request_shape_rate", 0.5)
 	// Without explicit config or env, load() replaces this with a size derived
 	// from the memory limit (see autoRequestBodyMemoryBudget).
 	viper.SetDefault("gateway.request_body_memory_budget_bytes", defaultRequestBodyMemoryBudgetBytes)
@@ -3537,6 +3544,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.MaxBodySize <= 0 {
 		return fmt.Errorf("gateway.max_body_size must be positive")
+	}
+	if !(c.Gateway.LargeRequestShapeRate >= 0 && c.Gateway.LargeRequestShapeRate <= 1) {
+		return fmt.Errorf("gateway.large_request_shape_rate must be between 0 and 1")
 	}
 	if c.Gateway.RequestBodyMemoryBudgetBytes < 0 {
 		return fmt.Errorf("gateway.request_body_memory_budget_bytes must be non-negative")

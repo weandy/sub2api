@@ -20,6 +20,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestdiag"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -2346,8 +2347,12 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		}
 	}
 
+	diagnostics := sseDiagnostics{trace: requestdiag.From(ctx)}
 	for documentScanner.Scan() {
 		line := publicOpenAISSELine(documentScanner.Text())
+		if line == "" {
+			diagnostics.finishFrame()
+		}
 		if eventType, ok := extractOpenAISSEEventLine(line); ok {
 			pendingSSEEventType = eventType
 			eventType = strings.TrimSpace(eventType)
@@ -2359,6 +2364,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			dataBytes := []byte(data)
 			trimmedData := strings.TrimSpace(data)
 			rawEventType := effectiveOpenAISSEEventType(dataBytes, pendingSSEEventType)
+			diagnostics.observe(rawEventType, trimmedData)
 			observer.ObserveOpenAI(dataBytes, rawEventType)
 			if clientModel != "" {
 				line = s.replaceModelInSSELine(line, mappedModel, clientModel)

@@ -1,0 +1,87 @@
+package middleware
+
+import (
+	"bytes"
+	"compress/gzip"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestdiag"
+	"github.com/gin-gonic/gin"
+)
+
+func TestRequestDiagnosticsIngress(t *testing.T) {
+	router := gin.New()
+	router.Use(RequestLogger(), RequestDiagnostics(true, 1), RequestBodyLimit(2<<20), RejectConflictingRequestFields())
+	var trace *requestdiag.Trace
+	router.POST("/v1/responses", func(c *gin.Context) {
+		trace = requestdiag.From(c.Request.Context())
+		body, err := httputil.ReadLenientJSONRequestBodyWithPrealloc(c.Request, 16<<20)
+		if err != nil || len(body) < 10_000_000 || c.Request.Header.Get("Content-Encoding") != "" {
+			t.Fatal("decoded request")
+		}
+		if p, ok := c.Request.Body.(*httputil.PrereadBody); !ok || &p.Bytes()[0] != &body[0] {
+			t.Fatal("preread lost")
+		}
+		trace.ObserveShape(body, true)
+		_, _ = c.Writer.WriteString("data: ok\n\n")
+		c.Writer.Flush()
+	})
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	_, _ = zw.Write([]byte(`{"input":"` + strings.Repeat("a", 10_317_000) + `"}`))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", "/v1/responses", &buf)
+	wireLength := req.ContentLength
+	req.Header.Set("Content-Encoding", "gzip")
+	req.Header.Set("X-Request-ID", "untrusted")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if trace == nil || !rec.Flushed || rec.Body.String() != "data: ok\n\n" || rec.Header().Get("X-Request-ID") == "untrusted" {
+		t.Fatal("response changed")
+	}
+	r, keep := trace.Finish(200, false)
+	if r.Progress == nil || !r.Progress.Complete || r.Progress.ReceivedBytes != wireLength ||
+		r.Progress.CompletionRatio == nil || *r.Progress.CompletionRatio != 1 || r.LogRate != 1 {
+		t.Fatalf("original wire progress: %+v", r.Progress)
+	}
+	if !keep || r.Encoding != "gzip" || r.Decoded != "10-20MB" || r.Wire == r.Decoded || r.ShapeStatus != "ok" {
+		t.Fatalf("%+v", r)
+	}
+	for _, event := range []string{"first_data", "body_eof", "decoded", "first_write", "first_flush"} {
+		if _, ok := r.Offsets[event]; !ok {
+			t.Fatal(event)
+		}
+	}
+	for _, stage := range []string{"body_read", "body_decode", "conflict_scan"} {
+		if _, ok := r.Durations[stage]; !ok {
+			t.Fatal(stage)
+		}
+	}
+}
+
+func TestRequestDiagnosticsScope(t *testing.T) {
+	router := gin.New()
+	router.Use(RequestDiagnostics(false, 0))
+	for _, path := range []string{"/v1/responses", "/responses", "/backend-api/codex/responses", "/v1/responses/compact", "/v1/chat/completions"} {
+		router.Any(path, func(c *gin.Context) {
+			if requestdiag.From(c.Request.Context()) != nil {
+				c.Status(http.StatusAccepted)
+			} else {
+				c.Status(http.StatusOK)
+			}
+		})
+		for _, method := range []string{"POST", "GET"} {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+			if (rec.Code == http.StatusAccepted) != (method == "POST" && strings.HasSuffix(path, "/responses")) {
+				t.Fatalf("%s %s", method, path)
+			}
+		}
+	}
+}

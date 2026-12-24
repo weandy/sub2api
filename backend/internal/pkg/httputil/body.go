@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestdiag"
 )
 
 const (
@@ -90,6 +92,7 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 		return requestBodyBuffer{}, nil
 	}
 	if err := req.Context().Err(); err != nil {
+		recordBodyFailure(requestdiag.From(req.Context()), req, err)
 		return requestBodyBuffer{}, err
 	}
 	if preread, ok := req.Body.(*PrereadBody); ok {
@@ -108,32 +111,60 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 		}
 	}
 
+	diag := requestdiag.From(req.Context())
+	var reader io.Reader = req.Body
+	var measured *requestdiag.Reader
+	if diag != nil {
+		measured = &requestdiag.Reader{Source: req.Body, Trace: diag}
+		reader = measured
+	}
 	startedAt := time.Now()
-	raw, err := readRequestBodyChunksWithBudget(req.Context(), req.Body, capHint, req.ContentLength)
+	raw, err := readRequestBodyChunksWithBudget(req.Context(), reader, capHint, req.ContentLength)
+	if measured != nil {
+		measured.Finish()
+	}
 	if err != nil {
 		var readErr *RequestBodyReadError
 		if errors.As(err, &readErr) {
 			readErr.Elapsed = time.Since(startedAt)
 		}
+		recordBodyFailure(diag, req, err)
 		return requestBodyBuffer{}, err
 	}
 
 	enc := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Encoding")))
 	if enc == "" || enc == "identity" {
+		diag.Decoded(len(raw.data))
 		return raw, nil
 	}
 
 	defer raw.release(req.Context())
+	decodeStart := diag.Start()
 	decoded, err := decompressRequestBodyWithBudget(req.Context(), enc, raw.data)
+	diag.Add("body_decode", decodeStart)
 	if err != nil {
-		return requestBodyBuffer{}, fmt.Errorf("decode Content-Encoding %q: %w", enc, err)
+		err = fmt.Errorf("decode Content-Encoding %q: %w", enc, err)
+		recordBodyFailure(diag, req, err)
+		return requestBodyBuffer{}, err
 	}
 
 	req.Header.Del("Content-Encoding")
 	req.Header.Del("Content-Length")
 	req.ContentLength = int64(len(decoded.data))
+	diag.Decoded(len(decoded.data))
 
 	return decoded, nil
+}
+
+func recordBodyFailure(diag *requestdiag.Trace, req *http.Request, err error) {
+	if diag == nil {
+		return
+	}
+	if errors.Is(err, ErrRequestBodyMemoryBudget) {
+		diag.BodyFailed("memory_budget")
+		return
+	}
+	diag.BodyFailed(classifyRequestBodyReadError(req, err))
 }
 
 // Read bounded chunks as bytes arrive, then assemble the exact-size result.
@@ -219,6 +250,9 @@ func ReadLenientJSONRequestBodyWithPrealloc(req *http.Request, maxNormalizedByte
 		return nil, err
 	}
 	normalized, err := normalizeLenientJSONRequestBody(req.Context(), body.data, maxNormalizedBytes)
+	if err != nil {
+		recordBodyFailure(requestdiag.From(req.Context()), req, err)
+	}
 	if err != nil || normalized.charged > 0 {
 		body.release(req.Context())
 	}

@@ -40,6 +40,28 @@ func TestAutoRequestBodyMemoryBudget(t *testing.T) {
 	require.Equal(t, int64(math.MaxUint64/4), autoRequestBodyMemoryBudget(math.MaxUint64))
 }
 
+func TestRequestDiagnosticsConfig(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.False(t, cfg.Gateway.RequestDiagnostics)
+	require.False(t, cfg.Gateway.RequestShapeSampling)
+	require.Equal(t, 0.5, cfg.Gateway.LargeRequestShapeRate)
+
+	t.Setenv("GATEWAY_REQUEST_DIAGNOSTICS", "true")
+	t.Setenv("GATEWAY_REQUEST_SHAPE_SAMPLING", "true")
+	t.Setenv("GATEWAY_LARGE_REQUEST_SHAPE_RATE", "0.75")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.True(t, cfg.Gateway.RequestDiagnostics)
+	require.True(t, cfg.Gateway.RequestShapeSampling)
+	require.Equal(t, 0.75, cfg.Gateway.LargeRequestShapeRate)
+	for _, rate := range []float64{-0.1, 1.1, math.NaN()} {
+		cfg.Gateway.LargeRequestShapeRate = rate
+		require.ErrorContains(t, cfg.Validate(), "large_request_shape_rate")
+	}
+}
+
 func TestLoadRequestBodyMemoryBudget(t *testing.T) {
 	t.Run("auto-sized from memory limit when unset", func(t *testing.T) {
 		resetViperWithJWTSecret(t)
