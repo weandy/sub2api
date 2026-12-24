@@ -49,7 +49,7 @@ describe('controlled candy probes', () => {
   afterEach(() => vi.restoreAllMocks())
 
   it('keeps sampling separate from paid probes and persists the full account policy', async () => {
-    const settings = { enabled: false, revision: 0, sample_percent: 10, fresh_minutes: 30, min_spare: 1, min_samples: 30 }
+    const settings = { enabled: false, revision: 0, sample_percent: 10, fresh_minutes: 30, backup_fresh_minutes: 90, drill: false, min_spare: 1, min_samples: 30 }
     const initial = { items: [], settings, active_revision: 0, total: 0, keep: 0, switch: 0, unknown: 0, dropped: 0 }
     api.shadow.mockResolvedValue(initial)
     const { wrapper, button } = await open()
@@ -75,7 +75,7 @@ describe('controlled candy probes', () => {
   })
 
   it('filters shadow history by plan and expands the ordered evidence', async () => {
-    const settings = { enabled: true, revision: 4, sample_percent: 10, fresh_minutes: 30, min_spare: 1, min_samples: 30 }
+    const settings = { enabled: true, revision: 4, sample_percent: 10, fresh_minutes: 30, backup_fresh_minutes: 90, drill: false, min_spare: 1, min_samples: 30 }
     const row = {
       at: '2026-12-24T02:34:56Z', snapshot: '2026-12-24T02:34:55Z',
       actual: 1, proposed: 42, entry: 'responses', model: 'public', group: 2, effort: 'high', settings,
@@ -85,13 +85,14 @@ describe('controlled candy probes', () => {
       order: { path: 'legacy', remaining: 2, candidates: [{ account: 3 }, { account: 42 }] },
       checks: [{ proof: { plan: 10, revision: 1 }, reason: 'same_domain' }, { proof: { plan: 11, revision: 2 }, reason: 'eligible' }]
     }
-    api.shadow.mockResolvedValue({ items: [row], settings, active_revision: 4, total: 1, keep: 0, switch: 1, unknown: 0, dropped: 0 })
+    api.shadow.mockResolvedValue({ items: [row], settings, drill_assessed: 2, drill_total: 4, drill_spare: 2, drill_unknown: 1, drill_switch: 1, active_revision: 4, total: 1, keep: 0, switch: 1, unknown: 0, dropped: 0 })
     const { wrapper, button } = await open()
     await button('shadow').trigger('click')
     await flushPromises()
     await wrapper.get('select').setValue('9')
     await flushPromises()
     expect(api.shadow).toHaveBeenLastCalledWith(1, 9)
+    expect(wrapper.text()).toContain('25.0%')
     expect(wrapper.text()).toContain('#42')
     await wrapper.get('tbody button').trigger('click')
     expect(wrapper.text()).toContain('admin.candyShadow.same_domain')

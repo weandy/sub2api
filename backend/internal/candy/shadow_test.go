@@ -76,6 +76,27 @@ func TestCandyShadowEligibility(t *testing.T) {
 	a.block = ""
 	snap.proofs[key] = shadowProof{Plan: 1, Block: "supply"}
 	require.Equal(t, "no_event", a.decide().Reason)
+	require.Nil(t, a.decide().Drill)
+	cfg.Drill, cfg.BackupFresh = true, 90
+	snap.configs[1] = cfg
+	source.Event, source.Confirmed, source.Deadline = 0, nil, nil
+	snap.proofs[key] = source
+	backup := fresh()
+	older := at.Add(-45 * time.Minute)
+	backup.Correct = &older
+	snap.proofs[alt] = backup
+	a.order = ShadowOrder{Path: "legacy", Remaining: 1, Candidates: []ShadowCandidate{c}}
+	result := a.decide()
+	require.Equal(t, "no_event", result.Reason)
+	require.Equal(t, "switch", result.Drill.Outcome)
+	require.True(t, result.Drill.Spare)
+	a.block = "sticky"
+	require.Equal(t, "keep", a.decide().Drill.Outcome)
+	a.block = ""
+	backup.Supply = nil
+	snap.proofs[alt] = backup
+	require.Equal(t, "unknown", a.decide().Drill.Outcome)
+	require.True(t, a.decide().Drill.Spare)
 }
 
 func TestCandyShadowQueue(t *testing.T) {

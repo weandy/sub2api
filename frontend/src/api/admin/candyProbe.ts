@@ -55,6 +55,8 @@ export interface ShadowSettings {
   revision: number
   enabled: boolean
   sample_percent: number
+  drill: boolean
+  backup_fresh_minutes: number
   fresh_minutes: number
   min_spare: number
   min_samples: number
@@ -89,6 +91,11 @@ export interface ShadowProof {
 }
 
 export interface ShadowView {
+  drill_assessed: number
+  drill_total: number
+  drill_switch: number
+  drill_unknown: number
+  drill_spare: number
   settings: ShadowSettings
   active_revision: number
   updated: string | null
@@ -110,6 +117,7 @@ export interface ShadowView {
     proposed: number
     outcome: 'switch' | 'keep' | 'unknown'
     reason: string
+    drill?: { outcome: 'switch' | 'unknown' | 'keep', proposed: number, reason: string, spare: boolean }
     source: ShadowProof
     order: {
       path: string

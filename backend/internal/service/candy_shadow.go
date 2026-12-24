@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/candy"
 	"github.com/gin-gonic/gin"
@@ -101,8 +102,8 @@ func shadowBound(ctx context.Context, body []byte, entry string) bool {
 	return bound
 }
 
-func (s *OpenAIGatewayService) BeginCandyShadow(ctx context.Context, selection *AccountSelectionResult, decision OpenAIAccountScheduleDecision, group *int64, model, entry string, body []byte, special bool) *CandyTurn {
-	if s.candyShadow == nil || selection == nil || selection.Account == nil || group == nil {
+func (s *OpenAIGatewayService) BeginCandyShadow(ctx context.Context, selection *AccountSelectionResult, decision OpenAIAccountScheduleDecision, group *int64, model, entry string, body []byte, special bool, userAgent string) *CandyTurn {
+	if s.candyShadow == nil || selection == nil || selection.Account == nil || group == nil || strings.HasPrefix(strings.ToLower(userAgent), "upstream-ops") {
 		return nil
 	}
 	acc := selection.Account

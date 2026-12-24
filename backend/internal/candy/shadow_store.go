@@ -12,7 +12,7 @@ import (
 const shadowConfigs = `SELECT DISTINCT ON(account_id) account_id,enabled,settings FROM candy_shadow_settings ORDER BY account_id,revision DESC`
 
 func (s *Probes) SaveShadow(ctx context.Context, account, actor int64, cfg ShadowSettings) error {
-	if account <= 0 || actor <= 0 || cfg.Revision < 0 || cfg.Revision >= 1<<53 || cfg.Fresh < 1 || cfg.Fresh > 1440 || cfg.Sample < 1 || cfg.Sample > 100 || cfg.Spare < 1 || cfg.Spare > 1000 || cfg.Samples < 1 || cfg.Samples > 1000000 {
+	if account <= 0 || actor <= 0 || cfg.Revision < 0 || cfg.Revision >= 1<<53 || cfg.BackupFresh < 0 || cfg.BackupFresh > 1440 || cfg.Fresh < 1 || cfg.Fresh > 1440 || cfg.Sample < 1 || cfg.Sample > 100 || cfg.Spare < 1 || cfg.Spare > 1000 || cfg.Samples < 1 || cfg.Samples > 1000000 {
 		return ErrInvalid
 	}
 	cfg.Revision++
@@ -32,6 +32,11 @@ func (s *Probes) SaveShadow(ctx context.Context, account, actor int64, cfg Shado
 }
 
 type ShadowView struct {
+	DrillAssessed  int64           `json:"drill_assessed"`
+	DrillTotal     int64           `json:"drill_total"`
+	DrillSwitch    int64           `json:"drill_switch"`
+	DrillUnknown   int64           `json:"drill_unknown"`
+	DrillSpare     int64           `json:"drill_spare"`
 	Settings       ShadowSettings  `json:"settings"`
 	ActiveRevision int64           `json:"active_revision"`
 	Updated        *time.Time      `json:"updated"`
@@ -44,7 +49,7 @@ type ShadowView struct {
 }
 
 func (s *Probes) ShadowHistory(ctx context.Context, account, plan int64, days int) (ShadowView, error) {
-	v := ShadowView{Settings: ShadowSettings{Fresh: 30, Sample: 10, Spare: 1, Samples: 30}, Dropped: s.Shadow.dropped.Load()}
+	v := ShadowView{Settings: ShadowSettings{Fresh: 30, BackupFresh: 90, Sample: 10, Spare: 1, Samples: 30}, Dropped: s.Shadow.dropped.Load()}
 	if account <= 0 || plan < 0 || (days != 1 && days != 7 && days != 30) {
 		return v, ErrInvalid
 	}
@@ -58,9 +63,15 @@ func (s *Probes) ShadowHistory(ctx context.Context, account, plan int64, days in
  AND observed_at>=now()-$3::int*interval '24 hours')
  SELECT (SELECT settings FROM candy_shadow_settings WHERE account_id=$1 ORDER BY revision DESC LIMIT 1),
  count(*),count(*) FILTER(WHERE outcome='switch'),count(*) FILTER(WHERE outcome='keep'),count(*) FILTER(WHERE outcome='unknown'),
+ count(*) FILTER(WHERE detail->'drill'->>'outcome'='switch'
+  OR (detail->'drill'->>'outcome'='keep' AND detail->'drill'->>'reason' NOT IN ('sticky','bound','wait','websocket'))),
+ count(*) FILTER(WHERE detail ? 'drill'),
+ count(*) FILTER(WHERE detail->'drill'->>'outcome'='switch'),
+ count(*) FILTER(WHERE detail->'drill'->>'outcome'='unknown'),
+ count(*) FILTER(WHERE detail->'drill'->>'spare'='true'),
  coalesce((SELECT jsonb_agg(detail ORDER BY observed_at DESC,id DESC) FROM
  (SELECT detail,observed_at,id FROM history ORDER BY observed_at DESC,id DESC LIMIT 50) latest),'[]')
- FROM history`, account, plan, days).Scan(&cfg, &v.Total, &v.Switch, &v.Keep, &v.Unknown, &items)
+ FROM history`, account, plan, days).Scan(&cfg, &v.Total, &v.Switch, &v.Keep, &v.Unknown, &v.DrillAssessed, &v.DrillTotal, &v.DrillSwitch, &v.DrillUnknown, &v.DrillSpare, &items)
 	if err == nil && cfg != nil {
 		err = json.Unmarshal(cfg, &v.Settings)
 	}
@@ -69,14 +80,16 @@ func (s *Probes) ShadowHistory(ctx context.Context, account, plan int64, days in
 }
 
 // Resolve outside the snapshot transaction and only for scopes with a current
-// incident. The second read verifies every route against the same DB snapshot.
+// incident or an enabled drill. The second read verifies every route against the same DB snapshot.
 func (s *Probes) shadowRoutes(ctx context.Context) (map[int64]ProbeRoute, error) {
 	rows, err := s.db.QueryContext(ctx, `WITH active AS (`+shadowConfigs+`)
  SELECT `+probeFields+` FROM candy_probe_plans p JOIN candy_shadow_supply u ON u.plan_id=p.id AND u.revision=p.revision
  WHERE p.enabled AND NOT p.archived AND EXISTS (
- SELECT 1 FROM candy_probe_events e JOIN candy_probe_plans src ON src.id=e.plan_id AND src.revision=e.revision
+ SELECT 1 FROM candy_probe_plans src
  JOIN active ON active.account_id=src.account_id AND active.enabled
- WHERE e.status='confirmed' AND e.confirmed_at+(active.settings->>'fresh_minutes')::int*interval '1 minute'>now()
+ WHERE ((active.settings->>'drill')::boolean OR EXISTS (
+ SELECT 1 FROM candy_probe_events e WHERE e.plan_id=src.id AND e.revision=src.revision
+ AND e.status='confirmed' AND e.confirmed_at+(active.settings->>'fresh_minutes')::int*interval '1 minute'>now()))
  AND src.enabled AND NOT src.archived
  AND src.settings->>'group'=p.settings->>'group' AND src.settings->>'model'=p.settings->>'model'
  AND src.settings->>'protocol'=p.settings->>'protocol' AND src.settings->>'effort'=p.settings->>'effort')`)

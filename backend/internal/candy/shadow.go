@@ -9,12 +9,14 @@ import (
 )
 
 type ShadowSettings struct {
-	Revision int64 `json:"revision"`
-	Enabled  bool  `json:"enabled"`
-	Sample   int   `json:"sample_percent"`
-	Fresh    int   `json:"fresh_minutes"`
-	Spare    int   `json:"min_spare"`
-	Samples  int64 `json:"min_samples"`
+	Revision    int64 `json:"revision"`
+	Enabled     bool  `json:"enabled"`
+	Sample      int   `json:"sample_percent"`
+	Drill       bool  `json:"drill"`
+	BackupFresh int   `json:"backup_fresh_minutes"`
+	Fresh       int   `json:"fresh_minutes"`
+	Spare       int   `json:"min_spare"`
+	Samples     int64 `json:"min_samples"`
 }
 
 type cacheProof struct {
@@ -187,7 +189,23 @@ type shadowCheck struct {
 	Reason string      `json:"reason"`
 }
 
+type shadowDrill struct {
+	Outcome  string `json:"outcome"`
+	Reason   string `json:"reason"`
+	Proposed int64  `json:"proposed"`
+	Spare    bool   `json:"spare"`
+}
+
+func (s ShadowSettings) backupTTL() time.Duration {
+	minutes := s.BackupFresh
+	if minutes == 0 {
+		minutes = s.Fresh
+	}
+	return time.Duration(minutes) * time.Minute
+}
+
 type shadowDecision struct {
+	Drill    *shadowDrill   `json:"drill,omitempty"`
 	At       time.Time      `json:"at"`
 	Snapshot time.Time      `json:"snapshot"`
 	Settings ShadowSettings `json:"settings"`
@@ -235,7 +253,7 @@ func (d shadowDecision) check(c ShadowCandidate, p shadowProof) string {
 	switch {
 	case p.Mapped == "" || p.Mapped != d.Source.Mapped:
 		return "route"
-	case p.Correct == nil || d.At.Before(*p.Correct) || d.At.Sub(*p.Correct) >= time.Duration(d.Settings.Fresh)*time.Minute:
+	case p.Correct == nil || d.At.Before(*p.Correct) || d.At.Sub(*p.Correct) >= d.Settings.backupTTL():
 		return "quality"
 	case strings.EqualFold(s.Domain, d.Source.Supply.Domain):
 		return "same_domain"
@@ -259,6 +277,30 @@ func (d shadowDecision) check(c ShadowCandidate, p shadowProof) string {
 
 // decide uses the snapshot visible before forwarding, even for long streams.
 func (a *ShadowAttempt) decide() shadowDecision {
+	d := a.evaluate(false)
+	if !d.Settings.Drill {
+		return d
+	}
+	// Change only the incident precondition. Never synthesize a probe result.
+	simulated := a.evaluate(true)
+	d.Drill = &shadowDrill{Outcome: simulated.Outcome, Reason: simulated.Reason, Proposed: simulated.Proposed}
+	if a.block == "" && a.order.Path != "" {
+		d.Order = a.order
+		for _, c := range a.order.Candidates {
+			if c.Account != d.Actual && c.Known && c.Waiting == 0 && c.Used >= 0 && c.Capacity-c.Used >= d.Settings.Spare {
+				d.Drill.Spare = true
+				break
+			}
+		}
+		if len(simulated.Checks) > 0 {
+			d.Checks = simulated.Checks
+			d.Source.Supply = simulated.Source.Supply
+		}
+	}
+	return d
+}
+
+func (a *ShadowAttempt) evaluate(drill bool) shadowDecision {
 	k := a.scope
 	p := a.snap.proofs[k]
 	d := shadowDecision{At: a.at, Snapshot: a.snap.at, Settings: a.snap.configs[k.account], Entry: a.entry,
@@ -276,10 +318,10 @@ func (a *ShadowAttempt) decide() shadowDecision {
 		d.Reason = "unmatched"
 	case p.Block == "inactive" || p.Block == "review":
 		d.Reason = p.Block
-	case p.Confirmed == nil || p.Event == 0:
+	case !drill && (p.Confirmed == nil || p.Event == 0):
 		d.Outcome, d.Reason = "keep", "no_event"
 		d.Source.Supply = nil
-	case p.Confirmed.After(a.at) || p.Deadline == nil || !a.at.Before(*p.Deadline):
+	case !drill && (p.Confirmed.After(a.at) || p.Deadline == nil || !a.at.Before(*p.Deadline)):
 		d.Reason = "expired"
 	case p.Block != "":
 		d.Reason = p.Block

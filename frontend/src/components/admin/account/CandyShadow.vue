@@ -27,7 +27,14 @@
           </div>
           <Toggle v-model="draft.enabled" :aria-label="l('enable')" :disabled="!hasPlan && !draft.enabled" />
         </div>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="flex items-center justify-between gap-3">
+          <div>
+            <h4 class="font-medium">{{ l('drill') }}</h4>
+            <p class="input-hint">{{ l('drillHelp') }}</p>
+          </div>
+          <Toggle v-model="draft.drill" :aria-label="l('drill')" />
+        </div>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <label v-for="field in fields" :key="field.key">
             <span class="input-label">{{ l(field.key) }}</span>
             <input v-model.number="draft[field.key]" class="input" type="number" :name="field.key"
@@ -54,6 +61,7 @@
             :aria-pressed="days === d" @click="refresh(d)">{{ l('days' + d) }}</button>
         </div>
       </div>
+      <h4 class="text-sm font-medium">{{ l('actualTitle') }}</h4>
       <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <div v-for="metric in metrics" :key="metric.key" class="card p-4">
           <div class="flex items-center justify-between gap-2 text-xs text-gray-500 dark:text-dark-300">
@@ -62,6 +70,21 @@
           <p class="mt-2 text-2xl font-semibold tabular-nums" :class="metric.color">{{ view[metric.key].toLocaleString() }}</p>
         </div>
       </div>
+      <section v-if="view.settings.drill || view.drill_total" class="card space-y-3 p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h4 class="text-sm font-medium">{{ l('drill') }}</h4>
+          <span class="text-sm tabular-nums">{{ l('coverage') }}
+            <strong class="text-primary-600 dark:text-primary-400">{{ coverage }}</strong>
+          </span>
+        </div>
+        <dl class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div v-for="key in drillKeys" :key="key">
+            <dt class="text-xs text-gray-500 dark:text-dark-300">{{ l(key) }}</dt>
+            <dd class="mt-1 text-xl font-semibold tabular-nums">{{ view[key].toLocaleString() }}</dd>
+          </div>
+        </dl>
+        <p class="input-hint">{{ l('drillNote') }}</p>
+      </section>
       <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500 dark:text-dark-300">
         <span>{{ l('node') }} r{{ view.active_revision }} / r{{ view.settings.revision }} · {{ date(view.updated) }}</span>
         <span>{{ l('sample') }} {{ view.settings.sample_percent }}%</span>
@@ -107,6 +130,13 @@
                     <p>{{ l('snapshot') }} {{ date(row.snapshot) }} · r{{ row.settings.revision }} · {{ row.protocol || row.entry }}
                       · {{ l('fresh_minutes') }} {{ row.settings.fresh_minutes }} · {{ l('min_spare') }} {{ row.settings.min_spare }}
                       · {{ l('min_samples') }} {{ row.settings.min_samples }}</p>
+                    <p v-if="row.drill" class="flex flex-wrap items-center gap-2">
+                      <strong>{{ l('drill') }}</strong>
+                      <span class="badge" :class="badge[row.drill.outcome]">{{ l(row.drill.outcome) }}</span>
+                      <span v-if="row.drill.outcome === 'switch'">#{{ row.drill.proposed }}</span>
+                      {{ l(row.drill.reason) }}
+                      <span v-if="row.drill.spare">{{ l('drill_spare') }}</span>
+                    </p>
                     <p v-if="row.source.event">{{ l('event') }} #{{ row.source.event }} · {{ date(row.source.confirmed) }} → {{ date(row.source.deadline) }}</p>
                     <p v-if="row.source.plan">{{ l('source') }} {{ proofText(row.source) }}</p>
                     <p v-if="row.order.path">{{ l(row.order.path) }} · {{ l('remaining') }} {{ row.order.remaining }}</p>
@@ -161,8 +191,15 @@ const status = computed(() => {
 })
 const fields = [
   { key: 'sample_percent', max: 100 }, { key: 'fresh_minutes', max: 1440 },
+  { key: 'backup_fresh_minutes', max: 1440 },
   { key: 'min_spare', max: 1000 }, { key: 'min_samples', max: 1000000 }
 ] as const
+const drillKeys = ['drill_total', 'drill_spare', 'drill_switch', 'drill_unknown'] as const
+const coverage = computed(() => {
+  const data = view.value
+  if (!data?.drill_total || !data.drill_assessed) return '—'
+  return (100 * data.drill_switch / data.drill_total).toFixed(1) + '%'
+})
 const metrics = [
   { key: 'total', icon: 'chart', color: 'text-primary-600 dark:text-primary-400' },
   { key: 'switch', icon: 'arrowRight', color: 'text-emerald-600 dark:text-emerald-400' },

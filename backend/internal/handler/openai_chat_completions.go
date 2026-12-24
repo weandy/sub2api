@@ -346,7 +346,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			forwardBody = openAIModelMappedBody(poolPolicyBody, attemptPolicy.Mapping.Mapped, attemptPolicy.Mapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 		}
 		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
-		shadow := h.gatewayService.BeginCandyShadow(c.Request.Context(), selection, scheduleDecision, apiKey.GroupID, reqModel, "chat", body, isPoolAttempt)
+		shadow := h.gatewayService.BeginCandyShadow(c.Request.Context(), selection, scheduleDecision, apiKey.GroupID, reqModel, "chat", body, isPoolAttempt, c.Request.UserAgent())
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {

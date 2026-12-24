@@ -1088,9 +1088,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			attemptChannelBody = openAIModelMappedBody(poolPolicyBody, attemptPolicy.Mapping.Mapped, attemptPolicy.Mapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 		}
 		attemptBody := h.deriveOpenAIForwardAttemptBody(reqLog, attemptChannelBody, account, &passthroughFailoverState)
-	diag.Add("body_rewrite", rewriteStart)
-		shadow := h.gatewayService.BeginCandyShadow(c.Request.Context(), selection, scheduleDecision, apiKey.GroupID, reqModel, "responses", body, isPoolAttempt || videoRead || requireCompact)
-	diag.Mark("forward")
+		diag.Add("body_rewrite", rewriteStart)
+		shadow := h.gatewayService.BeginCandyShadow(c.Request.Context(), selection, scheduleDecision, apiKey.GroupID, reqModel, "responses", body, isPoolAttempt || videoRead || requireCompact, c.Request.UserAgent())
+		diag.Mark("forward")
 		var videoSlotErr error
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
@@ -1830,7 +1830,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		// 应用渠道模型映射到请求体；池请求按选中平台的渠道映射从 canonical body
 		// 派生本次 attempt 的 body：公开模型 → 选中平台渠道映射 → 账号 model_mapping。
 		forwardBody := mappedBodyForMessages(attemptPolicyMsg.Mapping.Mapped, attemptPolicyMsg.Mapping.MappedModel)
-		shadow := h.gatewayService.BeginCandyShadow(c.Request.Context(), selection, scheduleDecision, apiKey.GroupID, reqModel, "messages", nil, true)
+		shadow := h.gatewayService.BeginCandyShadow(c.Request.Context(), selection, scheduleDecision, apiKey.GroupID, reqModel, "messages", nil, true, c.Request.UserAgent())
 		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
@@ -3831,7 +3831,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			turnStartsMu.Unlock()
 		}
 		beginShadowTurn := func(turn int) {
-			if shadow := h.gatewayService.BeginCandyShadow(wsAttemptCtx, selection, scheduleDecision, apiKey.GroupID, reqModel, "ws", nil, false); shadow != nil {
+			if shadow := h.gatewayService.BeginCandyShadow(wsAttemptCtx, selection, scheduleDecision, apiKey.GroupID, reqModel, "ws", nil, false, c.Request.UserAgent()); shadow != nil {
 				turnStartsMu.Lock()
 				if shadowTurns == nil {
 					shadowTurns = make(map[int]*service.CandyTurn)

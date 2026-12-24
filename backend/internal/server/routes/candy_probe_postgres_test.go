@@ -159,9 +159,11 @@ func TestCandyProbeHTTPPostgres(t *testing.T) {
 		ReleaseFunc: func() { t.Fatal("observation released a real slot") },
 	}
 	result := &service.OpenAIForwardResult{UpstreamEndpoint: "/v1/responses", ReasoningEffort: &cfg.Effort}
+	require.Nil(t, gateway.BeginCandyShadow(context.Background(), selection, service.OpenAIAccountScheduleDecision{},
+		&groupID, cfg.Model, "responses", nil, false, "upstream-ops/1.0"))
 	begin := func(entry, body string) *service.CandyTurn {
 		turn := gateway.BeginCandyShadow(context.Background(), selection, service.OpenAIAccountScheduleDecision{},
-			&groupID, cfg.Model, entry, []byte(body), false)
+			&groupID, cfg.Model, entry, []byte(body), false, "client")
 		require.NotNil(t, turn)
 		return turn
 	}
