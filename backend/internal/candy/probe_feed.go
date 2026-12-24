@@ -140,7 +140,7 @@ func ImportProbeFeed(ctx context.Context, db *sql.DB, scope FeedScope, raw []byt
 	var m feedMessage
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if scope.Account <= 0 || !identifier.MatchString(scope.Subject) || (scope.Issuer != "a6" && scope.Issuer != "df" && scope.Issuer != "oauth") ||
+	if scope.Account <= 0 || !identifier.MatchString(scope.Subject) || (scope.Issuer != "a6" && scope.Issuer != "df" && scope.Issuer != "oauth" && scope.Issuer != "account") ||
 		len(raw) > 64<<10 || decoder.Decode(&m) != nil || decoder.Decode(new(any)) != io.EOF || !identifier.MatchString(m.Event) {
 		return ErrInvalid
 	}
@@ -157,6 +157,9 @@ func ImportProbeFeed(ctx context.Context, db *sql.DB, scope FeedScope, raw []byt
 	case m.Receipt != nil && m.Grant == nil && m.Revoke == nil:
 		kind = "receipt"
 	default:
+		return ErrInvalid
+	}
+	if scope.Issuer == "account" && kind != "supply" {
 		return ErrInvalid
 	}
 	canonical, err := json.Marshal(m)
@@ -269,7 +272,7 @@ func (t *probeTx) importReceipt(s FeedScope, r receiptMessage) (int64, error) {
 	// matching upstream ID, and derive the day and purpose from the permit.
 	err = t.row(`WITH matched AS (
  SELECT correlation,purpose,day,count(*) OVER() AS candidates FROM candy_probe_attempts
- WHERE issuer=$1 AND subject_ref=$2 AND account_id=$3 AND intent_at IS NOT NULL AND sent_at IS NOT NULL
+ WHERE currency='CNY' AND issuer=$1 AND subject_ref=$2 AND account_id=$3 AND intent_at IS NOT NULL AND sent_at IS NOT NULL
  AND (NOT $8 OR completed_at IS NOT NULL)
  AND (($4<>'' AND correlation=$4) OR ($4='' AND upstream_hash=$5)))
  INSERT INTO candy_probe_receipts(issuer,subject_ref,correlation,upstream_hash,bill_ref,purpose,currency,micros,sent_day,no_charge)

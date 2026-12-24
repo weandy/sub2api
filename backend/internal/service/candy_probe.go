@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/candy"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyutil"
 )
 
 type candyResolver struct {
@@ -39,6 +41,10 @@ func ProvideCandyProbes(db *sql.DB, accounts AccountRepository, groups GroupRepo
 }
 
 func (s *candyResolver) Resolve(ctx context.Context, id int64, cfg candy.ProbeSettings, acquire bool) candy.ProbeRoute {
+	// Legacy grants may still settle CNY receipts but can no longer dispatch.
+	if cfg.Identity != "account" && cfg.Identity != "dedicated" {
+		return candy.ProbeRoute{Blocked: "paused"}
+	}
 	a, err := s.accounts.GetByID(ctx, id)
 	if err != nil || a == nil || a.ID != id {
 		return candy.ProbeRoute{Blocked: "account"}
@@ -107,8 +113,28 @@ func (s *candyResolver) resolve(ctx context.Context, a *Account, cfg candy.Probe
 	if !(a.IsOpenAIOAuth() || a.IsOpenAIApiKey()) || a.IsShadow() || a.IsSyntheticUITest() || a.IsOpenAIPersonalAccessToken() || a.IsOpenAIAgentIdentity() || a.routesByModel() || a.IsAdaptiveAPIProtocol() {
 		return block("unsupported")
 	}
-	if a.ProxyID != nil || a.Proxy != nil || a.IsTLSFingerprintEnabled() || len(a.GetHeaderOverrides()) != 0 || s.plugins.ShouldRouteOpenAIOAuth(a) {
+	if a.IsTLSFingerprintEnabled() || len(a.GetHeaderOverrides()) != 0 || s.plugins.ShouldRouteOpenAIOAuth(a) {
 		return block("plugin")
+	}
+	if cfg.Identity == "dedicated" && !a.IsOpenAIApiKey() {
+		return block("unsupported")
+	}
+	// Proxied OAuth always targets the fixed Codex origin. Never hand a
+	// configurable API origin to a remote resolver or fall back to direct.
+	var proxyURL *url.URL
+	var proxyUpdated time.Time
+	if a.ProxyID != nil || a.Proxy != nil {
+		proxy := a.Proxy
+		if !a.IsOpenAIOAuth() || a.ProxyID == nil || proxy == nil || proxy.ID != *a.ProxyID ||
+			!proxy.IsActive() || proxy.IsExpired(deadline) || proxy.UpdatedAt.IsZero() ||
+			proxy.Port < 1 || proxy.Port > 65535 {
+			return block("plugin")
+		}
+		_, parsed, err := proxyurl.Parse(proxy.URL())
+		if err != nil || parsed == nil {
+			return block("plugin")
+		}
+		proxyURL, proxyUpdated = parsed, proxy.UpdatedAt
 	}
 	if !a.IsSchedulable() || a.ExpiresAt != nil && !a.ExpiresAt.After(deadline) {
 		return block("account")
@@ -200,6 +226,14 @@ func (s *candyResolver) resolve(ctx context.Context, a *Account, cfg candy.Probe
 		// update alone never changes the calibrated route or its price version.
 		verifiedAt = &a.UpdatedAt
 		token = ""
+		if cfg.Identity == "account" {
+			token = a.GetOpenAIApiKey()
+			if token == "" || strings.ContainsAny(token, " \r\n\t") {
+				return block("probe_credential")
+			}
+			// Invalidate calibration on key rotation, without persisting the key.
+			revision = fmt.Sprintf("%x", sha256.Sum256([]byte(token)))
+		}
 		target = buildOpenAIResponsesURLForPlatform(a.Platform, base)
 		if cfg.Protocol == "chat" {
 			target = buildOpenAIChatCompletionsURL(base)
@@ -223,7 +257,7 @@ func (s *candyResolver) resolve(ctx context.Context, a *Account, cfg candy.Probe
 		return block("billing_header")
 	}
 	header = http.CanonicalHeaderKey(header)
-	evidence, err := json.Marshal([]any{"direct-v2", a.ID, a.Type, identity, revision, target, header, headers, cfg.Model, cfg.Protocol, g.ID, g.UpdatedAt, channelID, mapping, mapped, a.IsOpenAIPassthroughEnabled(), body})
+	evidence, err := json.Marshal([]any{"direct-v3", a.ProxyID, proxyUpdated, a.ID, a.Type, identity, revision, target, header, headers, cfg.Model, cfg.Protocol, g.ID, g.UpdatedAt, channelID, mapping, mapped, a.IsOpenAIPassthroughEnabled(), body})
 	if err != nil {
 		return block("mapping_error")
 	}
@@ -240,6 +274,13 @@ func (s *candyResolver) resolve(ctx context.Context, a *Account, cfg candy.Probe
 		if err != nil || !ok {
 			return false
 		}
+		if a.ProxyID != nil {
+			err = tx.QueryRowContext(ctx, `SELECT true FROM proxies WHERE id=$1 AND updated_at=$2 AND status='active' AND deleted_at IS NULL
+ AND (expires_at IS NULL OR expires_at>$3)`+channelLock, *a.ProxyID, proxyUpdated, deadline).Scan(&ok)
+			if err != nil || !ok {
+				return false
+			}
+		}
 		if lookup != nil {
 			err = tx.QueryRowContext(ctx, `SELECT true FROM channels WHERE id=$1 AND updated_at=$2`+channelLock, channelID, lookup.channel.UpdatedAt).Scan(&ok)
 		}
@@ -249,7 +290,11 @@ func (s *candyResolver) resolve(ctx context.Context, a *Account, cfg candy.Probe
 		Check:         func(ctx context.Context, tx *sql.Tx) bool { return check(ctx, tx, true) },
 		CheckSnapshot: func(ctx context.Context, tx *sql.Tx) bool { return check(ctx, tx, false) },
 	}
-	if a.IsOpenAIApiKey() {
+	route.Quote, err = s.priceCandy(ctx, a, cfg, mapped, body)
+	if err != nil || route.Quote == nil {
+		return block("price")
+	}
+	if a.IsOpenAIApiKey() && cfg.Identity != "account" {
 		key := probeCredential(cfg.Binding, a.ID, route.Fingerprint)
 		route.CredentialMatches = func(issuer, subject string) bool {
 			return key.Issuer == issuer && key.Subject == subject && key.Token != ""
@@ -261,7 +306,11 @@ func (s *candyResolver) resolve(ctx context.Context, a *Account, cfg candy.Probe
 		token = key.Token
 	}
 	route.Send = func(ctx context.Context, correlation string) (candy.ProbeResult, string) {
-		return sendCandy(ctx, s.transport(), target, token, headers, header, correlation, cfg.Protocol, mapped, cfg.Effort, body)
+		transport := s.transport()
+		if err := proxyutil.ConfigureTransportProxy(transport, proxyURL); err != nil {
+			return candy.ProbeResult{Verdict: "availability", Reason: "plugin"}, ""
+		}
+		return sendCandy(ctx, transport, target, token, headers, header, correlation, cfg.Protocol, mapped, cfg.Effort, body)
 	}
 	return route
 }

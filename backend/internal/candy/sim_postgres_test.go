@@ -19,6 +19,11 @@ import (
 // Opt-in local PostgreSQL cluster with a disposable candy_local role.
 func testSimulator(t *testing.T) *Simulator {
 	t.Helper()
+	return testSimulatorUpgrade(t, nil)
+}
+
+func testSimulatorUpgrade(t *testing.T, beforeUSD func(*sql.DB)) *Simulator {
+	t.Helper()
 	if os.Getenv("CANDY_TEST_PORT") == "" {
 		t.Skip("requires a dedicated local PostgreSQL cluster")
 	}
@@ -35,7 +40,10 @@ func testSimulator(t *testing.T) *Simulator {
 	db, err := sql.Open("postgres", dsn+name)
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
-	for _, file := range []string{"254_candy_offline_observation", "255_candy_simulation", "256_candy_probe", "257_candy_feed", "258_candy_shadow"} {
+	for _, file := range []string{"254_candy_offline_observation", "255_candy_simulation", "256_candy_probe", "257_candy_feed", "258_candy_shadow", "259_candy_probe_usd"} {
+		if file == "259_candy_probe_usd" && beforeUSD != nil {
+			beforeUSD(db)
+		}
 		ddl, err := os.ReadFile("../../migrations/" + file + ".sql")
 		require.NoError(t, err)
 		for range 2 {

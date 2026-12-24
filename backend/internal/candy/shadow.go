@@ -63,10 +63,12 @@ func (t *probeTx) importSupply(scope FeedScope, m supplyMessage) error {
 	}
 	var accepted bool
 	return t.row(`INSERT INTO candy_shadow_supply AS s(plan_id,revision,evidence,version,measured_at,proof)
- SELECT p.id,p.revision,p.evidence,$4,$5,$6 FROM candy_probe_plans p JOIN candy_probe_grants g
+ SELECT p.id,p.revision,p.evidence,$4,$5,$6 FROM candy_probe_plans p LEFT JOIN candy_probe_grants g
  ON g.account_id=p.account_id AND g.binding=p.settings->>'binding'
  WHERE p.id=$1 AND p.revision=$2 AND p.evidence=$3 AND p.account_id=$7 AND NOT p.archived
- AND g.issuer=$8 AND g.subject_ref=$9 AND NOT g.revoked AND least(g.feed_until,g.valid_until)>$10
+ AND ((p.settings->>'identity'='account' AND $8='account' AND $9='account/'||p.account_id::text)
+ OR (coalesce(p.settings->>'identity','')<>'account' AND g.issuer=$8 AND g.subject_ref=$9 AND NOT g.revoked
+ AND g.valid_until>$10 AND (p.settings->>'identity'='dedicated' OR g.feed_until>$10)))
  ON CONFLICT(plan_id) DO UPDATE SET revision=excluded.revision,evidence=excluded.evidence,version=excluded.version,
  measured_at=excluded.measured_at,proof=excluded.proof,received_at=clock_timestamp()
  WHERE s.revision<excluded.revision OR (s.revision=excluded.revision AND s.version<excluded.version AND s.measured_at<=excluded.measured_at)

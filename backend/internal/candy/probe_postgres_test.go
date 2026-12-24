@@ -33,6 +33,7 @@ func TestCandyProbePostgres(t *testing.T) {
 	require.False(t, view.Policy.Enabled)
 	require.NoError(t, s.tick(ctx))
 	cfg := view.Defaults
+	cfg.Identity = "" // Exercise the pre-USD receipt protocol.
 	require.Equal(t, 15, cfg.JitterPercent)
 	cfg.JitterPercent = 0
 	cfg.Group, cfg.Model, cfg.Binding = 2, "public", "grant"
@@ -140,6 +141,7 @@ func TestCandyProbeRecoveryAndConflict(t *testing.T) {
 	policy.DailyMicros, policy.RoutineMicros = 50000, 49999
 	require.NoError(t, s.SavePolicy(ctx, policy, false))
 	cfg := view.Defaults
+	cfg.Identity = "" // Exercise the pre-USD receipt protocol.
 	cfg.Model, cfg.Group, cfg.Binding = "public", 2, "grant"
 	exec(`INSERT INTO candy_probe_grants VALUES('grant',1,'route','provider','identity','v1',50000,now()+interval '1 day',now()+interval '1 day',false)`)
 	pre, err := s.Preflight(ctx, 1, cfg)

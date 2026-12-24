@@ -17,6 +17,10 @@ import (
 func candyBody(model string, cfg candy.ProbeSettings, oauth bool) ([]byte, error) {
 	body := map[string]any{"model": model, "stream": true, "store": false}
 	if cfg.Protocol == "chat" {
+		// Keep the route fingerprint of existing receipt-backed plans intact.
+		if cfg.Identity != "" {
+			body["stream_options"] = map[string]bool{"include_usage": true}
+		}
 		body["messages"] = []map[string]string{{"role": "user", "content": candy.Prompt}}
 		body["reasoning_effort"] = cfg.Effort
 		body["max_completion_tokens"] = cfg.Output

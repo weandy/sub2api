@@ -238,12 +238,15 @@ func (t *probeTx) shadowProof(p ProbePlan, route ProbeRoute) (shadowProof, error
 	if err != nil {
 		return proof, err
 	}
-	if pre.Blocked != "" || pre.Evidence != p.Evidence || pre.Until == nil || pre.FeedUntil == nil ||
+	if pre.Blocked != "" || pre.Evidence != p.Evidence ||
 		route.CheckSnapshot == nil || !route.CheckSnapshot(t.ctx, t.Tx) {
 		proof.Block = "route"
 	} else {
-		proof.ValidUntil = *pre.Until
-		if pre.FeedUntil.Before(proof.ValidUntil) {
+		proof.ValidUntil = proof.Supply.Until
+		if pre.Until != nil && pre.Until.Before(proof.ValidUntil) {
+			proof.ValidUntil = *pre.Until
+		}
+		if pre.FeedUntil != nil && pre.FeedUntil.Before(proof.ValidUntil) {
 			proof.ValidUntil = *pre.FeedUntil
 		}
 	}

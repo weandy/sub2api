@@ -3,6 +3,7 @@ import type { SimEvent, SimFilter, SimPlan, SimPolicy, SimPreview, SimSettings, 
 
 export interface ProbeSettings extends Omit<SimSettings, 'fixture' | 'scenario' | 'group'> {
   group: number
+  identity: 'account' | 'dedicated' | ''
   binding: string
   jitter_percent: number
 }
@@ -23,13 +24,47 @@ export interface Preflight extends SimPreview {
   until: string | null
 }
 
+export interface ProbeCosts {
+  count: number
+  charged: number
+  estimated: number
+  estimated_count: number
+  missing: number
+}
+
+export interface ProbeCostRow extends ProbeCosts {
+  day: string
+  model: string
+  purpose: string
+}
+
+interface ProbeAttempt extends Omit<Simulation['history']['items'][number], 'settings'> {
+  settings: ProbeSettings
+  currency: 'USD' | 'CNY'
+  cost_status: 'usage' | 'conservative' | 'overrun' | 'unsent' | ''
+  price_version: string
+  account_micros: number | null
+  usage: {
+    input: number
+    output: number
+    cache_read: number
+    cache_write: number
+    reasoning: number
+    model: string
+    tier: string
+  } | null
+}
+
+export type ProbePolicy = SimPolicy & { currency: 'USD' }
+
 export interface ProbeView {
   can_unfreeze: boolean
-  policy: Simulation['policy']
+  policy: Simulation['policy'] & ProbePolicy
   defaults: ProbeSettings
   plans: ProbePlan[]
   bindings: Record<string, string>
   ledger: Omit<Simulation['ledger'], 'pending'> & {
+    summary: ProbeCosts
     incidents: {
       id: number
       disposition: 'bill_conflict' | 'overrun' | 'unmatched'
@@ -47,7 +82,8 @@ export interface ProbeView {
     pending: { id: number; account_id: number; intent_at: string; reserved: number }[]
   }
   history: Omit<Simulation['history'], 'items'> & {
-    items: (Omit<Simulation['history']['items'][number], 'settings'> & { settings: ProbeSettings })[]
+    items: ProbeAttempt[]
+    costs: ProbeCostRow[]
   }
 }
 
@@ -140,7 +176,7 @@ export function probeAPI(account: number) {
     async view(params: SimFilter) {
       return (await apiClient.get<ProbeView>(base, { params })).data
     },
-    async policy(input: SimPolicy) {
+    async policy(input: ProbePolicy) {
       await apiClient.put(base + '/policy', input)
     },
     async stop(revision: number) {

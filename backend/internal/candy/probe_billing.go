@@ -44,7 +44,7 @@ func (t *probeTx) settleReceipt() error {
 	// Legacy direct imports may predate scoped ingestion. Quarantine
 	// receipts without a dispatch permit so they cannot stall the runner.
 	if err := t.exec(`UPDATE candy_probe_receipts b SET disposition='unmatched' WHERE disposition=''
- AND NOT EXISTS(SELECT 1 FROM candy_probe_attempts a WHERE a.correlation=b.correlation AND a.intent_at IS NOT NULL)`); err != nil {
+ AND NOT EXISTS(SELECT 1 FROM candy_probe_attempts a WHERE a.correlation=b.correlation AND a.currency='CNY' AND a.intent_at IS NOT NULL)`); err != nil {
 		return err
 	}
 	var receipt, id, amount, held int64
@@ -56,7 +56,7 @@ func (t *probeTx) settleReceipt() error {
  coalesce(b.issuer=a.issuer AND b.subject_ref=a.subject_ref AND b.currency='CNY' AND b.purpose=a.purpose
  AND b.sent_day=a.day AND (b.no_charge OR a.upstream_hash IS NULL OR b.upstream_hash=a.upstream_hash),false),a.actual,a.bill_hash
  FROM candy_probe_receipts b JOIN candy_probe_attempts a ON a.correlation=b.correlation
- WHERE b.disposition='' AND a.intent_at IS NOT NULL AND a.completed_at IS NOT NULL
+ WHERE b.disposition='' AND a.currency='CNY' AND a.intent_at IS NOT NULL AND a.completed_at IS NOT NULL
  ORDER BY b.id LIMIT 1 FOR UPDATE OF a,b`).Scan(&receipt, &id, &amount, &held, &issuer, &subject, &ref, &day, &purpose, &matches, &actual, &previous)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
