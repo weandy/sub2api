@@ -47,7 +47,7 @@
         <tbody>
           <tr v-for="a in data.history.items" :key="a.id" class="border-t border-gray-200 dark:border-dark-600">
             <td class="py-3">#{{ a.id }} · {{ date(a.created_at) }}<br />{{ label('sent') }} {{ date(a.sent_at) }}<br />{{ label('finished') }} {{ date(a.completed_at) }}</td>
-            <td>#{{ a.plan_id }} r{{ a.revision }} · {{ a.evidence.slice(0, 12) }}<br />{{ target(a.settings) }}<br />{{ label(a.settings.scenario) }}</td>
+            <td>#{{ a.plan_id }} r{{ a.revision }} · {{ a.evidence.slice(0, 12) }}<br />{{ target(a.settings) }}<br /><span v-if="'scenario' in a.settings">{{ label(a.settings.scenario) }}</span></td>
             <td>{{ label(a.purpose) }} {{ a.step ? a.step + '/3' : '' }} · {{ label(a.verdict) }} {{ a.answer }}<br />
               {{ a.reason ? label(a.reason) : '' }} {{ a.replay_of ? '#' + a.replay_of : '' }}
               <span v-if="a.transport_reason && a.transport_reason !== a.reason"> · {{ label(a.transport_reason) }}</span>
@@ -66,12 +66,13 @@
 </template>
 
 <script setup lang="ts">
+import type { ProbeView } from '@/api/admin/candyProbe'
 import type { Simulation, SimFilter, SimEvent } from '@/api/admin/candySimulation'
 import { useSimLabels, target, money, date } from './candySimFormat'
 
-const props = defineProps<{ data: Simulation; filter: SimFilter }>()
+const props = defineProps<{ data: Simulation | ProbeView; filter: SimFilter }>()
 const emit = defineEmits<{ filter: [SimFilter]; review: [SimEvent, string] }>()
-const label = useSimLabels()
+const label = useSimLabels('bindings' in props.data)
 const counts = ['correct', 'wrong', 'unknown', 'availability', 'skipped', 'followups', 'confirmed', 'diagnostics'] as const
 const value = (e: Event) => (e.target as HTMLInputElement).value
 function change(fields: Partial<SimFilter>) {

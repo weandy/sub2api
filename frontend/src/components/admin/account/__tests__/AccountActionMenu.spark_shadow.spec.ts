@@ -62,6 +62,12 @@ describe('AccountActionMenu — candy observations', () => {
     })
     try {
       const button = getBodyButtons().find(item => item.textContent?.includes('admin.candy.title'))
+      const probe = getBodyButtons().find(item => item.textContent?.includes('admin.candyProbe.title'))
+      expect(Boolean(probe)).toBe(enabled)
+      if (probe) {
+        probe.click()
+        expect(wrapper.emitted('probe')).toEqual([[account]])
+      }
       expect(Boolean(button)).toBe(enabled)
       if (button) {
         button.click()

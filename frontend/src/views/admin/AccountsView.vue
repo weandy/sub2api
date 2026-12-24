@@ -485,7 +485,8 @@
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
     <ScheduledTestsPanel :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" @close="closeSchedulePanel" />
     <CandyPanel v-if="candyAccount" :key="candyAccount.id" :account-id="candyAccount.id" :name="candyAccount.name" @close="candyAccount = null" />
-    <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @test="handleTest" @stats="handleViewStats" @candy="candyAccount = $event" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
+    <CandyProbe v-if="probeAccount" :key="probeAccount.id" :account="probeAccount" @close="probeAccount = null" />
+    <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @test="handleTest" @stats="handleViewStats" @probe="probeAccount = $event" @candy="candyAccount = $event" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
     <SyncFromCrsModal :show="showSync" @close="showSync = false" @synced="reload" />
     <ImportDataModal :show="showImportData" @close="showImportData = false" @imported="handleDataImported" />
     <BulkEditAccountModal
@@ -545,6 +546,7 @@ import AccountTestModal from '@/components/admin/account/AccountTestModal.vue'
 import AccountStatsModal from '@/components/admin/account/AccountStatsModal.vue'
 import ScheduledTestsPanel from '@/components/admin/account/ScheduledTestsPanel.vue'
 import CandyPanel from '@/components/admin/account/CandyPanel.vue'
+import CandyProbe from '@/components/admin/account/CandyProbe.vue'
 import CandySimulation from '@/components/admin/account/CandySimulation.vue'
 import { simulationAPI } from '@/api/admin/candySimulation'
 import type { SelectOption } from '@/components/common/Select.vue'
@@ -677,6 +679,7 @@ const reAuthAcc = ref<Account | null>(null)
 const testingAcc = ref<Account | null>(null)
 const statsAcc = ref<Account | null>(null)
 const candyAccount = ref<Account | null>(null)
+const probeAccount = ref<Account | null>(null)
 const showSimulation = ref(false)
 const simulationAvailable = ref(false)
 const showSchedulePanel = ref(false)
@@ -1479,6 +1482,7 @@ const isAnyModalOpen = computed(() => {
     showTest.value ||
     showStats.value ||
     candyAccount.value !== null ||
+    probeAccount.value !== null ||
     showSimulation.value ||
     showSchedulePanel.value ||
     showErrorPassthrough.value ||
