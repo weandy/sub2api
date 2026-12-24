@@ -32,6 +32,48 @@ func (s fixtureCandyStore) SaveRule(_ context.Context, r candy.Rule) (candy.Rule
 	return r, nil
 }
 
+func TestCandySimulationGuards(t *testing.T) {
+	for _, available := range []bool{false, true} {
+		r := gin.New()
+		group := r.Group("/api/v1/admin", func(c *gin.Context) {
+			c.Set(string(middleware.ContextKeyUserRole), service.RoleAdmin)
+			c.Set("auth_method", c.GetHeader("Method"))
+			if c.GetHeader("Actor") != "" {
+				c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 17})
+			}
+		})
+		h := admin.NewCandyHandler(nil, nil)
+		if available {
+			h.Simulator = &candy.Simulator{}
+		}
+		registerCandySimulationRoutes(group, &handler.Handlers{Admin: &handler.AdminHandlers{Candy: h}}, func(c *gin.Context) { c.AbortWithStatus(http.StatusUnauthorized) })
+		call := func(method, path, auth, actor string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(method, "/api/v1/admin/candy/simulation"+path, strings.NewReader(`{"url":"private-canary"}`))
+			req.Header.Set("Method", auth)
+			req.Header.Set("Actor", actor)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.NotContains(t, w.Body.String(), "private-canary")
+			return w
+		}
+		jwt := service.AuditAuthMethodJWT
+		status := call("GET", "/status", jwt, "")
+		require.Equal(t, 200, status.Code)
+		require.Equal(t, "no-store", status.Header().Get("Cache-Control"))
+		if !available {
+			require.Contains(t, status.Body.String(), `"available":false`)
+			require.Equal(t, 404, call("POST", "/diagnose", jwt, "actor").Code)
+			continue
+		}
+		require.Equal(t, 400, call("POST", "/preview", jwt, "actor").Code)
+		for path, method := range map[string]string{"/policy": "PUT", "/stop": "POST", "/plan": "PUT", "/review": "PUT", "/diagnose": "POST", "/receipt": "POST", "/acknowledge": "POST"} {
+			require.Equal(t, 403, call(method, path, service.AuditAuthMethodAdminAPIKey, "actor").Code)
+			require.Equal(t, 403, call(method, path, jwt, "").Code)
+			require.Equal(t, 401, call(method, path, jwt, "actor").Code)
+		}
+	}
+}
+
 func TestCandyRoutes(t *testing.T) {
 	account := &service.Account{ID: 5, Platform: "openai", Type: "oauth",
 		Credentials: map[string]any{"model_mapping": map[string]any{"public-model": "mapped-model"}, "unrelated": "private-canary"},

@@ -116,6 +116,7 @@ func RegisterAdminRoutes(
 		// 定时测试计划
 		registerScheduledTestRoutes(admin, h)
 		registerCandyRoutes(admin, h)
+		registerCandySimulationRoutes(admin, h, stepUpAuth)
 
 		// 渠道管理
 		registerChannelRoutes(admin, h)
@@ -179,6 +180,33 @@ func registerCandyRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	group.PUT("/accounts/:id/rules", h.Admin.Candy.SaveRule)
 	group.POST("/accounts/:id/observations", h.Admin.Candy.Record)
 	group.GET("/accounts/:id/history", h.Admin.Candy.History)
+}
+
+func registerCandySimulationRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUp middleware.StepUpAuthMiddleware) {
+	candy := h.Admin.Candy
+	group := admin.Group("/candy/simulation", requireAdminSession)
+	if candy == nil {
+		return
+	}
+	group.GET("/status", candy.SimulationStatus)
+	if candy.Simulator == nil {
+		return
+	}
+	group.GET("", candy.Simulation)
+	group.POST("/preview", candy.SimPreview)
+	group.Use(func(c *gin.Context) {
+		if actor, ok := middleware.GetAuthSubjectFromContext(c); !ok || actor.UserID <= 0 {
+			response.Forbidden(c, "Admin identity required")
+			c.Abort()
+		}
+	}, gin.HandlerFunc(stepUp))
+	group.PUT("/policy", candy.SimPolicy)
+	group.POST("/stop", candy.SimStop)
+	group.PUT("/plan", candy.SimPlan)
+	group.POST("/diagnose", candy.SimDiagnose)
+	group.PUT("/review", candy.SimReview)
+	group.POST("/acknowledge", candy.SimAcknowledge)
+	group.POST("/receipt", candy.SimReceipt)
 }
 
 func requireAdminSession(c *gin.Context) {

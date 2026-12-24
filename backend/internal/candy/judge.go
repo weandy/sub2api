@@ -1,4 +1,4 @@
-// Package candy grades offline observations. It has no upstream or scheduling dependencies.
+// Package candy grades offline observations and synthetic probes locally.
 package candy
 
 import (

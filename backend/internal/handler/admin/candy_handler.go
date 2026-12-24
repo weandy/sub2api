@@ -17,8 +17,9 @@ import (
 )
 
 type CandyHandler struct {
-	store    candy.Store
-	accounts service.AccountRepository
+	Simulator *candy.Simulator
+	store     candy.Store
+	accounts  service.AccountRepository
 }
 
 func NewCandyHandler(store candy.Store, accounts service.AccountRepository) *CandyHandler {
@@ -29,7 +30,7 @@ func readCandy(c *gin.Context, body any) bool {
 	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10))
 	d.DisallowUnknownFields()
 	if d.Decode(body) != nil || d.Decode(new(any)) != io.EOF {
-		response.BadRequest(c, "Invalid offline observation input")
+		response.BadRequest(c, "Invalid candy input")
 		return false
 	}
 	return true
@@ -50,7 +51,7 @@ func candyResponse(c *gin.Context, data any, err error) {
 	case errors.Is(err, service.ErrAccountNotFound):
 		response.NotFound(c, "Account not found")
 	default:
-		response.InternalError(c, "Offline observation storage unavailable")
+		response.InternalError(c, "Candy storage unavailable")
 	}
 }
 
