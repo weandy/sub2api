@@ -88,6 +88,12 @@
                           {{ t('admin.accounts.dataActions') }}
                         </div>
                       </div>
+                      <button v-if="simulationAvailable" class="account-tools-menu-item" @click="showAccountToolsDropdown = false; showSimulation = true">
+                        <span class="account-tools-menu-icon bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-300">
+                          <Icon name="clock" size="sm" />
+                        </span>
+                        <span class="flex-1 text-left">{{ t('admin.candySim.title') }}</span>
+                      </button>
                       <button class="account-tools-menu-item" @click="openSyncFromCrs">
                         <span class="account-tools-menu-icon bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-300">
                           <Icon name="sync" size="sm" />
@@ -504,6 +510,7 @@
     </ConfirmDialog>
     <ErrorPassthroughRulesModal :show="showErrorPassthrough" @close="showErrorPassthrough = false" />
     <TLSFingerprintProfilesModal :show="showTLSFingerprintProfiles" @close="showTLSFingerprintProfiles = false" />
+    <CandySimulation v-if="showSimulation" @close="showSimulation = false" />
     <TotpStepUpDialog :controller="accountExportStepUp" />
   </AppLayout>
 </template>
@@ -538,6 +545,8 @@ import AccountTestModal from '@/components/admin/account/AccountTestModal.vue'
 import AccountStatsModal from '@/components/admin/account/AccountStatsModal.vue'
 import ScheduledTestsPanel from '@/components/admin/account/ScheduledTestsPanel.vue'
 import CandyPanel from '@/components/admin/account/CandyPanel.vue'
+import CandySimulation from '@/components/admin/account/CandySimulation.vue'
+import { simulationAPI } from '@/api/admin/candySimulation'
 import type { SelectOption } from '@/components/common/Select.vue'
 import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.vue'
 import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
@@ -668,6 +677,8 @@ const reAuthAcc = ref<Account | null>(null)
 const testingAcc = ref<Account | null>(null)
 const statsAcc = ref<Account | null>(null)
 const candyAccount = ref<Account | null>(null)
+const showSimulation = ref(false)
+const simulationAvailable = ref(false)
 const showSchedulePanel = ref(false)
 const scheduleAcc = ref<Account | null>(null)
 const scheduleModelOptions = ref<SelectOption[]>([])
@@ -1468,6 +1479,7 @@ const isAnyModalOpen = computed(() => {
     showTest.value ||
     showStats.value ||
     candyAccount.value !== null ||
+    showSimulation.value ||
     showSchedulePanel.value ||
     showErrorPassthrough.value ||
     showTLSFingerprintProfiles.value
@@ -2655,6 +2667,9 @@ const handleClickOutside = (event: MouseEvent) => {
 }
 
 onMounted(async () => {
+  void simulationAPI.available().then(available => {
+    simulationAvailable.value = available
+  }).catch(() => { simulationAvailable.value = false })
   if (typeof window !== 'undefined') {
     desktopViewportMediaQuery = window.matchMedia(desktopViewportQuery)
     isDesktopViewport.value = desktopViewportMediaQuery.matches
