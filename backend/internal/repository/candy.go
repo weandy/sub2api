@@ -65,7 +65,8 @@ func (s *candyStore) SaveBudget(ctx context.Context, b candy.Budget) (candy.Budg
 		return b, candy.ErrInvalid
 	}
 	err := s.db.QueryRowContext(ctx, `UPDATE candy_budget SET daily_micros=$1,routine_micros=$2,
- revision=revision+1 WHERE singleton AND revision=$3 RETURNING revision`, b.DailyMicros, b.RoutineMicros, b.Revision).Scan(&b.Revision)
+ revision=revision+1 WHERE singleton AND revision=$3
+ AND (NOT probe_enabled OR (daily_micros >= $1 AND routine_micros >= $2)) RETURNING revision`, b.DailyMicros, b.RoutineMicros, b.Revision).Scan(&b.Revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, candy.ErrConflict
 	}

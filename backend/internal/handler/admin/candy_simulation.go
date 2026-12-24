@@ -8,9 +8,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func ProvideCandyHandler(store candy.Store, accounts service.AccountRepository, sim *candy.Simulator) *CandyHandler {
+func ProvideCandyHandler(store candy.Store, accounts service.AccountRepository, sim *candy.Simulator, probes *candy.Probes, totp *service.TotpService, users *service.UserService) *CandyHandler {
 	h := NewCandyHandler(store, accounts)
 	h.Simulator = sim
+	h.Probes = probes
+	// Paid operations always require a verified administrator session.
+	h.ProbeStepUp = func(c *gin.Context) { middleware.EnforceStepUpAlways(c, totp, users) }
 	return h
 }
 

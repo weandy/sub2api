@@ -10,6 +10,7 @@ import (
 type chatFrame struct {
 	ID, Model string
 	Error     any
+	Usage     map[string]any
 	Choices   []struct {
 		Index  *int
 		Finish string `json:"finish_reason"`
@@ -21,7 +22,16 @@ type chatFrame struct {
 	}
 }
 
+type responsePart struct{ Type, Text string }
+type responseItem struct {
+	ID, Type, Role, Status string
+	Content                []responsePart
+}
+
 type responseFrame struct {
+	Output   *responseItem `json:"item"`
+	Part     *responsePart
+	Text     string
 	Type     string
 	Sequence *int   `json:"sequence_number"`
 	ID       string `json:"response_id"`
@@ -33,18 +43,19 @@ type responseFrame struct {
 	Response *struct {
 		ID, Status, Model string
 		Error             any
-		Output            []struct {
-			ID, Type, Role, Status string
-			Content                []struct{ Type, Text string }
-		}
+		Output            []responseItem
+		Reasoning         *struct{ Effort string }
+		Incomplete        any `json:"incomplete_details"`
 	}
 }
 
 type probeStream struct {
-	id, item, model string
-	answer          strings.Builder
-	stopped, done   bool
-	seen            map[int]string
+	id, item, model, effort   string
+	index                     int
+	usage, textDone, partDone bool
+	answer                    strings.Builder
+	stopped, done             bool
+	seen                      map[int]string
 }
 
 func (s *probeStream) chat(data []byte) string {
@@ -58,9 +69,6 @@ func (s *probeStream) chat(data []byte) string {
 		s.done = true
 		return ""
 	}
-	if s.stopped {
-		return "conflict"
-	}
 	var f chatFrame
 	if json.Unmarshal(data, &f) != nil || f.Error != nil {
 		return "protocol_error"
@@ -72,6 +80,13 @@ func (s *probeStream) chat(data []byte) string {
 		return "mismatch"
 	}
 	s.id = f.ID
+	if s.stopped {
+		if !s.usage && f.Choices != nil && len(f.Choices) == 0 && f.Usage != nil {
+			s.usage = true
+			return ""
+		}
+		return "conflict"
+	}
 	if len(f.Choices) != 1 {
 		return "conflict"
 	}
@@ -114,66 +129,153 @@ func (s *probeStream) responses(data []byte) string {
 		return "conflict"
 	}
 	s.seen[*f.Sequence] = string(data)
-	switch f.Type {
-	case "response.output_text.delta":
-		if !identifier.MatchString(f.ID) || !identifier.MatchString(f.Item) {
-			return "unverified"
-		}
-		if (s.id != "" && s.id != f.ID) || (s.item != "" && s.item != f.Item) ||
-			f.Index == nil || *f.Index != 0 || f.Content == nil || *f.Content != 0 {
+	if f.ID != "" {
+		if !identifier.MatchString(f.ID) || s.id != "" && s.id != f.ID {
 			return "mismatch"
 		}
-		s.id, s.item = f.ID, f.Item
-		s.answer.WriteString(f.Delta)
-	case "response.completed":
+		s.id = f.ID
+	}
+	if f.Response != nil {
 		r := f.Response
-		if r == nil || r.Error != nil {
-			return "protocol_error"
-		}
-		if !identifier.MatchString(r.ID) {
+		if r.Error != nil || !identifier.MatchString(r.ID) {
 			return "unverified"
 		}
-		if (s.id != "" && s.id != r.ID) || s.model != r.Model {
+		if s.id != "" && s.id != r.ID || r.Model != s.model || r.Reasoning != nil && r.Reasoning.Effort != "" && s.effort != "" && r.Reasoning.Effort != s.effort {
 			return "mismatch"
 		}
 		s.id = r.ID
-		if r.Status != "completed" {
+	}
+	switch f.Type {
+	case "response.created", "response.in_progress":
+		if f.Response == nil || f.Response.Status != "in_progress" || len(f.Response.Output) != 0 || s.item != "" {
+			return "conflict"
+		}
+	case "response.output_item.added", "response.output_item.done":
+		if f.Output == nil {
+			return "protocol_error"
+		}
+		if f.Output.Type == "reasoning" {
+			return ""
+		}
+		if f.Output.Type != "message" || f.Output.Role != "assistant" {
+			return "tool"
+		}
+		if reason := s.bind(f.Output.ID, f.Index); reason != "" {
+			return reason
+		}
+		if f.Type == "response.output_item.done" {
+			return s.final(*f.Output)
+		}
+		if len(f.Output.Content) != 0 {
+			return "conflict"
+		}
+	case "response.content_part.added", "response.content_part.done", "response.output_text.delta", "response.output_text.done":
+		if reason := s.bind(f.Item, f.Index); reason != "" {
+			return reason
+		}
+		if f.Content == nil || *f.Content != 0 || s.stopped || s.partDone || (s.textDone && f.Type != "response.content_part.done") {
+			return "conflict"
+		}
+		switch f.Type {
+		case "response.output_text.delta":
+			s.answer.WriteString(f.Delta)
+		case "response.output_text.done":
+			s.textDone = true
+			if f.Text != s.answer.String() {
+				return "conflict"
+			}
+		default:
+			s.partDone = f.Type == "response.content_part.done"
+			if f.Part == nil || f.Part.Type != "output_text" || f.Part.Text != s.answer.String() {
+				return "conflict"
+			}
+		}
+	case "response.completed":
+		r := f.Response
+		if r == nil {
+			return "protocol_error"
+		}
+		if r.Status != "completed" || r.Incomplete != nil {
 			return "truncated"
 		}
-		if len(r.Output) != 1 {
-			return "conflict"
+		found := false
+		for i, out := range r.Output {
+			if out.Type == "reasoning" {
+				continue
+			}
+			if found {
+				return "conflict"
+			}
+			if reason := s.bind(out.ID, &i); reason != "" {
+				return reason
+			}
+			if reason := s.final(out); reason != "" {
+				return reason
+			}
+			found = true
 		}
-		out := r.Output[0]
-		if out.Type != "message" || out.Role != "assistant" {
+		if !found {
 			return "unverified"
-		}
-		if out.Status != "completed" || len(out.Content) != 1 || !identifier.MatchString(out.ID) || (s.item != "" && s.item != out.ID) {
-			return "conflict"
-		}
-		part := out.Content[0]
-		if part.Type == "refusal" {
-			return "refusal"
-		}
-		if part.Type != "output_text" || (s.item != "" && part.Text != s.answer.String()) {
-			return "conflict"
-		}
-		if s.item == "" {
-			s.answer.WriteString(part.Text)
 		}
 		s.done = true
 	case "response.incomplete":
 		return "truncated"
-	case "response.refusal.delta":
+	case "response.refusal.delta", "response.refusal.done":
 		return "refusal"
+	case "response.reasoning_summary_part.added", "response.reasoning_summary_part.done", "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done", "response.reasoning_text.delta", "response.reasoning_text.done":
+	// Never include private reasoning in the visible answer.
 	default:
 		return "unverified"
 	}
 	return ""
 }
 
-// Accept only the two single-message dialects emitted by the simulator.
+func (s *probeStream) bind(id string, index *int) string {
+	if s.id == "" || !identifier.MatchString(id) || index == nil || *index < 0 {
+		return "unverified"
+	}
+	if s.item != "" && (s.item != id || s.index != *index) {
+		return "mismatch"
+	}
+	s.item, s.index = id, *index
+	return ""
+}
+func (s *probeStream) final(out responseItem) string {
+	if out.Type != "message" || out.Role != "assistant" {
+		return "tool"
+	}
+	if out.Status != "completed" || len(out.Content) != 1 {
+		return "conflict"
+	}
+	part := out.Content[0]
+	if part.Type == "refusal" {
+		return "refusal"
+	}
+	if part.Type != "output_text" {
+		return "conflict"
+	}
+	if s.answer.Len() == 0 && !s.stopped && !s.textDone && !s.partDone {
+		s.answer.WriteString(part.Text)
+	}
+	if part.Text != s.answer.String() {
+		return "conflict"
+	}
+	s.stopped = true
+	return ""
+}
+
+const MaxStreamBytes = 256 << 10
+
 func parseProbeStream(protocol, model string, raw []byte) ProbeResult {
-	s := probeStream{model: model, seen: make(map[int]string)}
+	if len(raw) > 64<<10 {
+		return ProbeResult{Verdict: "unknown", Reason: "oversize"}
+	}
+	return ParseProbeStream(protocol, model, "", raw)
+}
+
+// ParseProbeStream consumes complete single-answer SSE streams only.
+func ParseProbeStream(protocol, model, effort string, raw []byte) ProbeResult {
+	s := probeStream{model: model, effort: effort, seen: make(map[int]string)}
 	fail := func(reason string) ProbeResult {
 		verdict := "unknown"
 		if reason == "interrupted" || reason == "protocol_error" || reason == "empty" {
@@ -184,7 +286,7 @@ func parseProbeStream(protocol, model string, raw []byte) ProbeResult {
 	if len(raw) == 0 {
 		return fail("empty")
 	}
-	if len(raw) > 64<<10 {
+	if len(raw) > MaxStreamBytes {
 		return fail("oversize")
 	}
 	if !utf8.Valid(raw) || (protocol != "responses" && protocol != "chat") {
@@ -199,6 +301,17 @@ func parseProbeStream(protocol, model string, raw []byte) ProbeResult {
 		consume = s.chat
 	}
 	for _, frame := range bytes.Split(raw[:len(raw)-2], []byte("\n\n")) {
+		if len(frame) == 0 || (frame[0] == ':' && !bytes.ContainsRune(frame, '\n')) {
+			continue
+		}
+		if bytes.HasPrefix(frame, []byte("event:")) {
+			event, rest, ok := bytes.Cut(frame, []byte("\n"))
+			var meta struct{ Type string }
+			if !ok || protocol != "responses" || !bytes.HasPrefix(rest, []byte("data:")) || json.Unmarshal(rest[5:], &meta) != nil || meta.Type != strings.TrimSpace(string(event[6:])) {
+				return fail("protocol_error")
+			}
+			frame = rest
+		}
 		data, ok := bytes.CutPrefix(frame, []byte("data:"))
 		if !ok || bytes.ContainsRune(data, '\n') {
 			return fail("protocol_error")

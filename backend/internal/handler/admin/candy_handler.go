@@ -17,9 +17,11 @@ import (
 )
 
 type CandyHandler struct {
-	Simulator *candy.Simulator
-	store     candy.Store
-	accounts  service.AccountRepository
+	ProbeStepUp gin.HandlerFunc
+	Probes      *candy.Probes
+	Simulator   *candy.Simulator
+	store       candy.Store
+	accounts    service.AccountRepository
 }
 
 func NewCandyHandler(store candy.Store, accounts service.AccountRepository) *CandyHandler {

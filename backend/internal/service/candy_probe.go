@@ -1,0 +1,232 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/candy"
+)
+
+type candyResolver struct {
+	accounts  AccountRepository
+	groups    GroupRepository
+	channels  ChannelRepository
+	settings  SettingRepository
+	slots     *ConcurrencyService
+	gateway   *OpenAIGatewayService
+	plugins   *PluginManager
+	transport func() *http.Transport
+}
+
+func ProvideCandyProbes(db *sql.DB, accounts AccountRepository, groups GroupRepository, channels ChannelRepository, settings SettingRepository, slots *ConcurrencyService, gateway *OpenAIGatewayService, plugins *PluginManager) *candy.Probes {
+	return candy.NewProbes(db, &candyResolver{accounts, groups, channels, settings, slots, gateway, plugins, candyTransport})
+}
+
+func (s *candyResolver) Resolve(ctx context.Context, id int64, cfg candy.ProbeSettings, acquire bool) candy.ProbeRoute {
+	a, err := s.accounts.GetByID(ctx, id)
+	if err != nil || a == nil || a.ID != id {
+		return candy.ProbeRoute{Blocked: "account"}
+	}
+	if a.Concurrency <= 1 || s.slots == nil || s.slots.cache == nil {
+		return candy.ProbeRoute{Blocked: "capacity"}
+	}
+	if !acquire {
+		return s.resolve(ctx, a, cfg)
+	}
+	waiting, err := s.slots.GetAccountWaitingCount(ctx, id)
+	if err != nil || waiting != 0 {
+		return candy.ProbeRoute{Blocked: "capacity"}
+	}
+	slot, err := s.slots.AcquireAccountSlot(ctx, id, a.Concurrency-1)
+	if err != nil || slot == nil || !slot.Acquired {
+		return candy.ProbeRoute{Blocked: "capacity"}
+	}
+	current, err := s.accounts.GetByID(ctx, id)
+	if err != nil || current == nil || current.ID != id || current.Concurrency != a.Concurrency {
+		slot.ReleaseFunc()
+		return candy.ProbeRoute{Blocked: "target_changed"}
+	}
+	route := s.resolve(ctx, current, cfg)
+	if route.Blocked == "" {
+		// Re-check authoritative rows under the dispatch transaction. No network
+		// operation runs while these locks are held.
+		check := route.Check
+		route.Check = func(ctx context.Context, tx *sql.Tx) bool {
+			return !s.plugins.ShouldRouteOpenAIOAuth(current) && check(ctx, tx)
+		}
+	}
+	route.Release = slot.ReleaseFunc
+	return route
+}
+
+func (s *candyResolver) eligible(ctx context.Context, a *Account, model string, capability OpenAIEndpointCapability) bool {
+	raw, err := s.settings.GetValue(ctx, SettingKeyOpsAdvancedSettings)
+	if err != nil && !errors.Is(err, ErrSettingNotFound) {
+		return false
+	}
+	ops := defaultOpsAdvancedSettings()
+	if strings.TrimSpace(raw) != "" {
+		if json.Unmarshal([]byte(raw), ops) != nil {
+			return false
+		}
+		normalizeOpsAdvancedSettings(ops)
+	}
+	ctx = withOpenAIQuotaAutoPauseSettings(ctx, ops.OpenAIAccountQuotaAutoPause)
+	if openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx, a, PlatformOpenAI, model, false, capability) != "" {
+		return false
+	}
+	raw, err = s.settings.GetValue(ctx, SettingKeyAccountSchedulingThresholds)
+	if err != nil && !errors.Is(err, ErrSettingNotFound) {
+		return false
+	}
+	thresholds, err := parseAccountSchedulingThresholdsSetting(raw)
+	return err == nil && !EvaluateAccountSchedulingThreshold(a, thresholds, time.Now()).ShouldPause
+}
+
+func (s *candyResolver) resolve(ctx context.Context, a *Account, cfg candy.ProbeSettings) candy.ProbeRoute {
+	block := func(reason string) candy.ProbeRoute { return candy.ProbeRoute{Blocked: reason} }
+	deadline := time.Now().Add(time.Duration(cfg.Timeout+10) * time.Second)
+	if !(a.IsOpenAIOAuth() || a.IsOpenAIApiKey()) || a.IsShadow() || a.IsSyntheticUITest() || a.IsOpenAIPersonalAccessToken() || a.IsOpenAIAgentIdentity() || a.routesByModel() || a.IsAdaptiveAPIProtocol() {
+		return block("unsupported")
+	}
+	if a.ProxyID != nil || a.Proxy != nil || a.IsTLSFingerprintEnabled() || len(a.GetHeaderOverrides()) != 0 || s.plugins.ShouldRouteOpenAIOAuth(a) {
+		return block("plugin")
+	}
+	if !a.IsSchedulable() || a.ExpiresAt != nil && !a.ExpiresAt.After(deadline) {
+		return block("account")
+	}
+	g, err := s.groups.GetByIDLite(ctx, cfg.Group)
+	if err != nil || g == nil || g.ID != cfg.Group || !slices.Contains(a.GroupIDs, g.ID) || g.Platform != PlatformOpenAI || !g.IsActive() ||
+		!g.ModelAllowlist.Allows(cfg.Model) || g.RequireOAuthOnly && !a.IsOpenAIOAuth() || g.RequirePrivacySet && !a.IsPrivacySet() {
+		return block("group_denied")
+	}
+	if g.ForceOpenAIFast || g.ForceOpenAIUltrafast || g.ClaudeCodeOnly {
+		return block("unsupported")
+	}
+	if g.ProfitControlEnabled {
+		threshold := clampProfitControlThreshold(g.RateMultiplier * g.PeakMultiplierAt(time.Now()) * (1 - g.ProfitMinMargin - g.ProfitSafetyBuffer))
+		if a.RateMultiplier == nil || *a.RateMultiplier < 0 || math.IsNaN(*a.RateMultiplier) || math.IsInf(*a.RateMultiplier, 0) || profitControlOverThreshold(*a.RateMultiplier, threshold) {
+			return block("price")
+		}
+	}
+	model, capability, protocol := cfg.Model, OpenAIEndpointCapabilityResponses, APIProtocolResponses
+	if cfg.Protocol == "chat" {
+		model, capability, protocol = NormalizeOpenAICompatRequestedModel(model), OpenAIEndpointCapabilityChatCompletions, APIProtocolChatCompletions
+	}
+	channelID, err := s.channels.GetChannelIDByGroupID(ctx, g.ID)
+	if err != nil {
+		return block("mapping_error")
+	}
+	var lookup *channelLookup
+	mapping := ChannelMappingResult{MappedModel: model}
+	if channelID != 0 {
+		ch, err := s.channels.GetByID(ctx, channelID)
+		if err != nil || ch == nil || ch.ID != channelID || !ch.IsActive() || !slices.Contains(ch.GroupIDs, g.ID) {
+			return block("mapping_error")
+		}
+		cache := populateChannelCache([]Channel{*ch}, map[int64]string{g.ID: g.Platform})
+		lookup = &channelLookup{cache: cache, channel: cache.byID[channelID], platform: g.Platform}
+		mapping = resolveMapping(lookup, g.ID, model)
+	}
+	if !s.eligible(ctx, a, mapping.MappedModel, capability) {
+		return block("ineligible")
+	}
+	mapped := ResolveOpenAIAccountUpstreamModelForRequest(a, mapping.MappedModel, false)
+	if !candy.ValidModel(mapped) || !a.IsSchedulableForModelWithContext(ctx, mapped) {
+		return block("ineligible")
+	}
+	if lookup != nil {
+		restricted := billingModelForRestriction(mapping.BillingModelSource, model, mapping.MappedModel)
+		if restricted == "" {
+			restricted = mapped
+		}
+		if checkRestricted(lookup, g.ID, restricted) {
+			return block("group_denied")
+		}
+	}
+	if resolveUpstreamProtocol(a, protocol, mapped, nil) != protocol || a.IsOpenAIOAuth() && cfg.Protocol != "responses" {
+		return block("unsupported")
+	}
+	body, err := candyBody(mapped, cfg, a.IsOpenAIOAuth())
+	if err != nil {
+		return block("unsupported")
+	}
+	if _, changed, err := ApplyOpenAIReasoningEffortPolicy(body, g.MaxReasoningEffort, g.ReasoningEffortMappings, g.MaxReasoningEffortOverLimit); err != nil || changed {
+		return block("effort_denied")
+	}
+	target, token, identity := chatgptCodexURL, a.GetOpenAIAccessToken(), a.GetChatGPTAccountID()
+	var revision string
+	var verifiedAt *time.Time
+	headers := make(http.Header)
+	if ua := a.GetOpenAIUserAgent(); ua != "" {
+		headers.Set("User-Agent", ua)
+	}
+	if s.gateway.cfg != nil && s.gateway.cfg.Gateway.ForceCodexCLI {
+		headers.Set("User-Agent", CodexCanonicalUserAgent())
+	}
+	if a.IsOpenAIOAuth() {
+		expiry := a.GetOpenAITokenExpiresAt()
+		if expiry == nil || !expiry.After(deadline) || identity == "" || a.GetChatGPTUserID() == "" {
+			return block("expired")
+		}
+		revision = a.GetChatGPTUserID()
+		setOpenAIChatGPTAccountHeaders(headers, a)
+		headers.Set("originator", resolveOpenAIUpstreamOriginator(nil, true))
+		enforceCodexIdentityHeadersWithUA(headers, s.gateway.codexIdentityOverrideUA(a))
+	} else {
+		base, err := s.gateway.validateUpstreamBaseURL(a.GetOpenAIBaseURL())
+		if err != nil || a.UpdatedAt.IsZero() {
+			return block("unsupported")
+		}
+		// The provider feed attests this exact account snapshot. A freshness
+		// update alone never changes the calibrated route or its price version.
+		verifiedAt = &a.UpdatedAt
+		token = a.GetOpenAIApiKey()
+		target = buildOpenAIResponsesURLForPlatform(a.Platform, base)
+		if cfg.Protocol == "chat" {
+			target = buildOpenAIChatCompletionsURL(base)
+		}
+	}
+	if strings.TrimSpace(token) == "" {
+		return block("expired")
+	}
+	u, err := url.Parse(target)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || isBlockedHostname(u.Hostname()) {
+		return block("unsupported")
+	}
+	if ip := net.ParseIP(u.Hostname()); ip != nil && isPrivateIP(ip) {
+		return block("unsupported")
+	}
+	evidence, err := json.Marshal([]any{"direct-v1", a.ID, a.Type, identity, revision, target, headers, cfg.Model, cfg.Protocol, g.ID, g.UpdatedAt, channelID, mapping, mapped, a.IsOpenAIPassthroughEnabled(), body})
+	if err != nil {
+		return block("mapping_error")
+	}
+	check := func(ctx context.Context, tx *sql.Tx) bool {
+		var ok bool
+		err := tx.QueryRowContext(ctx, `SELECT true FROM accounts a JOIN account_groups ag ON ag.account_id=a.id
+ JOIN groups g ON g.id=ag.group_id WHERE a.id=$1 AND g.id=$2 AND a.updated_at=$3 AND g.updated_at=$4
+ AND a.deleted_at IS NULL AND g.deleted_at IS NULL AND a.schedulable AND a.status='active' AND g.status='active'
+ AND coalesce((SELECT channel_id FROM channel_groups WHERE group_id=g.id),0)=$5 FOR SHARE OF a,ag,g NOWAIT`, a.ID, g.ID, a.UpdatedAt, g.UpdatedAt, channelID).Scan(&ok)
+		if err != nil || !ok {
+			return false
+		}
+		if lookup != nil {
+			err = tx.QueryRowContext(ctx, `SELECT true FROM channels WHERE id=$1 AND updated_at=$2 FOR SHARE NOWAIT`, channelID, lookup.channel.UpdatedAt).Scan(&ok)
+		}
+		return err == nil && ok
+	}
+	return candy.ProbeRoute{Mapped: mapped, VerifiedAt: verifiedAt, Check: check, Fingerprint: fmt.Sprintf("%x", sha256.Sum256(evidence)), Send: func(ctx context.Context, correlation string) (candy.ProbeResult, string) {
+		return sendCandy(ctx, s.transport(), target, token, headers, correlation, cfg.Protocol, mapped, cfg.Effort, body)
+	}}
+}

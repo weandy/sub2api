@@ -99,7 +99,7 @@ func (s SimSettings) Preview() (Preview, error) {
 	return p, nil
 }
 
-func (s SimSettings) nextSlot(origin, now time.Time) time.Time {
+func (s Settings) nextSlot(origin, now time.Time) time.Time {
 	if origin.After(now) {
 		return origin
 	}
@@ -117,8 +117,10 @@ type ProbeResult struct {
 // advance uses dispatch time for spacing and completion time for the deadline.
 // The event remains attached after confirmation until a regular pass.
 func (p *Plan) advance(purpose string, sent, at time.Time, r *ProbeResult) (status string) {
-	s := &p.State
-	cfg := p.Settings
+	return p.State.advance(p.Settings.Settings, purpose, sent, at, r)
+}
+
+func (s *SimState) advance(cfg Settings, purpose string, sent, at time.Time, r *ProbeResult) (status string) {
 	if r.Verdict == "availability" {
 		until := at.Add(max(time.Duration(cfg.CooldownMinutes)*time.Minute, time.Duration(r.RetrySeconds)*time.Second))
 		s.Cooldown = &until

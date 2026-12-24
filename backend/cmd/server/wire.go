@@ -208,7 +208,7 @@ func provideCleanup(
 		openAIAutoReset,
 		promptAudit,
 		pluginManager,
-		nil,
+		nil, nil,
 	).Cleanup
 }
 
@@ -267,6 +267,7 @@ func provideAppLifecycle(
 	promptAudit *securityaudit.PromptService,
 	pluginManager *service.PluginManager,
 	candySimulation *candy.Simulator,
+	candyProbes *candy.Probes,
 ) *AppLifecycle {
 	type cleanupStep struct {
 		name string
@@ -293,7 +294,9 @@ func provideAppLifecycle(
 	// Background schedulers & queue consumers that should stop as soon as a
 	// retiring worker begins draining (guarded by bgStopOnce so they never run twice).
 	stopSimulation := candySimulation.Start()
+	stopProbes := candyProbes.Start()
 	backgroundSteps := []cleanupStep{
+		{"CandyProbes", func() error { stopProbes(); return nil }},
 		{"CandySimulation", func() error { stopSimulation(); return nil }},
 		{"OpenAIQuotaAutoResetService", func() error {
 			if openAIAutoReset != nil {

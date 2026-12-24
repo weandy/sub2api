@@ -10,7 +10,9 @@ import (
 	"time"
 )
 
-type simTx struct {
+type simTx struct{ *budgetTx }
+
+type budgetTx struct {
 	*sql.Tx
 	ctx    context.Context
 	policy SimPolicy
@@ -31,7 +33,7 @@ func (s *Simulator) write(ctx context.Context, fn func(*simTx) error) error {
 		return err
 	}
 	defer tx.Rollback()
-	t := &simTx{Tx: tx, ctx: ctx}
+	t := &simTx{&budgetTx{Tx: tx, ctx: ctx}}
 	if err = readPolicy(t.row(policyQuery+" FOR UPDATE"), &t.policy); err != nil {
 		return err
 	}
@@ -46,9 +48,9 @@ func (s *Simulator) write(ctx context.Context, fn func(*simTx) error) error {
 	return tx.Commit()
 }
 
-func (t *simTx) clock() error                       { return t.row("SELECT clock_timestamp()").Scan(&t.now) }
-func (t *simTx) row(q string, args ...any) *sql.Row { return t.QueryRowContext(t.ctx, q, args...) }
-func (t *simTx) exec(q string, args ...any) error {
+func (t *budgetTx) clock() error                       { return t.row("SELECT clock_timestamp()").Scan(&t.now) }
+func (t *budgetTx) row(q string, args ...any) *sql.Row { return t.QueryRowContext(t.ctx, q, args...) }
+func (t *budgetTx) exec(q string, args ...any) error {
 	_, err := t.ExecContext(t.ctx, q, args...)
 	return err
 }
@@ -123,9 +125,10 @@ func (s *Simulator) SavePolicy(ctx context.Context, in Policy, stop bool) error 
 				return err
 			}
 		}
-		return t.exec(`UPDATE candy_budget SET revision=revision+1,daily_micros=$1,routine_micros=$2,
-  sim_enabled=$3,sim_auto=$4,sim_manual=$5,sim_concurrency=$6,sim_pending_hours=$7,sim_epoch=$8 WHERE singleton`,
-			in.DailyMicros, in.RoutineMicros, in.Enabled, in.Auto, in.Manual, in.Concurrency, in.PendingHours, epoch)
+		return t.row(`UPDATE candy_budget SET revision=revision+1,daily_micros=$1,routine_micros=$2,
+  sim_enabled=$3,sim_auto=$4,sim_manual=$5,sim_concurrency=$6,sim_pending_hours=$7,sim_epoch=$8 WHERE singleton
+  AND (NOT probe_enabled OR (daily_micros >= $1 AND routine_micros >= $2)) RETURNING revision`,
+			in.DailyMicros, in.RoutineMicros, in.Enabled, in.Auto, in.Manual, in.Concurrency, in.PendingHours, epoch).Scan(&in.Revision)
 	})
 }
 

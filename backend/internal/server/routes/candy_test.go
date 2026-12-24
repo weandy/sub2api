@@ -32,6 +32,37 @@ func (s fixtureCandyStore) SaveRule(_ context.Context, r candy.Rule) (candy.Rule
 	return r, nil
 }
 
+func TestCandyProbeGuards(t *testing.T) {
+	r := gin.New()
+	group := r.Group("/api/v1/admin", func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUserRole), service.RoleAdmin)
+		c.Set("auth_method", c.GetHeader("Method"))
+		if c.GetHeader("Actor") != "" {
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 17})
+		}
+	})
+	h := admin.NewCandyHandler(nil, nil)
+	h.Probes = &candy.Probes{}
+	h.ProbeStepUp = func(c *gin.Context) { c.AbortWithStatus(http.StatusUnauthorized) }
+	registerCandyProbeRoutes(group, &handler.Handlers{Admin: &handler.AdminHandlers{Candy: h}})
+	call := func(method, path, auth, actor string) int {
+		req := httptest.NewRequest(method, "/api/v1/admin/candy/accounts/1/probes"+path, strings.NewReader("{}"))
+		req.Header.Set("Method", auth)
+		req.Header.Set("Actor", actor)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w.Code
+	}
+	jwt := service.AuditAuthMethodJWT
+	for path, method := range map[string]string{"/policy": "PUT", "/stop": "POST", "/plan": "PUT", "/review": "PUT", "/diagnose": "POST"} {
+		require.Equal(t, 403, call(method, path, service.AuditAuthMethodAdminAPIKey, "actor"))
+		require.Equal(t, 403, call(method, path, jwt, ""))
+		require.Equal(t, 401, call(method, path, jwt, "actor"))
+	}
+	require.Equal(t, 404, call("POST", "/receipt", jwt, "actor"))
+	require.Equal(t, 403, call("GET", "", service.AuditAuthMethodAdminAPIKey, "actor"))
+}
+
 func TestCandySimulationGuards(t *testing.T) {
 	for _, available := range []bool{false, true} {
 		r := gin.New()

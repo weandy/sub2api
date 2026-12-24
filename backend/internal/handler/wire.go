@@ -294,6 +294,7 @@ var ProviderSet = wire.NewSet(
 	admin.NewAdminAPIKeyHandler,
 	admin.NewScheduledTestHandler,
 	candy.ProvideSimulator,
+	service.ProvideCandyProbes,
 	admin.ProvideCandyHandler,
 	admin.NewChannelHandler,
 	admin.NewChannelMonitorHandler,
