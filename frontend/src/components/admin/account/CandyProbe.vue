@@ -10,13 +10,33 @@
       <p v-if="error" role="alert" class="text-red-600 dark:text-red-400">{{ error }}</p>
       <p v-if="notice" role="status" class="text-primary-600 dark:text-primary-400">{{ notice }}</p>
       <fieldset v-if="data && cfg && policy" :disabled="busy" class="min-w-0 space-y-4">
-        <div v-if="tab !== 'shadow'" class="flex flex-wrap gap-x-5 gap-y-2 rounded-lg bg-gray-50 p-3 dark:bg-dark-700">
+        <div v-if="tab !== 'shadow'" class="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-gray-600 dark:text-dark-300">
           <strong>{{ label(data.policy.enabled ? 'running' : 'stopped') }} · {{ label('epoch') }} {{ data.policy.epoch }}</strong>
           <strong v-if="data.policy.frozen" class="text-red-500">{{ label('frozen') }} · {{ label(data.policy.frozen) }}</strong>
           <span>{{ label('inflight') }} {{ data.ledger.inflight }}</span>
-          <span>{{ label('held') }} {{ money(data.ledger.held) }}</span>
+          <span>{{ label('held') }} {{ usd(data.ledger.held) }}</span>
           <span>{{ label('cancelled') }} {{ data.ledger.cancelled }}</span>
         </div>
+        <section v-if="tab === 'plans' || tab === 'policy'" class="card space-y-3 p-4">
+          <h4 class="font-medium">{{ label('todayBudget') }} · {{ data.ledger.today }} UTC+8</h4>
+          <dl class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div v-for="metric in budgetMetrics" :key="metric.key">
+              <dt class="text-xs text-gray-500 dark:text-dark-300">{{ label(metric.key) }}</dt>
+              <dd class="mt-1 text-lg font-semibold tabular-nums" :class="metric.color">{{ metric.value }}</dd>
+            </div>
+          </dl>
+          <div class="flex h-2 overflow-hidden rounded-full bg-gray-100 dark:bg-dark-600" aria-hidden="true">
+            <div class="bg-primary-500" :style="{ width: budgetShare(today?.settled) }" />
+            <div class="bg-amber-500" :style="{ width: budgetShare(today?.pending) }" />
+          </div>
+          <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-600 dark:text-dark-300">
+            <span>{{ label('routineLeft') }} {{ usd(routineLeft) }}</span>
+            <span>{{ label('count') }} {{ data.ledger.summary.count }}</span>
+            <span>{{ label('average') }} {{ data.ledger.summary.count ? usd(data.ledger.summary.charged / data.ledger.summary.count) : '—' }}</span>
+            <span>{{ label('estimateCoverage') }} {{ data.ledger.summary.estimated_count }}/{{ data.ledger.summary.count }}</span>
+            <span :class="{ 'text-amber-600 dark:text-amber-400': data.ledger.summary.missing }">{{ label('missing') }} {{ data.ledger.summary.missing }}</span>
+          </div>
+        </section>
         <div class="tabs grid grid-cols-2 md:grid-cols-4">
           <button v-for="key in tabs" :key="key" class="tab px-2" :class="{ 'tab-active': tab === key }"
             :aria-pressed="tab === key" @click="tab = key; error = notice = ''">{{ label(key) }}</button>
@@ -32,7 +52,7 @@
             <button class="btn btn-secondary" @click="select(0)">+ {{ label('draft') }}</button>
           </div>
           <div v-if="current" class="flex flex-wrap gap-x-4 gap-y-1">
-            <strong>{{ label(current.calibrated ? 'calibrated' : 'needsCalibration') }}</strong>
+            <strong>{{ label(current.settings.identity && current.calibrated ? 'calibrated' : 'needsCalibration') }}</strong>
             <strong>r{{ current.revision }} · {{ current.state.wrong === 3 ? label('flag') : label('streak') + ' ' + current.state.wrong + '/3' }}</strong>
             <span>{{ label('nextAt') }} {{ date(current.next_at) }}</span>
             <span>{{ label('passed') }} {{ date(current.state.passed) }}</span>
@@ -50,8 +70,14 @@
               <label>{{ label('model') }}
                 <input v-model.trim="cfg.model" class="input mt-1" name="model" required maxlength="128" />
               </label>
-              <label>{{ label('binding') }}
-                <select v-model="cfg.binding" class="input mt-1" name="binding">
+              <label>{{ label('identity') }}
+                <select v-model="cfg.identity" class="input mt-1" name="identity" @change="cfg.binding = ''; cfg.enabled = false">
+                  <option value="account">{{ label('followAccount') }}</option>
+                  <option v-if="account.type === 'apikey'" value="dedicated">{{ label('dedicated') }}</option>
+                </select>
+              </label>
+              <label v-if="cfg.identity === 'dedicated'">{{ label('binding') }}
+                <select v-model="cfg.binding" class="input mt-1" name="binding" required>
                   <option value="">{{ label('noGrant') }}</option>
                   <option v-for="(price, binding) in data.bindings" :key="binding" :value="binding">{{ binding }} · {{ price }}</option>
                 </select>
@@ -66,30 +92,32 @@
                   :min="field.min" :max="field.max" required />
               </label>
               <label>{{ label('estimate') }}<input v-model.number="estimate" class="input mt-1" type="number" min="0.000001" max="10" step="0.000001" required /></label>
-              <label>{{ label('limit') }}<input v-model.number="limit" class="input mt-1" type="number" min="0.000001" max="10" step="0.000001" required /></label>
+              <label>{{ label('limit') }}<input v-model.number="limit" name="limit" class="input mt-1" type="number" min="0.000001" max="10" step="0.000001" required /></label>
               <label v-if="current" class="flex items-center gap-2">
-                <input v-model="cfg.enabled" type="checkbox" :disabled="!data.policy.auto || !current.calibrated" />{{ label('schedule') }}
+                <input v-model="cfg.enabled" type="checkbox" :disabled="!data.policy.auto || !current.settings.identity || !current.calibrated" />{{ label('schedule') }}
               </label>
             </fieldset>
             <p v-if="cfg.jitter_percent > 0" class="text-xs">
               {{ label('jitterRange') }} {{ range.min }}–{{ range.max }} {{ label('jitterHint') }}
             </p>
             <p v-if="cfg.first_seconds + cfg.second_seconds + 2 * cfg.timeout >= cfg.window_minutes * 60" class="text-amber-600">{{ label('shortWindow') }}</p>
-            <p>{{ label('bounds') }} · {{ label('forecastSim') }} {{ money(Math.ceil(1440 / Math.max(1,cfg.interval_minutes)) * micros(estimate)) }}</p>
+            <p>{{ label('bounds') }} · {{ label('forecastSim') }} {{ usd(Math.ceil(1440 / Math.max(1,cfg.interval_minutes)) * micros(estimate)) }}</p>
             <p v-if="preview" class="break-all rounded-lg bg-gray-50 p-3 dark:bg-dark-700">
               <strong>{{ preview.blocked ? label(preview.blocked) : label('ready') }}</strong>
               · {{ preview.mapped || '—' }} · {{ label('route') }} {{ preview.route || '—' }}
               <span v-if="preview.request_id_header" class="block">{{ label('requestHeader') }} {{ preview.request_id_header }}</span>
               <span v-if="preview.verified_account_at" class="block">{{ label('snapshotAt') }} {{ preview.verified_account_at }}</span>
-              <span v-if="preview.issuer" class="block">
-                {{ preview.issuer }} · {{ preview.binding }} · {{ preview.version }} · {{ label('until') }} {{ date(preview.until) }}
-                · {{ label('feedUntil') }} {{ date(preview.feed_until) }}
-                · {{ label('reserveSim') }} {{ money(preview.reserve) }}
+              <span v-if="preview.reserve && (!preview.blocked || preview.blocked === 'limit_exceeded')" class="block">
+                {{ label('reserveSim') }} {{ usd(preview.reserve) }} · {{ label('priceVersion') }} {{ preview.version }}
+              </span>
+              <span v-if="cfg.identity === 'dedicated' && preview.issuer" class="block">
+                {{ preview.issuer }} · {{ preview.binding }} · {{ label('until') }} {{ date(preview.until) }}
               </span>
               <span v-if="preview.manual_blocked" class="block text-amber-700 dark:text-amber-300">{{ label(preview.manual_blocked) }}</span>
               <span v-if="preview.evidence" class="block">{{ label('evidence') }} {{ preview.evidence.slice(0, 12) }}</span>
             </p>
-            <p v-if="!cfg.binding" class="text-amber-700 dark:text-amber-300">{{ label('grant_missing') }}</p>
+            <p v-if="cfg.identity === 'dedicated' && !cfg.binding" class="text-amber-700 dark:text-amber-300">{{ label('grant_missing') }}</p>
+            <p v-if="current && !current.settings.identity && !current.archived" class="text-amber-700 dark:text-amber-300">{{ label('legacyPlan') }}</p>
             <p v-if="current && !current.archived" class="text-xs">{{ label('reset') }} {{ label('manualHint') }}</p>
             <div class="flex flex-wrap gap-2">
               <button type="button" class="btn btn-secondary" @click="check">{{ label('preview') }}</button>
@@ -133,27 +161,22 @@
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label>{{ label('concurrency') }}<input v-model.number="policy.concurrency" class="input mt-1" type="number" min="1" max="3" required /></label>
               <label>{{ label('pendingHours') }}<input v-model.number="policy.pending_hours" class="input mt-1" type="number" min="1" max="168" required /></label>
-              <label>{{ label('daily') }}<input v-model.number="daily" class="input mt-1" type="number" min="0" max="10" step="0.000001" required /></label>
-              <label>{{ label('routineCap') }}<input v-model.number="routine" class="input mt-1" type="number" min="0" :max="daily" step="0.000001" required /></label>
+              <label>{{ label('daily') }}<input v-model.number="daily" name="daily" class="input mt-1" type="number" min="0" max="10" step="0.000001" required /></label>
+              <label>{{ label('routineCap') }}<input v-model.number="routine" name="routine" class="input mt-1" type="number" min="0" :max="daily" step="0.000001" required /></label>
             </div>
-            <p>{{ label('reserve') }} {{ money(micros(daily) - micros(routine)) }}</p>
+            <p>{{ label('reserve') }} {{ usd(micros(daily) - micros(routine)) }}</p>
             <button class="btn btn-primary" type="submit">{{ label('save') }}</button>
           </form>
-          <div class="flex flex-wrap gap-4">
-            <strong>{{ data.ledger.today }} · UTC+8</strong>
-            <span>{{ label('available') }} {{ money(remaining) }}</span>
-            <span>{{ label('routineLeft') }} {{ money(routineLeft) }}</span>
-          </div>
-          <table class="w-full text-left text-xs">
+          <table v-if="data.ledger.days.length" class="w-full text-left text-xs">
             <thead><tr><th>{{ label('day') }}</th><th>{{ label('settled') }}</th><th>{{ label('held') }}</th><th>{{ label('routine') }}</th></tr></thead>
             <tbody><tr v-for="d in data.ledger.days" :key="d.day">
-              <td class="py-2">{{ d.day }}</td><td>{{ money(d.settled) }}</td><td>{{ money(d.pending) }}</td><td>{{ money(d.routine_pending + d.routine_settled) }}</td>
+              <td class="py-2">{{ d.day }}</td><td>{{ usd(d.settled) }}</td><td>{{ usd(d.pending) }}</td><td>{{ usd(d.routine_pending + d.routine_settled) }}</td>
             </tr></tbody>
           </table>
           <details v-if="data.ledger.pending.length">
             <summary>{{ label('pendingBills') }}</summary>
             <p v-for="a in data.ledger.pending" :key="a.id">
-              #{{ a.id }} · {{ label('accountID') }} {{ a.account_id }} · {{ date(a.intent_at) }} · {{ money(a.reserved) }}
+              #{{ a.id }} · {{ label('accountID') }} {{ a.account_id }} · {{ date(a.intent_at) }} · {{ usd(a.reserved) }}
             </p>
           </details>
         </template>
@@ -172,11 +195,11 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { useStepUp, isStepUpCancelled, isStepUpBlocked } from '@/composables/useStepUp'
 import type { Account } from '@/types'
-import type { SimFilter, SimPolicy, SimEvent } from '@/api/admin/candySimulation'
-import { probeAPI, type ProbeSettings, type ProbePlan, type Preflight, type ProbeView } from '@/api/admin/candyProbe'
+import type { SimFilter, SimEvent } from '@/api/admin/candySimulation'
+import { probeAPI, type ProbeSettings, type ProbePolicy, type ProbePlan, type Preflight, type ProbeView } from '@/api/admin/candyProbe'
 import CandySimHistory from './CandySimHistory.vue'
 import CandyShadow from './CandyShadow.vue'
-import { useSimLabels, target, money, date } from './candySimFormat'
+import { useSimLabels, target, money, usd, date } from './candySimFormat'
 
 const emit = defineEmits<{ close: [] }>()
 const props = defineProps<{ account: Account }>()
@@ -189,7 +212,7 @@ const stepUp = useStepUp()
 const tabs = ['plans', 'policy', 'records', 'shadow'] as const
 const tab = ref<typeof tabs[number]>('plans')
 const data = ref<ProbeView>()
-const policy = ref<SimPolicy>()
+const policy = ref<ProbePolicy>()
 const cfg = ref<ProbeSettings>()
 const preview = ref<Preflight>()
 const selected = ref(0)
@@ -199,12 +222,25 @@ const error = ref('')
 const notice = ref('')
 const daily = ref(10)
 const routine = ref(7)
-const limit = ref(0.05)
+const limit = ref(0.5)
 const estimate = ref(0.03)
 const micros = (n: number) => Math.round(n * 1000000)
 const today = computed(() => data.value?.ledger.days.find(day => day.day === data.value?.ledger.today))
 const remaining = computed(() => Math.max(0, (data.value?.policy.daily_micros ?? 0) - (today.value?.settled ?? 0) - (today.value?.pending ?? 0)))
 const routineLeft = computed(() => Math.min(remaining.value, Math.max(0, (data.value?.policy.routine_micros ?? 0) - (today.value?.routine_pending ?? 0) - (today.value?.routine_settled ?? 0))))
+const budgetMetrics = computed(() => {
+  const summary = data.value?.ledger.summary
+  return [
+    { key: 'cap', value: usd(data.value?.policy.daily_micros ?? 0) },
+    { key: 'settled', value: usd(today.value?.settled ?? 0), color: 'text-primary-600 dark:text-primary-400' },
+    { key: 'available', value: usd(remaining.value), color: remaining.value ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400' },
+    { key: 'accountEstimate', value: summary?.estimated_count ? usd(summary.estimated) : '—' }
+  ]
+})
+function budgetShare(amount = 0) {
+  const cap = data.value?.policy.daily_micros
+  return cap ? Math.min(100, amount / cap * 100) + '%' : '0%'
+}
 const filter = ref<SimFilter>({ plan: 0, revision: 0, event: 0, days: 1, page: 1, purpose: '' })
 const options = computed(() => [
   { key: 'protocol', values: props.account.type === 'oauth' ? ['responses'] : ['responses', 'chat'] },
@@ -229,24 +265,38 @@ const range = computed(() => {
   return { min: +Math.max(1, minutes - width).toFixed(2), max: +(minutes + width).toFixed(2) }
 })
 const dirty = computed(() => JSON.stringify(settings.value) !== JSON.stringify(current.value?.settings))
-const canDiagnose = computed(() => !!current.value?.evidence && data.value?.policy.manual &&
+const canDiagnose = computed(() => !!current.value?.evidence && !!current.value.settings.identity && data.value?.policy.manual &&
   !dirty.value && !current.value.state.deadline && !preview.value?.blocked && !preview.value?.manual_blocked && preview.value?.evidence === current.value.evidence)
 watch(settings, () => { preview.value = undefined }, { deep: true })
 
 function select(id: number) {
   selected.value = id
   current.value = data.value?.plans.find(p => p.id === id)
-  const s = current.value?.settings ?? data.value!.defaults
-  cfg.value = { ...s, group: s.group || groups.value[0] || 0 }
-  limit.value = s.limit / 1000000
-  estimate.value = s.estimate_micros / 1000000
+  const defaults = data.value!.defaults
+  const s = current.value?.settings ?? defaults
+  const identity = s.identity || 'account'
+  cfg.value = { ...s, group: s.group || groups.value[0] || 0, identity,
+    binding: identity === 'account' ? '' : s.binding, enabled: !!s.identity && s.enabled }
+  // Legacy plans use CNY. Start their USD draft from today's defaults.
+  const costs = s.identity ? s : defaults
+  limit.value = costs.limit / 1000000
+  estimate.value = costs.estimate_micros / 1000000
   preview.value = undefined
 }
 
+async function readView(params: SimFilter) {
+  const result = await api.view(params)
+  if (result.policy.currency !== 'USD') {
+    data.value = undefined
+    throw new Error('currencyMismatch')
+  }
+  return result
+}
+
 async function load(id = selected.value) {
-  data.value = await api.view(filter.value)
+  data.value = await readView(filter.value)
   const p = data.value.policy
-  policy.value = { revision: p.revision, daily_micros: p.daily_micros, routine_micros: p.routine_micros,
+  policy.value = { currency: p.currency, revision: p.revision, daily_micros: p.daily_micros, routine_micros: p.routine_micros,
     enabled: p.enabled, manual: p.manual, auto: p.auto, concurrency: p.concurrency, pending_hours: p.pending_hours }
   daily.value = p.daily_micros / 1000000
   routine.value = p.routine_micros / 1000000
@@ -261,6 +311,10 @@ async function run(action: () => Promise<void>) {
     await action()
   } catch (err) {
     if (isStepUpCancelled(err)) return
+    if (err instanceof Error && err.message === 'currencyMismatch') {
+      error.value = label('currencyMismatch')
+      return
+    }
     const status = (err as { status?: number }).status
     error.value = isStepUpBlocked(err) ? t('stepUp.notEnabled') : label(status === 409 ? 'conflictSim' : status === 400 ? 'invalidSim' : 'error')
   } finally {
@@ -309,7 +363,7 @@ function save() {
       error.value = label('needsCalibration')
       return
     }
-    if (input.enabled && !window.confirm(label('confirmSchedule') + ' ' + money(pre.reserve))) return
+    if (input.enabled && !window.confirm(label('confirmSchedule') + ' ' + usd(pre.reserve))) return
     const saved = await stepUp.run(() => api.plan(input, pre.evidence, current.value))
     await load(saved.id)
     notice.value = label('saved')
@@ -323,7 +377,7 @@ function disable(action: 'archive' | 'pause') {
   })
 }
 function diagnose() {
-  if (!canDiagnose.value || !window.confirm(label('confirmPaid') + ' ' + money(preview.value!.reserve))) return
+  if (!canDiagnose.value || !window.confirm(label('confirmPaid') + ' ' + usd(preview.value!.reserve))) return
   const plan = current.value!
   const key = crypto.randomUUID()
   return run(async () => {
@@ -334,7 +388,7 @@ function diagnose() {
 }
 function filterHistory(value: SimFilter) {
   return run(async () => {
-    const updated = await api.view(value)
+    const updated = await readView(value)
     data.value = updated
     filter.value = value
   })
@@ -346,7 +400,7 @@ function showHistory() {
 function review(event: SimEvent, value: string) {
   return run(async () => {
     await stepUp.run(() => api.review(event, value))
-    data.value = await api.view(filter.value)
+    data.value = await readView(filter.value)
   })
 }
 onMounted(refresh)

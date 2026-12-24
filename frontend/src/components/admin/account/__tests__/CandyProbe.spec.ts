@@ -17,21 +17,22 @@ enableAutoUnmount(afterEach)
 const defaults = {
   enabled: false, effort: 'high', interval_minutes: 60, first_seconds: 30,
   second_seconds: 60, window_minutes: 10, cooldown_minutes: 15, estimate_micros: 30000,
-  group: 2, model: 'public', protocol: 'responses', binding: '',
-  offset: 0, jitter_percent: 15, timeout: 90, output: 4096, limit: 50000
+  group: 2, model: 'public', protocol: 'responses', identity: 'account', binding: '',
+  offset: 0, jitter_percent: 15, timeout: 90, output: 4096, limit: 500000
 }
-const plan = { id: 9, revision: 7, settings: { ...defaults, binding: 'primary' },
+const plan = { id: 9, revision: 7, settings: { ...defaults },
   calibrated: false, evidence: 'proof', state: { wrong: 0 } }
 const view = {
   defaults, bindings: { primary: 'v1' }, plans: [plan],
-  policy: { revision: 2, epoch: 1, enabled: true, auto: true, manual: true,
+  policy: { currency: 'USD', revision: 2, epoch: 1, enabled: true, auto: true, manual: true,
     concurrency: 1, pending_hours: 24, daily_micros: 10000000, routine_micros: 7000000 },
-  history: { items: [], events: [], total: 0 },
-  ledger: { today: '2026-12-24', days: [], inflight: 0, held: 50000, pending: [], cancelled: 0 }
+  history: { items: [], events: [], costs: [], total: 0 },
+  ledger: { today: '2026-12-24', days: [], inflight: 0, held: 50000, pending: [], cancelled: 0,
+    summary: { count: 0, charged: 0, estimated: 0, estimated_count: 0, missing: 0 } }
 }
-async function open() {
+async function open(type: 'oauth' | 'apikey' = 'oauth') {
   const wrapper = mount(CandyProbe, {
-    props: { account: { id: 1, type: 'oauth', group_ids: [2, 3] } as Account },
+    props: { account: { id: 1, type, group_ids: [2, 3] } as Account },
     global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, TotpStepUpDialog: true } }
   })
   await flushPromises()
@@ -47,6 +48,103 @@ describe('controlled candy probes', () => {
     api.plan.mockResolvedValue(plan)
   })
   afterEach(() => vi.restoreAllMocks())
+
+  it('uses account credentials by default and clears a dedicated binding when switching back', async () => {
+    const { wrapper, button } = await open('apikey')
+    expect(wrapper.get<HTMLSelectElement>('[name="identity"]').element.value).toBe('account')
+    expect(wrapper.find('[name="binding"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('admin.candyProbe.grant_missing')
+    await wrapper.get('[name="identity"]').setValue('dedicated')
+    await button('preview').trigger('click')
+    await flushPromises()
+    expect(api.preview).toHaveBeenCalledWith({ ...defaults, identity: 'dedicated', binding: '' })
+    await wrapper.get('[name="binding"]').setValue('primary')
+    await button('preview').trigger('click')
+    await flushPromises()
+    expect(api.preview).toHaveBeenCalledWith({ ...defaults, identity: 'dedicated', binding: 'primary' })
+    await wrapper.get('[name="identity"]').setValue('account')
+    await button('preview').trigger('click')
+    await flushPromises()
+    expect(api.preview).toHaveBeenLastCalledWith(defaults)
+    expect(wrapper.text()).toContain('$0.05')
+    expect(wrapper.text()).not.toContain('admin.candyProbe.until')
+  })
+
+  it('requires a fresh USD save and calibration before running a legacy CNY plan', async () => {
+    const settings = { ...defaults, identity: '', binding: 'primary', limit: 50000, estimate_micros: 5000, enabled: true }
+    const legacy = { ...plan, calibrated: true, settings }
+    api.view.mockResolvedValueOnce({ ...view, plans: [legacy] })
+    const { wrapper, button } = await open()
+    await wrapper.get('select').setValue('9')
+    expect(wrapper.findAll('[name="identity"] option')).toHaveLength(1)
+    expect(wrapper.get<HTMLInputElement>('[name="limit"]').element.value).toBe('0.5')
+    expect(wrapper.text()).toContain('admin.candyProbe.legacyPlan')
+    await button('preview').trigger('click')
+    await flushPromises()
+    expect(api.preview).toHaveBeenCalledWith(defaults)
+    expect(button('diagnostic').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('input[type="checkbox"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.plan).toHaveBeenCalledWith(defaults, 'proof', legacy)
+  })
+
+  it('refuses a dashboard without USD units and never submits a converted policy', async () => {
+    api.view.mockResolvedValueOnce({ ...view, policy: { ...view.policy, currency: undefined } })
+    const { wrapper } = await open()
+    expect(wrapper.get('[role="alert"]').text()).toContain('currencyMismatch')
+    expect(wrapper.find('form').exists()).toBe(false)
+    expect(api.policy).not.toHaveBeenCalled()
+  })
+
+  it('deducts in-flight charges and saves the explicit USD policy in micros', async () => {
+    const day = { day: view.ledger.today, pending: 60000, settled: 1000000, routine_pending: 60000, routine_settled: 970000 }
+    const summary = { count: 3, charged: 1000000, estimated: 717100, estimated_count: 2, missing: 1 }
+    api.view.mockResolvedValueOnce({ ...view, ledger: { ...view.ledger, days: [day], held: 60000, summary } })
+    const { wrapper, button } = await open()
+    expect(wrapper.text()).toContain('$8.94')
+    expect(wrapper.text()).toContain('$5.97')
+    expect(wrapper.text()).toContain('$0.7171')
+    expect(wrapper.text()).toContain('2/3')
+    await button('policy').trigger('click')
+    expect(wrapper.get('[name="daily"]').attributes('max')).toBe('10')
+    await wrapper.get('[name="daily"]').setValue('8.123456')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.policy).toHaveBeenCalledWith({ currency: 'USD', revision: 2, enabled: true, auto: true, manual: true,
+      concurrency: 1, pending_hours: 24, daily_micros: 8123456, routine_micros: 7000000 })
+  })
+
+  it('keeps CNY history distinct from USD and groups the filtered charges with complete usage details', async () => {
+    const sample = { settings: defaults, evidence: 'proof', reserved: 50000, actual: 26500, purpose: 'routine',
+      revision: 1, plan_id: 9, verdict: 'correct', answer: '21' }
+    const usage = { model: 'upstream', tier: 'standard', input: 43, output: 123, reasoning: 100, cache_read: 15, cache_write: 3 }
+    const items = [
+      { ...sample, id: 1, currency: 'CNY' },
+      { ...sample, id: 2, currency: 'USD', usage, price_version: 'pricing-v1', cost_status: 'usage', account_micros: 4000 }
+    ]
+    const row = { day: '2026-12-24', model: 'public', purpose: 'routine',
+      count: 1, charged: 26500, estimated: 4000, estimated_count: 1, missing: 0 }
+    const costs = [row, { ...row, purpose: 'confirmation' }]
+    api.view.mockResolvedValue({ ...view, history: { ...view.history, total: 2, items, costs } })
+    const { wrapper, button } = await open()
+    await button('records').trigger('click')
+    expect(wrapper.text()).toContain('¥0.05 / ¥0.0265')
+    expect(wrapper.text()).toContain('$0.05 / $0.0265')
+    expect(wrapper.text()).toContain('43 / 123')
+    expect(wrapper.text()).toContain('15 / 3')
+    expect(wrapper.text()).toContain('pricing-v1')
+    expect(wrapper.text()).toContain('$0.053')
+    await button('by_model').trigger('click')
+    expect(wrapper.get('section tbody').text()).toContain('$0.008')
+    await button('by_purpose').trigger('click')
+    expect(wrapper.get('section tbody').text()).toContain('purpose_confirmation')
+    for (const days of [7, 30, 1]) {
+      await wrapper.findAll('button').find(b => b.text() === (days === 1 ? '24h' : days + 'd'))!.trigger('click')
+      await flushPromises()
+      expect(api.view).toHaveBeenLastCalledWith(expect.objectContaining({ days }))
+    }
+  })
 
   it('keeps sampling separate from paid probes and persists the full account policy', async () => {
     const settings = { enabled: false, revision: 0, sample_percent: 10, fresh_minutes: 30, backup_fresh_minutes: 90, drill: false, min_spare: 1, min_samples: 30 }
@@ -109,7 +207,7 @@ describe('controlled candy probes', () => {
       .mockResolvedValueOnce({ ...frozen, can_unfreeze: true })
     const { wrapper, button } = await open()
     await button('policy').trigger('click')
-    expect(wrapper.text()).toContain('0.055')
+    expect(wrapper.text()).toContain('¥0.055')
     expect(button('unfreeze').attributes('disabled')).toBeDefined()
     await button('refresh').trigger('click')
     await flushPromises()
@@ -160,7 +258,7 @@ describe('controlled candy probes', () => {
     api.diagnose.mockResolvedValue({ id: 4 })
     await button('diagnostic').trigger('click')
     await flushPromises()
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('0.05'))
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('$0.05'))
     expect(api.diagnose).toHaveBeenCalledWith(plan, expect.any(String))
     expect(button('diagnostic').attributes('disabled')).toBeDefined()
   })

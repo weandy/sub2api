@@ -25,6 +25,7 @@
         <dd class="text-lg font-semibold tabular-nums">{{ data.history[key] }}</dd>
       </div>
     </dl>
+    <CandyProbeCosts v-if="'costs' in data.history && data.history.costs.length" :rows="data.history.costs" />
     <div v-for="e in data.history.events" :key="e.id" class="space-y-2 rounded-lg bg-gray-50 p-3 dark:bg-dark-700">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <button class="font-semibold text-primary-600 dark:text-primary-400" @click="change({ event: e.id, purpose: '' })">
@@ -52,7 +53,28 @@
               {{ a.reason ? label(a.reason) : '' }} {{ a.replay_of ? '#' + a.replay_of : '' }}
               <span v-if="a.transport_reason && a.transport_reason !== a.reason"> · {{ label(a.transport_reason) }}</span>
             </td>
-            <td>{{ money(a.reserved) }} / {{ a.actual !== null ? money(a.actual) : a.reserved ? label('held') : '—' }}</td>
+            <td class="min-w-40 py-2 tabular-nums">
+              <template v-if="'currency' in a && a.currency === 'USD'">
+                {{ usd(a.reserved) }} / {{ a.actual !== null ? usd(a.actual) : a.reserved ? label('held') : '—' }}
+                <p v-if="a.cost_status" :class="{ 'text-amber-600 dark:text-amber-400': a.cost_status === 'conservative' || a.cost_status === 'overrun' }">{{ label(a.cost_status) }}</p>
+                <p v-if="a.account_micros != null">{{ label('accountEstimate') }} {{ usd(a.account_micros) }}</p>
+                <details v-if="a.usage || a.price_version">
+                  <summary class="cursor-pointer text-primary-600 dark:text-primary-400">{{ label('usageDetails') }}</summary>
+                  <div class="space-y-1 break-all py-1">
+                    <template v-if="a.usage">
+                      <p>{{ a.usage.model }} {{ a.usage.tier }}</p>
+                      <p>{{ label('tokenIO') }} {{ a.usage.input }} / {{ a.usage.output }}</p>
+                      <p>{{ label('reasoning') }} {{ a.usage.reasoning }}</p>
+                      <p>{{ label('cacheIO') }} {{ a.usage.cache_read }} / {{ a.usage.cache_write }}</p>
+                    </template>
+                    <p v-if="a.price_version">{{ label('priceVersion') }} {{ a.price_version }}</p>
+                  </div>
+                </details>
+              </template>
+              <template v-else>
+                {{ money(a.reserved) }} / {{ a.actual !== null ? money(a.actual) : a.reserved ? label('held') : '—' }}
+              </template>
+            </td>
           </tr>
         </tbody>
       </table>
@@ -68,7 +90,8 @@
 <script setup lang="ts">
 import type { ProbeView } from '@/api/admin/candyProbe'
 import type { Simulation, SimFilter, SimEvent } from '@/api/admin/candySimulation'
-import { useSimLabels, target, money, date } from './candySimFormat'
+import CandyProbeCosts from './CandyProbeCosts.vue'
+import { useSimLabels, target, money, usd, date } from './candySimFormat'
 
 const props = defineProps<{ data: Simulation | ProbeView; filter: SimFilter }>()
 const emit = defineEmits<{ filter: [SimFilter]; review: [SimEvent, string] }>()
