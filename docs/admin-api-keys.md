@@ -24,6 +24,25 @@
 - 有效期、来源 IP、启停、轮换、永久撤销、按 Key 限流及审计继续生效。审计包含全权状态，模式修改记录变更前后状态。
 - 并发编辑可能返回 `ADMIN_KEY_CONFLICT`，应重新读取当前配置后编辑，不要盲目覆盖。相同幂等键跨密钥或授权策略重用会冲突，不能重放其他权限下的结果或重复执行财务操作。
 
+## Responses 请求链路诊断
+
+在「系统设置 → 安全 → 管理员访问密钥」编辑受限密钥，按用途选择下列权限。原有 `ops.read`、`ops.errors.read` 和账户统计权限均不包含这些操作。管理员登录后在「运维监控 → 请求链路诊断」查看。
+
+所有接口均为 `GET /api/v1/admin/ops/diagnostics/<视图>`，使用现有 `x-api-key` 认证和运维监控开关。默认最近 24 小时，可传 `time_range=5m|30m|1h|6h|24h|7d` 或 RFC3339 格式的 `start_time` 和 `end_time`，最长七天，按整秒左闭右开统计。
+
+| 权限 | 视图及范围 |
+| --- | --- |
+| `ops.diagnostics.read` | 全站 `overview`、`body-sizes`、`stages`、`failures` |
+| `ops.diagnostics.edges.read` | 全站 `edges`，按入口节点统计 |
+| `ops.diagnostics.shapes.read` | 全站 `shapes`，按类别和字节桶统计抽样结果 |
+| `ops.diagnostics.details.read` | 全站 `requests`，最近 100 条大请求计时，敏感读取 |
+| `ops.diagnostics.users.read` | 全站 `users?user_id=123`，指定用户汇总，敏感读取 |
+| `accounts.diagnostics.read` | 资源规则 `upstreams?account_id=123`，按账户类型、分组、平台和影子母账户校验，仅返回匹配数与上游统计 |
+
+明细、用户和上游查询进入敏感读取审计。响应中的 `since`、`until` 为采集窗口的 Unix 秒，`start`、`end` 为实际统计区间，`outside` 表示无可用窗口。相对区间从快照截止时间回推。无快照时返回 503。用户和上游查询只覆盖唯一关联的记录。
+
+受限密钥的汇总只统计完整的五分钟时间桶。阶段计时至少需要 5 个有效样本，P50 和 P95 向下取整到 100 毫秒，省略最大值、停顿次数及发送次数分布。结构分布仅显示至少 5 个样本的桶。明细权限单独授权。上游按查询时的账户规则校验，并要求实际发送账户核对通过。采集方法见 [OpenResty 诊断部署](../deploy/openresty/README.md)。
+
 ## 自动化查询与操作权限
 
 以下账户权限均放在资源规则中，按同一规则的分组、账户类型和平台校验；分组权限只按分组和平台校验。升级不会给已有密钥自动增加这些权限。

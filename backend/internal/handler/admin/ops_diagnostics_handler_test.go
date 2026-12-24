@@ -1,0 +1,36 @@
+//go:build unit
+
+package admin
+
+import (
+	"net/http/httptest"
+	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+func TestOpsDiagnosticsQuery(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	h := &OpsHandler{opsService: &service.OpsService{}}
+	for _, tc := range []struct {
+		view, params string
+		status       int
+	}{
+		{"overview", "time_range=7d&timezone=Asia%2FShanghai", 503},
+		{"overview", "time_range=30d", 400},
+		{"overview", "user_id=1", 400},
+		{"overview", "start_time=2026-12-01T00:00:00Z&end_time=2026-12-10T00:00:00Z", 400},
+		{"upstreams", "account_id=1&account_id=2", 400},
+		{"users", "user_id=0", 400},
+		{"users", "user_id=123", 503},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest("GET", "/?"+tc.params, nil)
+		h.RequestDiagnostics(tc.view)(c)
+		require.Equal(t, tc.status, w.Code, tc.params)
+		require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
+	}
+}

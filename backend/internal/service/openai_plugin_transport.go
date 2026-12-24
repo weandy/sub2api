@@ -46,7 +46,7 @@ func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL 
 		// Prevent transport retries of a POST carrying an idempotency header.
 		request.GetBody = nil
 	}
-	return s.httpUpstream.Do(requestdiag.Upstream(request), proxyURL, account.ID, account.Concurrency)
+	return s.httpUpstream.Do(requestdiag.UpstreamForAccount(request, account.ID), proxyURL, account.ID, account.Concurrency)
 }
 
 // doOpenAIAccountTestUpstream 让 OpenAI OAuth 账号测试与真实转发使用同一插件路径。

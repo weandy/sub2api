@@ -1,4 +1,5 @@
 import adminAccessKeys from './adminAccessKeys'
+import opsDiagnostics from './opsDiagnostics'
 import mcp from './mcp'
 import landing from './landing'
 import common from './common'
@@ -10,6 +11,7 @@ import misc from './misc'
 
 export default {
   adminAccessKeys,
+  opsDiagnostics,
   mcp,
   ...landing,
   ...common,
