@@ -115,6 +115,7 @@ func RegisterAdminRoutes(
 
 		// 定时测试计划
 		registerScheduledTestRoutes(admin, h)
+		registerCandyRoutes(admin, h)
 
 		// 渠道管理
 		registerChannelRoutes(admin, h)
@@ -171,7 +172,16 @@ func registerAdminComplianceRoutes(admin *gin.RouterGroup, h *handler.Handlers) 
 	}
 }
 
-func notificationAdminSession(c *gin.Context) {
+func registerCandyRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	group := admin.Group("/candy", requireAdminSession)
+	group.PUT("/budget", h.Admin.Candy.SaveBudget)
+	group.GET("/accounts/:id", h.Admin.Candy.Overview)
+	group.PUT("/accounts/:id/rules", h.Admin.Candy.SaveRule)
+	group.POST("/accounts/:id/observations", h.Admin.Candy.Record)
+	group.GET("/accounts/:id/history", h.Admin.Candy.History)
+}
+
+func requireAdminSession(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	role, ok := middleware.GetUserRoleFromContext(c)
 	if !ok || role != service.RoleAdmin || c.GetString("auth_method") != service.AuditAuthMethodJWT {
@@ -183,7 +193,7 @@ func notificationAdminSession(c *gin.Context) {
 func notificationTemplateWrite(stepUp middleware.StepUpAuthMiddleware) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if strings.EqualFold(strings.TrimSpace(c.Param("event")), service.NotificationEmailEventContentModerationAdminAlert) {
-			notificationAdminSession(c)
+			requireAdminSession(c)
 			if !c.IsAborted() {
 				stepUp(c)
 			}
@@ -194,8 +204,8 @@ func notificationTemplateWrite(stepUp middleware.StepUpAuthMiddleware) gin.Handl
 func registerContentModerationRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUp middleware.StepUpAuthMiddleware) {
 	risk := admin.Group("/risk-control")
 	{
-		risk.GET("/admin-notifications", notificationAdminSession, h.Admin.Notifications.Subscription)
-		risk.PUT("/admin-notifications", notificationAdminSession, gin.HandlerFunc(stepUp), h.Admin.Notifications.SaveSubscription)
+		risk.GET("/admin-notifications", requireAdminSession, h.Admin.Notifications.Subscription)
+		risk.PUT("/admin-notifications", requireAdminSession, gin.HandlerFunc(stepUp), h.Admin.Notifications.SaveSubscription)
 		risk.GET("/config", h.Admin.ContentModeration.GetConfig)
 		risk.PUT("/config", h.Admin.ContentModeration.UpdateConfig)
 		risk.GET("/accounts/search", h.Admin.ContentModeration.SearchAccounts)
@@ -610,7 +620,7 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		adminSettings.GET("/email-templates/:event/:locale", h.Admin.Setting.GetEmailTemplate)
 		adminSettings.PUT("/email-templates/:event/:locale", notificationTemplateWrite(stepUpAuth), h.Admin.Setting.UpdateEmailTemplate)
 		adminSettings.POST("/email-templates/:event/:locale/restore-official", notificationTemplateWrite(stepUpAuth), h.Admin.Setting.RestoreOfficialEmailTemplate)
-		channels := adminSettings.Group("/notification-channels", notificationAdminSession)
+		channels := adminSettings.Group("/notification-channels", requireAdminSession)
 		channels.GET("", h.Admin.Notifications.Channels)
 		channels.GET("/options", h.Admin.Notifications.Options)
 		channels.PUT("", gin.HandlerFunc(stepUpAuth), h.Admin.Notifications.SaveChannels)
