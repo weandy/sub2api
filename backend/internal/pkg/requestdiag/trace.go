@@ -18,15 +18,18 @@ type Trace struct {
 	largeRate   float64
 	draw        float64
 	decoded     int
+	declared    int64
 	mu          sync.Mutex
 	report      Report
 }
 
 type Report struct {
 	Encoding    string            `json:"encoding"`
+	Declared    string            `json:"declared_size,omitempty"`
 	Wire        string            `json:"wire_size,omitempty"`
 	Decoded     string            `json:"decoded_size,omitempty"`
 	BodyError   string            `json:"body_error,omitempty"`
+	Progress    *BodyProgress     `json:"body_progress,omitempty"`
 	Stream      *bool             `json:"stream,omitempty"`
 	AuditSize   string            `json:"audit_size,omitempty"`
 	Durations   map[string]int64  `json:"durations_ms"`
@@ -93,14 +96,46 @@ func (d *Trace) Mark(event string) {
 	d.mu.Unlock()
 }
 
+// DeclareLength captures the original wire length even on early rejection.
+func (d *Trace) DeclareLength(length int64) {
+	d.declared = length
+	if length > 0 {
+		d.report.Declared = sizeBucket(int(min(length, 20_000_001)))
+	}
+}
+
+type BodyProgress struct {
+	ReceivedBytes   int64    `json:"body_received_bytes"`
+	CompletionRatio *float64 `json:"body_completion_ratio,omitempty"`
+	Complete        bool     `json:"complete"`
+	MaxGapMS        int64    `json:"body_max_gap_ms"`
+	Stalls1s        int      `json:"body_stall_1s_count"`
+	Stalls5s        int      `json:"body_stall_5s_count"`
+	Stalls10s       int      `json:"body_stall_10s_count"`
+	TailWaitMS      int64    `json:"tail_wait_ms"`
+}
+
+var milestones = [...]struct {
+	bytes int64
+	name  string
+}{
+	{1_000_000, "body_1mb"},
+	{5_000_000, "body_5mb"},
+	{10_000_000, "body_10mb"},
+	{15_000_000, "body_15mb"},
+	{20_000_000, "body_20mb"},
+}
+
 // Measure the original stream only. Wrapping PrereadBody would defeat its
 // zero-copy path. EOF precedes the contiguous allocation and decompression.
 type Reader struct {
-	Source io.Reader
-	Trace  *Trace
-	start  time.Time
-	bytes  int
-	end    time.Time
+	Source   io.Reader
+	Trace    *Trace
+	start    time.Time
+	lastData time.Time
+	next     int
+	progress BodyProgress
+	end      time.Time
 }
 
 func (r *Reader) Read(p []byte) (int, error) {
@@ -109,17 +144,45 @@ func (r *Reader) Read(p []byte) (int, error) {
 		r.Trace.Mark("read_begin")
 	}
 	n, err := r.Source.Read(p)
-	if n > 0 && r.bytes == 0 {
-		r.Trace.Mark("first_data")
+	now := time.Now()
+	if n > 0 {
+		r.observe(n, now)
 	}
-	r.bytes += n
 	if err != nil {
-		r.end = time.Now()
+		r.end = now
 		if err == io.EOF {
 			r.Trace.Mark("body_eof")
+			r.progress.Complete = r.Trace.declared <= 0 || r.progress.ReceivedBytes == r.Trace.declared
 		}
 	}
 	return n, err
+}
+
+// Count gaps between positive reads. Track the initial and terminal waits
+// separately, so a final read that times out is visible without a next byte.
+func (r *Reader) observe(n int, now time.Time) {
+	p := &r.progress
+	if r.lastData.IsZero() {
+		r.Trace.report.Offsets["first_data"] = now.Sub(r.Trace.start).Milliseconds()
+	} else {
+		gap := now.Sub(r.lastData)
+		p.MaxGapMS = max(p.MaxGapMS, gap.Milliseconds())
+		if gap >= time.Second {
+			p.Stalls1s++
+		}
+		if gap >= 5*time.Second {
+			p.Stalls5s++
+		}
+		if gap >= 10*time.Second {
+			p.Stalls10s++
+		}
+	}
+	r.lastData = now
+	p.ReceivedBytes += int64(n)
+	for r.next < len(milestones) && p.ReceivedBytes >= milestones[r.next].bytes {
+		r.Trace.report.Durations[milestones[r.next].name] = now.Sub(r.start).Milliseconds()
+		r.next++
+	}
 }
 
 func (r *Reader) Finish() {
@@ -130,7 +193,18 @@ func (r *Reader) Finish() {
 		r.end = time.Now()
 	}
 	d := r.Trace
-	d.report.Wire = sizeBucket(r.bytes)
+	p := r.progress
+	if d.declared > 0 {
+		ratio := float64(p.ReceivedBytes) / float64(d.declared)
+		p.CompletionRatio = &ratio
+	}
+	last := r.lastData
+	if last.IsZero() {
+		last = r.start
+	}
+	p.TailWaitMS = r.end.Sub(last).Milliseconds()
+	d.report.Progress = &p
+	d.report.Wire = sizeBucket(int(p.ReceivedBytes))
 	d.report.Durations["body_read"] = r.end.Sub(r.start).Milliseconds()
 	d.report.Durations["body_assemble"] = time.Since(r.end).Milliseconds()
 }
@@ -167,12 +241,19 @@ func (d *Trace) Finish(status int, canceled bool) (Report, bool) {
 	r.Canceled = canceled
 	r.Durations["total"] = time.Since(d.start).Milliseconds()
 	r.LogRate = 0.01
-	if d.decoded > 10_000_000 {
-		r.LogRate = 0.25
+	size := max(d.declared, int64(d.decoded))
+	if r.Progress != nil {
+		size = max(size, r.Progress.ReceivedBytes)
+	}
+	if size > 5_000_000 {
+		r.LogRate = 0.10
 	}
 	// One uniform draw ensures shape samples are a subset of the timing logs.
 	r.LogRate = max(r.LogRate, r.ShapeRate)
-	if status >= 500 || status == 408 || canceled || r.Sends > 1 {
+	if size > 10_000_000 || r.BodyError != "" || (r.Progress != nil && !r.Progress.Complete) {
+		r.LogRate = 1
+	}
+	if status >= 500 || status == 408 || status == 499 || canceled || r.Sends > 1 {
 		r.LogRate = 1
 	}
 	for stage, elapsed := range r.Durations {

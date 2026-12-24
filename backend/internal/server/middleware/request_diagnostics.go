@@ -28,6 +28,7 @@ func RequestDiagnostics(shape bool, largeRate float64) gin.HandlerFunc {
 		}
 		encoding := httputil.RequestContentEncodingCategory(c.GetHeader("Content-Encoding"))
 		ctx, diag := requestdiag.Begin(c.Request.Context(), encoding, shape, largeRate)
+		diag.DeclareLength(c.Request.ContentLength)
 		c.Request = c.Request.WithContext(ctx)
 		original := c.Writer
 		c.Writer = &diagnosticWriter{ResponseWriter: original, diag: diag}

@@ -3,6 +3,7 @@ package requestdiag
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptrace"
 	"strings"
@@ -85,8 +86,8 @@ func TestRequestDiagSamplingLimits(t *testing.T) {
 	d.Decoded(len(body))
 	d.draw = 0.26
 	d.ObserveShape(body, true)
-	if r, kept := d.Finish(200, false); kept || r.Shape != nil {
-		t.Fatal("oversampling")
+	if r, kept := d.Finish(200, false); !kept || r.LogRate != 1 || r.Shape != nil {
+		t.Fatal("large timing must survive an unsampled shape")
 	}
 	d.draw = 0
 	scanSlot <- struct{}{}
@@ -164,10 +165,10 @@ func TestRequestDiagTimingSelection(t *testing.T) {
 	_, d := Begin(context.Background(), "identity", false, 1)
 	d.draw = 0.99
 	d.start = time.Now().Add(-time.Minute)
-	d.Decoded(10_000_001)
+	d.Decoded(10_000_000)
 	d.ObserveShape(nil, false)
 	r, keep := d.Finish(200, false)
-	if keep || r.LogRate != 0.25 || r.ShapeStatus != "" {
+	if keep || r.LogRate != 0.10 || r.ShapeStatus != "" {
 		t.Fatal("long stream alone should not trigger retention or shape sampling")
 	}
 	d.Add("scheduler", time.Now().Add(-9*time.Second))
@@ -176,13 +177,76 @@ func TestRequestDiagTimingSelection(t *testing.T) {
 	}
 	_, d = Begin(context.Background(), "identity", false, 0)
 	d.draw = 0.99
-	for _, status := range []int{408, 500, 503} {
+	for _, status := range []int{408, 499, 500, 503} {
 		if _, keep = d.Finish(status, false); !keep {
 			t.Fatal(status)
 		}
 	}
 	if _, keep = d.Finish(200, true); !keep {
 		t.Fatal("client cancellation")
+	}
+}
+
+func TestUploadProgressAndTerminalWait(t *testing.T) {
+	_, d := Begin(context.Background(), "identity", false, 0)
+	d.DeclareLength(25_000_000)
+	d.draw = .999
+	start := time.Now().Add(-time.Minute)
+	d.start = start
+	r := Reader{Trace: d, start: start}
+	r.observe(1_000_000, start.Add(2*time.Second))
+	r.observe(10_000_000, start.Add(3*time.Second))
+	r.observe(4_000_000, start.Add(8*time.Second))
+	r.observe(5_000_000, start.Add(18*time.Second))
+	r.end = start.Add(31 * time.Second)
+	r.Finish()
+	report, keep := d.Finish(400, false)
+	p := report.Progress
+	if !keep || p.Complete || p.ReceivedBytes != 20_000_000 || *p.CompletionRatio != 0.8 ||
+		p.MaxGapMS != 10000 || p.Stalls1s != 3 || p.Stalls5s != 2 || p.Stalls10s != 1 || p.TailWaitMS != 13000 {
+		t.Fatalf("partial progress: %+v", p)
+	}
+	for i, ms := range []int64{2000, 3000, 3000, 8000, 18000} {
+		if report.Durations[milestones[i].name] != ms {
+			t.Fatal(report.Durations)
+		}
+	}
+}
+
+func TestUploadTimingRetention(t *testing.T) {
+	for _, tc := range []struct {
+		declared int64
+		received int
+		rate     float64
+		complete bool
+	}{
+		{-1, 5_000_000, .01, true},
+		{5_000_001, 5_000_001, .10, true},
+		{10_000_000, 10_000_000, .10, true},
+		{-1, 10_000_001, 1, true},
+		{10_000_001, 0, 1, false},
+		{100, 20, 1, false},
+	} {
+		_, d := Begin(context.Background(), "identity", false, 0)
+		d.draw = .999
+		d.DeclareLength(tc.declared)
+		r := Reader{Trace: d, Source: strings.NewReader("")}
+		r.progress.ReceivedBytes = int64(tc.received)
+		if _, err := r.Read(make([]byte, 1)); err != io.EOF {
+			t.Fatal(err)
+		}
+		r.Finish()
+		report, keep := d.Finish(200, false)
+		if report.LogRate != tc.rate || keep != (tc.rate == 1) || report.Progress.Complete != tc.complete ||
+			(report.Progress.CompletionRatio != nil) != (tc.declared > 0) {
+			t.Fatalf("case %+v report %+v", tc, report)
+		}
+	}
+	_, d := Begin(context.Background(), "identity", false, 0)
+	d.draw = .999
+	d.BodyFailed("truncated_body")
+	if _, keep := d.Finish(400, false); !keep {
+		t.Fatal("short read failure dropped")
 	}
 }
 

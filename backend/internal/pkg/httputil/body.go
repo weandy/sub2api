@@ -92,6 +92,7 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 		return requestBodyBuffer{}, nil
 	}
 	if err := req.Context().Err(); err != nil {
+		recordBodyFailure(requestdiag.From(req.Context()), req, err)
 		return requestBodyBuffer{}, err
 	}
 	if preread, ok := req.Body.(*PrereadBody); ok {

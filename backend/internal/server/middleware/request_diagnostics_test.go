@@ -37,6 +37,7 @@ func TestRequestDiagnosticsIngress(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest("POST", "/v1/responses", &buf)
+	wireLength := req.ContentLength
 	req.Header.Set("Content-Encoding", "gzip")
 	req.Header.Set("X-Request-ID", "untrusted")
 	rec := httptest.NewRecorder()
@@ -45,6 +46,10 @@ func TestRequestDiagnosticsIngress(t *testing.T) {
 		t.Fatal("response changed")
 	}
 	r, keep := trace.Finish(200, false)
+	if r.Progress == nil || !r.Progress.Complete || r.Progress.ReceivedBytes != wireLength ||
+		r.Progress.CompletionRatio == nil || *r.Progress.CompletionRatio != 1 || r.LogRate != 1 {
+		t.Fatalf("original wire progress: %+v", r.Progress)
+	}
 	if !keep || r.Encoding != "gzip" || r.Decoded != "10-20MB" || r.Wire == r.Decoded || r.ShapeStatus != "ok" {
 		t.Fatalf("%+v", r)
 	}

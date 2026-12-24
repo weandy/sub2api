@@ -11,11 +11,29 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestdiag"
 	"github.com/klauspost/compress/zstd"
 )
+
+func TestRequestDiagTruncatedBody(t *testing.T) {
+	ctx, trace := requestdiag.Begin(context.Background(), "identity", false, 0)
+	req := httptest.NewRequestWithContext(ctx, "POST", "/", nil)
+	req.ContentLength = 10
+	trace.DeclareLength(req.ContentLength)
+	req.Body = io.NopCloser(io.MultiReader(strings.NewReader("test"), iotest.ErrReader(io.ErrUnexpectedEOF)))
+	if _, err := ReadRequestBodyWithPrealloc(req); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatal(err)
+	}
+	report, keep := trace.Finish(400, false)
+	p := report.Progress
+	if !keep || report.LogRate != 1 || report.BodyError != RequestBodyReadErrorTruncated ||
+		p == nil || p.Complete || p.ReceivedBytes != 4 || p.CompletionRatio == nil || *p.CompletionRatio != 0.4 {
+		t.Fatalf("truncated upload: %+v %+v", report, p)
+	}
+}
 
 func TestRequestDiagBodyMemoryExhausted(t *testing.T) {
 	ctx, trace := requestdiag.Begin(context.Background(), "identity", false, 0)

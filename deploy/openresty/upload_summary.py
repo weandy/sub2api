@@ -1,0 +1,147 @@
+"""Summarize Responses uploads on the log host. Only aggregates leave memory."""
+import argparse
+import gzip
+import json
+import math
+import re
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+LARGE = {"10-20MB", ">20MB"}
+ROUTES = {"/v1/responses", "/responses", "/backend-api/codex/responses"}
+THRESHOLDS = (30, 60, 90, 120)
+
+
+def records(paths, start, end, app, errors):
+    for path in paths:
+        if not path.is_file() or path.stat().st_mtime < start.timestamp():
+            continue
+        with (gzip.open if path.suffix == ".gz" else open)(path, "rb") as stream:
+            for line in stream:
+                if app and b"gateway.responses_diagnostics" not in line and b"security_audit.gateway_check_start" not in line:
+                    continue
+                try:
+                    event = json.loads(line[line.index(b"{"):])
+                    # Application file logs prefix JSON with the local ISO timestamp.
+                    stamp = line.split(None, 1)[0].decode() if app else event["timestamp"]
+                    at = datetime.fromisoformat(stamp)
+                    if start <= at < end:
+                        yield event
+                except (KeyError, TypeError, ValueError):
+                    errors["app" if app else "edge"] += 1
+
+
+def once(index, key, value):
+    # A duplicate join key cannot safely identify either record.
+    if key:
+        index[key] = None if key in index else value
+
+
+def summarize(app_events, edge_events):
+    edges, accounts, reports = {}, {}, {}
+    ingress = Counter(requests=0, declared_large=0, declared_large_non_200=0, declared_large_no_join_id=0)
+    for event in edge_events:
+        ingress["requests"] += 1
+        if event.get("content_length") in LARGE:
+            ingress["declared_large"] += 1
+            if event.get("status") != 200:
+                ingress["declared_large_non_200"] += 1
+            if not event.get("join_id"):
+                ingress["declared_large_no_join_id"] += 1
+        node = event.get("edge") or ""
+        once(edges, event.get("join_id"), node if re.fullmatch("[A-Z]{3}", node) else "unmarked")
+
+    totals = Counter(large_started=0, incomplete=0, complete_non_200=0, account_matched=0, gap_ge_5s=0)
+    for seconds in THRESHOLDS:
+        totals[f"ge_{seconds}s"] = 0
+    for event in app_events:
+        if event.get("stage") == "http" and event.get("path") in ROUTES and event.get("user_id"):
+            # Process-local grouping only. No identity or hash is returned.
+            once(accounts, event.get("request_id"), hash(str(event["user_id"])))
+            continue
+        diag = event.get("diagnostics")
+        if not isinstance(diag, dict):
+            continue
+        progress = diag.get("body_progress")
+        if not progress:
+            if diag.get("declared_size") in LARGE:
+                totals["large_without_progress"] += 1
+            continue
+        if not any(diag.get(key) in LARGE for key in ("declared_size", "wire_size", "decoded_size")):
+            continue
+        if not event.get("join_id"):
+            totals["large_missing_id"] += 1
+            continue
+        once(reports, event["join_id"], (event["status"], diag["durations_ms"]["body_read"], progress))
+
+    durations = []
+    nodes = defaultdict(Counter)
+    affected = defaultdict(set)
+    for key, report in reports.items():
+        if report is None:
+            totals["duplicate_large_ids"] += 1
+            continue
+        status, elapsed, progress = report
+        node = nodes[edges.get(key) or "unmatched"]
+        totals["large_started"] += 1
+        node["started"] += 1
+        if not progress["complete"]:
+            totals["incomplete"] += 1
+            node["incomplete"] += 1
+            if progress["tail_wait_ms"] >= 5000:
+                totals["incomplete_tail_ge_5s"] += 1
+            continue
+        if status != 200:
+            totals["complete_non_200"] += 1
+            continue
+        durations.append(elapsed)
+        node["complete_200"] += 1
+        if progress["body_max_gap_ms"] >= 5000:
+            totals["gap_ge_5s"] += 1
+        account = accounts.get(key)
+        if account is not None:
+            totals["account_matched"] += 1
+            affected[0].add(account)
+        for seconds in THRESHOLDS:
+            if elapsed >= seconds * 1000:
+                field = f"ge_{seconds}s"
+                totals[field] += 1
+                node[field] += 1
+                if account is not None:
+                    affected[seconds].add(account)
+
+    durations.sort()
+    totals["complete_200"] = len(durations)
+    for p in (50, 95):
+        totals[f"p{p}_ms"] = durations[math.ceil(len(durations) * p / 100) - 1] if durations else None
+    return {
+        "ingress": ingress,
+        "large_uploads": totals,
+        "edge": nodes,
+        "distinct_accounts": {f"ge_{s}s": len(affected[s]) for s in (0, *THRESHOLDS)},
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--app-dir", required=True, type=Path)
+    parser.add_argument("--edge-log", required=True, type=Path)
+    parser.add_argument("--since", type=datetime.fromisoformat, required=True)
+    args = parser.parse_args()
+    if not args.since.tzinfo or not (args.app_dir / "sub2api.log").is_file() or not args.edge_log.is_file():
+        parser.error("require timestamp with zone and both live logs")
+    end = datetime.now(timezone.utc) - timedelta(seconds=15)
+    start = max(args.since, end - timedelta(hours=24))
+    if start >= end:
+        parser.error("no completed reporting window")
+    errors = Counter()
+    app = records(args.app_dir.glob("sub2api*.log*"), start, end, True, errors)
+    edge = records(args.edge_log.parent.glob(args.edge_log.name + "*"), start, end, False, errors)
+    result = summarize(app, edge)
+    result.update(start=start.isoformat(), end=end.isoformat(), parse_errors=errors)
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
