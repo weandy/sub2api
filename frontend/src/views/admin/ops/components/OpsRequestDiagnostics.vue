@@ -158,7 +158,10 @@ async function load(retry = true) {
   }
 }
 
-watch([timeParams, tab], () => { void load() }, { immediate: true })
+watch([timeParams, tab], ([params], [previous]) => {
+  if (params !== previous) snapshot.value = undefined
+  void load()
+}, { immediate: true })
 watch([mode, target], () => {
   submitted.value = false
   clearLookup()

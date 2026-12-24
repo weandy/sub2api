@@ -60,6 +60,23 @@ it('shows coverage, fetches sensitive views on demand and clears a previous look
   expect(wrapper.text()).not.toContain('已匹配大请求')
 })
 
+it('hides the old totals while the next time range is pending', async () => {
+  const wrapper = render()
+  await flushPromises()
+  expect(wrapper.text()).toContain('12 / 14')
+  let finish!: () => void
+  fetchView.mockReturnValueOnce(new Promise(resolve => {
+    finish = () => resolve({ outside: true, until: 200 })
+  }))
+  await wrapper.get('select[aria-label="统计区间"]').setValue('5m')
+  expect(fetchView).toHaveBeenLastCalledWith('overview', { time_range: '5m' }, expect.anything())
+  expect(wrapper.text()).not.toContain('12 / 14')
+  expect(wrapper.text()).toContain(opsDiagnostics.loading)
+  finish()
+  await flushPromises()
+  expect(wrapper.text()).toContain(opsDiagnostics.emptyScope)
+})
+
 it('only applies valid custom ranges, including exactly seven days', async () => {
   const wrapper = render()
   await flushPromises()
