@@ -26,8 +26,10 @@ import (
 type probeFixture struct{}
 
 func (probeFixture) Resolve(context.Context, int64, candy.ProbeSettings, bool) candy.ProbeRoute {
-	return candy.ProbeRoute{Fingerprint: "route", Mapped: "model", Send: func(_ context.Context, id string) (candy.ProbeResult, string) {
-		return candy.ProbeResult{Verdict: "wrong", ResponseID: "response-" + id, Answer: "29"}, "request-" + id
+	return candy.ProbeRoute{Fingerprint: "route", Mapped: "model", Quote: &candy.ProbeQuote{
+		Version: "test", Reserve: 50000, Settle: func(candy.ProbeUsage) (int64, *int64) { return 30000, nil },
+	}, Send: func(_ context.Context, id string) (candy.ProbeResult, string) {
+		return candy.ProbeResult{Verdict: "wrong", ResponseID: "response-" + id, Answer: "29", Usage: &candy.ProbeUsage{Model: "model", Input: 100, Output: 10}}, "request-" + id
 	}}
 }
 func TestCandyProbeHTTPPostgres(t *testing.T) {
@@ -46,7 +48,7 @@ func TestCandyProbeHTTPPostgres(t *testing.T) {
 	db, err := sql.Open("postgres", dsn+name)
 	require.NoError(t, err)
 	defer db.Close()
-	for _, file := range []string{"254_candy_offline_observation", "255_candy_simulation", "256_candy_probe", "257_candy_feed", "258_candy_shadow"} {
+	for _, file := range []string{"254_candy_offline_observation", "255_candy_simulation", "256_candy_probe", "257_candy_feed", "258_candy_shadow", "259_candy_probe_usd"} {
 		ddl, err := os.ReadFile("../../../migrations/" + file + ".sql")
 		require.NoError(t, err)
 		_, err = db.Exec(string(ddl))
@@ -83,18 +85,21 @@ func TestCandyProbeHTTPPostgres(t *testing.T) {
 	call("GET", "", nil, &view, 200)
 	p := view.Policy.Policy
 	p.Enabled, p.Manual, p.Auto = true, true, true
-	call("PUT", "/policy", p, nil, 200)
-	call("PUT", "/policy", p, nil, 409)
+	call("PUT", "/policy", p, nil, 400)
+	policy := struct {
+		candy.Policy
+		Currency string `json:"currency"`
+	}{p, "USD"}
+	call("PUT", "/policy", policy, nil, 200)
+	call("PUT", "/policy", policy, nil, 409)
 	call("POST", "/unfreeze", gin.H{"revision": p.Revision}, nil, 409)
 	call("POST", "/unfreeze", gin.H{"revision": p.Revision, "actual": 0}, nil, 400)
 	call("POST", "/preview", gin.H{"url": "sensitive-canary"}, nil, 400)
 	cfg := view.Defaults
-	cfg.Group, cfg.Model, cfg.Binding = 2, "model", "grant"
+	cfg.Group, cfg.Model = 2, "model"
 	cfg.JitterPercent = 31
 	call("POST", "/preview", cfg, nil, 400)
 	cfg.JitterPercent = 0
-	_, err = db.Exec(`INSERT INTO candy_probe_grants VALUES('grant',1,'route','provider','identity','v1',50000,now()+interval '1 day',now()+interval '1 day',false)`)
-	require.NoError(t, err)
 	cfg.FirstSeconds, cfg.SecondSeconds = 1, 1
 	var preview candy.Preflight
 	call("POST", "/preview", cfg, &preview, 200)
@@ -123,9 +128,8 @@ func TestCandyProbeHTTPPostgres(t *testing.T) {
 		call("GET", "", nil, &view, 200)
 		return strings.Contains(string(view.History), `"verdict":"wrong"`)
 	}, 6*time.Second, 100*time.Millisecond)
-	_, err = db.Exec(`INSERT INTO candy_probe_receipts(issuer,subject_ref,correlation,upstream_hash,bill_ref,purpose,currency,micros,sent_day)
- SELECT issuer,subject_ref,correlation,upstream_hash,'receipt',purpose,'CNY',30000,day FROM candy_probe_attempts WHERE id=1`)
-	require.NoError(t, err)
+	require.True(t, view.Plans[0].Calibrated)
+	require.Contains(t, string(view.History), `"currency":"USD"`)
 	require.Eventually(t, func() bool {
 		call("GET", "", nil, &view, 200)
 		return strings.Contains(string(view.History), `"actual":30000`)

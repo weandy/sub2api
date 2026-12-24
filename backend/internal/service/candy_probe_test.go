@@ -39,10 +39,13 @@ func (probeSettingRepo) GetValue(context.Context, string) (string, error) {
 
 func TestCandyDirectRoutes(t *testing.T) {
 	ctx := context.Background()
-	for _, tc := range []struct{ auth, protocol, path string }{
-		{AccountTypeAPIKey, "responses", "/v1/responses"}, {AccountTypeAPIKey, "chat", "/v1/chat/completions"}, {AccountTypeOAuth, "responses", "/backend-api/codex/responses"},
+	for _, tc := range []struct{ auth, protocol, path, identity string }{
+		{AccountTypeAPIKey, "responses", "/v1/responses", "dedicated"},
+		{AccountTypeAPIKey, "responses", "/v1/responses", "account"},
+		{AccountTypeAPIKey, "chat", "/v1/chat/completions", "account"},
+		{AccountTypeOAuth, "responses", "/backend-api/codex/responses", "account"},
 	} {
-		t.Run(tc.auth+tc.protocol, func(t *testing.T) {
+		t.Run(tc.auth+tc.protocol+tc.identity, func(t *testing.T) {
 			expected := "gpt-5"
 			if tc.auth == AccountTypeOAuth {
 				expected = "gpt-5.4"
@@ -74,13 +77,19 @@ func TestCandyDirectRoutes(t *testing.T) {
 					w.Header().Set("X-Oneapi-Request-ID", "billable")
 				}
 				if tc.protocol == "chat" {
-					fmt.Fprint(w, "data: "+`{"id":"x","model":"`+expected+`","choices":[{"index":0,"delta":{"content":"21"},"finish_reason":"stop"}]}`+"\n\ndata: "+`{"id":"x","model":"`+expected+`","choices":[],"usage":{"total_tokens":29}}`+"\n\ndata: [DONE]\n\n")
+					opts, _ := body["stream_options"].(map[string]any)
+					if opts["include_usage"] != true {
+						t.Error("missing usage option")
+					}
+					fmt.Fprint(w, "data: "+`{"id":"x","model":"`+expected+`","choices":[{"index":0,"delta":{"content":"21"},"finish_reason":"stop"}]}`+"\n\ndata: "+`{"id":"x","model":"`+expected+`","choices":[],"usage":{"total_tokens":29,"prompt_tokens":25,"completion_tokens":4}}`+"\n\ndata: [DONE]\n\n")
 				} else {
-					fmt.Fprint(w, "event: response.created\ndata: "+`{"type":"response.created","sequence_number":0,"response":{"id":"x","model":"`+expected+`","status":"in_progress","output":[]}}`+"\n\ndata: "+`{"type":"response.output_text.delta","sequence_number":1,"item_id":"m","output_index":1,"content_index":0,"delta":"21"}`+"\n\ndata: "+`{"type":"response.completed","sequence_number":2,"response":{"id":"x","model":"`+expected+`","status":"completed","output":[{"type":"reasoning","summary":"29"},{"id":"m","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"21"}]}]}}`+"\n\n")
+					fmt.Fprint(w, "event: response.created\ndata: "+`{"type":"response.created","sequence_number":0,"response":{"id":"x","model":"`+expected+`","status":"in_progress","output":[]}}`+"\n\ndata: "+`{"type":"response.output_text.delta","sequence_number":1,"item_id":"m","output_index":1,"content_index":0,"delta":"21"}`+"\n\ndata: "+`{"type":"response.completed","sequence_number":2,"response":{"id":"x","model":"`+expected+`","status":"completed","usage":{"input_tokens":25,"output_tokens":4},"output":[{"type":"reasoning","summary":"29"},{"id":"m","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"21"}]}]}}`+"\n\n")
 				}
 			}))
 			defer server.Close()
-			s := &candyResolver{groups: probeGroupRepo{}, channels: probeChannelRepo{}, settings: probeSettingRepo{}, gateway: &OpenAIGatewayService{}, transport: func() *http.Transport {
+			billing := NewBillingService(nil, nil)
+			billing.fallbackPrices[expected] = &ModelPricing{InputPricePerToken: 1e-6, OutputPricePerToken: 2e-6}
+			s := &candyResolver{groups: probeGroupRepo{}, channels: probeChannelRepo{}, settings: probeSettingRepo{}, gateway: &OpenAIGatewayService{billingService: billing}, transport: func() *http.Transport {
 				tr := candyTransport()
 				tr.TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 				tr.TLSClientConfig.ServerName = "example.com"
@@ -92,9 +101,11 @@ func TestCandyDirectRoutes(t *testing.T) {
 			a := &Account{ID: 1, Platform: PlatformOpenAI, Type: tc.auth, GroupIDs: []int64{2}, Concurrency: 3, Status: StatusActive, Schedulable: true, UpdatedAt: time.Now(),
 				Extra:       map[string]any{"openai_responses_supported": tc.protocol == "responses"},
 				Credentials: map[string]any{"api_key": "fixture", "access_token": "fixture", "chatgpt_account_id": "test-account", "chatgpt_user_id": "test-user", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "model_mapping": map[string]any{"middle": "gpt-5"}}}
-			cfg := candy.ProbeSettings{Settings: candy.Defaults(), Group: 2, Protocol: tc.protocol, Model: "public", Timeout: 90, Output: 1024}
+			cfg := candy.ProbeSettings{Identity: tc.identity, Settings: candy.Defaults(), Group: 2, Protocol: tc.protocol, Model: "public", Timeout: 90, Output: 1024}
 			if tc.auth == AccountTypeAPIKey {
 				a.Extra[AccountExtraUpstreamRequestIDHeader] = "x-oneapi-request-id"
+			}
+			if tc.identity == "dedicated" {
 				cfg.Binding = "test"
 				path := filepath.Join(t.TempDir(), "keys.json")
 				t.Setenv("CANDY_PROBE_KEYS_FILE", path)
@@ -114,6 +125,25 @@ func TestCandyDirectRoutes(t *testing.T) {
 			result, upstream := route.Send(ctx, "attempt")
 			require.Equal(t, "correct", result.Verdict, result.Reason)
 			require.Equal(t, "billable", upstream)
+			require.NotNil(t, result.Usage)
+			charge, _ := route.Quote.Settle(*result.Usage)
+			require.Positive(t, charge)
+			require.LessOrEqual(t, charge, route.Quote.Reserve)
+			if tc.auth == AccountTypeAPIKey && tc.identity == "account" {
+				a.Credentials["api_key"] = "rotated"
+				require.NotEqual(t, route.Fingerprint, s.resolve(ctx, a, cfg).Fingerprint)
+				a.Credentials["api_key"] = "fixture"
+			}
+			if tc.auth == AccountTypeOAuth {
+				id := int64(44)
+				a.ProxyID = &id
+				require.Nil(t, s.resolve(ctx, a, cfg).Send)
+				a.Proxy = &Proxy{ID: id, Status: StatusActive, Protocol: "socks5", Host: "proxy.example.org", Port: 1080, UpdatedAt: time.Now()}
+				proxied := s.resolve(ctx, a, cfg)
+				require.NotNil(t, proxied.Send)
+				require.NotEqual(t, route.Fingerprint, proxied.Fingerprint)
+				a.Proxy, a.ProxyID = nil, nil
+			}
 			a.UpdatedAt = a.UpdatedAt.Add(time.Minute)
 			require.Equal(t, route.Fingerprint, s.resolve(ctx, a, cfg).Fingerprint)
 			a.Schedulable = false

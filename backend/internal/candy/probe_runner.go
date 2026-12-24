@@ -12,6 +12,9 @@ import (
 )
 
 type probeJob struct {
+	usage                           *ProbeUsage
+	charge                          int64
+	estimate                        *int64
 	ID, PlanID                      int64
 	Purpose, Correlation, Namespace string
 	Sent, Expires                   time.Time
@@ -94,7 +97,7 @@ func (s *Probes) claim(ctx context.Context, candidate ProbePlan, route ProbeRout
 				reason = "expired"
 			}
 		}
-		if reason == "" {
+		if reason == "" && p.Settings.Identity == "" {
 			var backlog bool
 			if err = t.row(`SELECT EXISTS(SELECT 1 FROM candy_probe_receipts b JOIN candy_probe_attempts a USING(correlation)
  WHERE b.disposition='' AND a.intent_at IS NOT NULL AND a.completed_at IS NOT NULL)`).Scan(&backlog); err != nil {
@@ -128,8 +131,13 @@ func (s *Probes) claim(ctx context.Context, candidate ProbePlan, route ProbeRout
 				ordinary = 0
 			}
 			var ok bool
-			err = t.row(`UPDATE candy_probe_days SET pending=pending+$2,routine_pending=routine_pending+$3
- WHERE day=$1 AND settled+pending+$2<=$4 AND ($3::bigint=0 OR routine_settled+routine_pending+$3<=$5) RETURNING true`,
+			reserveSQL := `UPDATE candy_probe_days SET pending=pending+$2,routine_pending=routine_pending+$3
+ WHERE day=$1 AND settled+pending+$2<=$4 AND ($3::bigint=0 OR routine_settled+routine_pending+$3<=$5) RETURNING true`
+			if p.Settings.Identity != "" {
+				reserveSQL = `UPDATE candy_probe_days SET usd_pending=usd_pending+$2,usd_routine_pending=usd_routine_pending+$3
+ WHERE day=$1 AND usd_settled+usd_pending+$2<=$4 AND ($3::bigint=0 OR usd_routine_settled+usd_routine_pending+$3<=$5) RETURNING true`
+			}
+			err = t.row(reserveSQL,
 				day, pre.Reserve, ordinary, t.policy.DailyMicros, t.policy.RoutineMicros).Scan(&ok)
 			if errors.Is(err, sql.ErrNoRows) {
 				reason = "budget"
@@ -144,8 +152,8 @@ func (s *Probes) claim(ctx context.Context, candidate ProbePlan, route ProbeRout
 		// This commit is the only dispatch permit. A crash never makes it claimable again.
 		d.Sent = t.now
 		err = t.row(`UPDATE candy_probe_attempts SET intent_at=$2,sent_at=$2,expires_at=$3,day=$4,reserved=$5,budget_revision=$6,
- issuer=$7,subject_ref=$8,verdict='intent' WHERE id=$1 AND intent_at IS NULL AND completed_at IS NULL RETURNING correlation`,
-			d.ID, t.now, d.Expires, local.Format(time.DateOnly), pre.Reserve, t.policy.Revision, pre.Issuer, pre.subject).Scan(&d.Correlation)
+ issuer=$7,subject_ref=$8,price_version=$9,verdict='intent' WHERE id=$1 AND intent_at IS NULL AND completed_at IS NULL RETURNING correlation`,
+			d.ID, t.now, d.Expires, local.Format(time.DateOnly), pre.Reserve, t.policy.Revision, pre.Issuer, pre.subject, pre.Version).Scan(&d.Correlation)
 		if err == nil {
 			job = d
 		}
@@ -167,7 +175,7 @@ func (s *Probes) finish(ctx context.Context, d probeJob, r ProbeResult, upstream
 		if t.now.After(d.Expires) {
 			r = ProbeResult{Verdict: "availability", Reason: "timeout", ResponseID: r.ResponseID, RetrySeconds: r.RetrySeconds}
 		}
-		if upstream == "" && (r.Verdict == "correct" || r.Verdict == "wrong") {
+		if upstream == "" && (p.Settings.Identity == "" || r.ResponseID == "") && (r.Verdict == "correct" || r.Verdict == "wrong") {
 			r = ProbeResult{Verdict: "unknown", Reason: "unverified", ResponseID: r.ResponseID}
 		}
 		if upstream != "" {
@@ -194,8 +202,10 @@ func (t *probeTx) complete(p ProbePlan, d probeJob, r ProbeResult, upstream stri
 	var digest *string
 	var replay, event *int64
 	var current bool
-	if err := t.row(`SELECT revision=$2 AND epoch=$3,event_id FROM candy_probe_attempts
- WHERE id=$1 AND completed_at IS NULL FOR UPDATE`, d.ID, p.Revision, t.policy.Epoch).Scan(&current, &event); err != nil {
+	var reserved int64
+	var currency string
+	if err := t.row(`SELECT revision=$2 AND epoch=$3,event_id,reserved,currency FROM candy_probe_attempts
+ WHERE id=$1 AND completed_at IS NULL FOR UPDATE`, d.ID, p.Revision, t.policy.Epoch).Scan(&current, &event, &reserved, &currency); err != nil {
 		return err
 	}
 	if r.ResponseID != "" {
@@ -259,8 +269,14 @@ func (t *probeTx) complete(p ProbePlan, d probeJob, r ProbeResult, upstream stri
 			return err
 		}
 	}
-	return t.exec(`UPDATE candy_probe_attempts SET completed_at=$2,verdict=$3,reason=$4,answer=$5,
-  response_hash=$6,replay_of=$7,event_id=$8,transport_reason=$9,cooldown_until=$10,upstream_hash=NULLIF($11,'') WHERE id=$1`, d.ID, t.now, r.Verdict, r.Reason, r.Answer, digest, replay, event, transportReason, cooldown, upstream)
+	if err := t.exec(`UPDATE candy_probe_attempts SET completed_at=$2,verdict=$3,reason=$4,answer=$5,
+  response_hash=$6,replay_of=$7,event_id=$8,transport_reason=$9,cooldown_until=$10,upstream_hash=NULLIF($11,'') WHERE id=$1`, d.ID, t.now, r.Verdict, r.Reason, r.Answer, digest, replay, event, transportReason, cooldown, upstream); err != nil {
+		return err
+	}
+	if currency == "USD" && reserved > 0 && !d.Sent.IsZero() {
+		return t.settleUSD(d, reserved, current)
+	}
+	return nil
 }
 
 func (s *Probes) tick(ctx context.Context) error {
@@ -287,6 +303,10 @@ func (s *Probes) tick(ctx context.Context) error {
 		return s.cancelUnsent(ctx, d)
 	}
 	r, upstream := route.Send(probe, d.Correlation)
+	if route.Quote != nil && r.Usage != nil {
+		d.usage = r.Usage
+		d.charge, d.estimate = route.Quote.Settle(*r.Usage)
+	}
 	for range 2 {
 		if err = s.finish(ctx, d, r, upstream); err == nil || ctx.Err() != nil {
 			break
@@ -304,14 +324,17 @@ func (s *Probes) cancelUnsent(ctx context.Context, d probeJob) error {
 		if err != nil {
 			return err
 		}
+		d.Sent = time.Time{}
 		if err = t.complete(p, d, ProbeResult{Verdict: "skipped", Reason: "expired"}, ""); err != nil {
 			return err
 		}
 		return t.exec(`WITH cancelled AS (
- UPDATE candy_probe_attempts SET actual=0,settled_at=$2,sent_at=NULL WHERE id=$1 AND actual IS NULL
- RETURNING day,reserved,purpose)
- UPDATE candy_probe_days d SET pending=pending-c.reserved,
- routine_pending=routine_pending-CASE WHEN c.purpose='confirmation' THEN 0 ELSE c.reserved END
+ UPDATE candy_probe_attempts SET actual=0,settled_at=$2,sent_at=NULL,cost_status='unsent' WHERE id=$1 AND actual IS NULL
+ RETURNING day,reserved,purpose,currency)
+ UPDATE candy_probe_days d SET pending=pending-CASE WHEN c.currency='CNY' THEN c.reserved ELSE 0 END,
+ routine_pending=routine_pending-CASE WHEN c.currency='CNY' AND c.purpose<>'confirmation' THEN c.reserved ELSE 0 END,
+ usd_pending=usd_pending-CASE WHEN c.currency='USD' THEN c.reserved ELSE 0 END,
+ usd_routine_pending=usd_routine_pending-CASE WHEN c.currency='USD' AND c.purpose<>'confirmation' THEN c.reserved ELSE 0 END
  FROM cancelled c WHERE d.day=c.day`, d.ID, t.now)
 	})
 }

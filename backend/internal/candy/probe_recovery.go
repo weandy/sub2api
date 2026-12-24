@@ -14,7 +14,7 @@ func (t *probeTx) resolveReceipt(incident, replacement int64) error {
 	err := t.row(`SELECT a.id,a.actual,a.reserved,a.day::text,a.issuer,a.subject_ref,a.purpose,b.micros,b.bill_ref
  FROM candy_probe_receipts issue JOIN candy_probe_attempts a USING(correlation)
  JOIN candy_probe_receipts b ON b.correlation=a.correlation
- WHERE issue.id=$1 AND b.id=$2 AND issue.disposition IN ('bill_conflict','overrun') AND issue.resolved_by IS NULL
+ WHERE a.currency='CNY' AND issue.id=$1 AND b.id=$2 AND issue.disposition IN ('bill_conflict','overrun') AND issue.resolved_by IS NULL
  AND a.completed_at IS NOT NULL AND a.sent_at IS NOT NULL AND (b.no_charge OR a.upstream_hash IS NULL OR a.upstream_hash=b.upstream_hash)
  AND NOT EXISTS(SELECT 1 FROM candy_probe_receipts pending WHERE pending.correlation=a.correlation AND pending.disposition='' AND pending.id<>b.id)
  FOR UPDATE OF a,issue,b`, incident, replacement).Scan(&id, &old, &held, &day, &issuer, &subject, &purpose, &amount, &ref)
@@ -58,7 +58,7 @@ const canUnfreeze = `NOT EXISTS(SELECT 1 FROM candy_probe_attempts WHERE complet
  AND NOT EXISTS(SELECT 1 FROM candy_probe_receipts b JOIN candy_probe_attempts a USING(correlation)
  JOIN candy_probe_grants g ON g.binding=a.settings->>'binding' AND g.account_id=a.account_id
  WHERE b.disposition IN ('bill_conflict','overrun') AND NOT g.revoked)
- AND NOT EXISTS(SELECT 1 FROM candy_probe_days WHERE pending<>0 OR routine_pending<>0)`
+ AND NOT EXISTS(SELECT 1 FROM candy_probe_days WHERE pending<>0 OR routine_pending<>0 OR usd_pending<>0 OR usd_routine_pending<>0)`
 
 func (s *Probes) Unfreeze(ctx context.Context, actor, revision int64) error {
 	if actor <= 0 || revision <= 0 {

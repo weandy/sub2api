@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -15,6 +16,7 @@ type ProbeResolver interface {
 }
 
 type ProbeRoute struct {
+	Quote                        *ProbeQuote
 	AccountUpdatedAt             time.Time
 	Mapped, Fingerprint, Blocked string
 	RequestIDHeader              string
@@ -35,6 +37,7 @@ type Probes struct {
 func NewProbes(db *sql.DB, routes ProbeResolver) *Probes { return &Probes{db: db, routes: routes} }
 
 type ProbeSettings struct {
+	Identity string `json:"identity,omitempty"`
 	Settings
 	Group         int64  `json:"group"`
 	Model         string `json:"model"`
@@ -48,7 +51,8 @@ type ProbeSettings struct {
 }
 
 func (s ProbeSettings) valid() bool {
-	return s.Valid() && s.Group > 0 && ValidModel(s.Model) && (s.Binding == "" || identifier.MatchString(s.Binding)) &&
+	validIdentity := s.Identity == "" || (s.Identity == "account" && s.Binding == "") || s.Identity == "dedicated"
+	return validIdentity && s.Valid() && s.Group > 0 && ValidModel(s.Model) && (s.Binding == "" || identifier.MatchString(s.Binding)) &&
 		(s.Protocol == "chat" || s.Protocol == "responses") && s.Offset >= 0 && s.Offset < s.IntervalMinutes &&
 		s.JitterPercent >= 0 && s.JitterPercent <= 30 &&
 		s.Timeout >= 1 && s.Timeout <= 180 && s.Output >= 128 && s.Output <= 4096 && s.Limit >= 1 && s.Limit <= 10000000
@@ -88,7 +92,7 @@ type Preflight struct {
 	subject         string
 }
 
-const probePolicy = `SELECT revision,daily_micros,routine_micros,probe_enabled,probe_auto,probe_manual,
+const probePolicy = `SELECT revision,probe_usd_daily,probe_usd_routine,probe_enabled,probe_auto,probe_manual,
  probe_concurrency,probe_pending_hours,probe_epoch,probe_frozen FROM candy_budget WHERE singleton`
 
 type probeTx struct{ *budgetTx }
@@ -120,7 +124,11 @@ const probeFields = `p.id,p.account_id,p.revision,p.settings,p.evidence,p.state,
  EXISTS(SELECT 1 FROM candy_probe_attempts a WHERE a.plan_id=p.id AND a.evidence=p.evidence AND a.purpose='diagnostic'
  AND a.intent_at>COALESCE((SELECT probe_calibration_after FROM candy_budget WHERE singleton),'-infinity'::timestamptz)
  AND NOT EXISTS(SELECT 1 FROM candy_probe_receipts b WHERE b.id=a.receipt_id AND b.no_charge)
- AND a.verdict IN ('correct','wrong') AND a.actual IS NOT NULL AND a.receipt_id IS NOT NULL AND a.actual<=a.reserved)`
+ AND a.verdict IN ('correct','wrong') AND a.actual IS NOT NULL AND a.actual<=a.reserved
+ AND ((a.currency='CNY' AND a.receipt_id IS NOT NULL AND coalesce(p.settings->>'identity','')='')
+ OR (a.currency='USD' AND a.cost_status='usage' AND a.actual>0 AND a.usage IS NOT NULL AND a.price_version<>''
+ AND NOT EXISTS (SELECT 1 FROM candy_probe_attempts newer WHERE newer.plan_id=a.plan_id AND newer.id>a.id
+ AND newer.evidence=a.evidence AND newer.cost_status='overrun'))))`
 
 func scanProbe(row interface{ Scan(...any) error }) (ProbePlan, error) {
 	var p ProbePlan
@@ -159,8 +167,8 @@ func (s *Probes) Preflight(ctx context.Context, account int64, cfg ProbeSettings
 		var held int64
 		var ordinary int64
 		var pending bool
-		if err = t.row(`SELECT coalesce(sum(pending+settled),0),coalesce(sum(routine_pending+routine_settled),0),
- EXISTS(SELECT 1 FROM candy_probe_attempts WHERE account_id=$1 AND purpose='diagnostic'
+		if err = t.row(`SELECT coalesce(sum(usd_pending+usd_settled),0),coalesce(sum(usd_routine_pending+usd_routine_settled),0),
+ EXISTS(SELECT 1 FROM candy_probe_attempts WHERE account_id=$1 AND purpose='diagnostic' AND currency='USD'
  AND (completed_at IS NULL OR (intent_at IS NOT NULL AND actual IS NULL)))
  FROM candy_probe_days WHERE day=$2`, account, t.now.In(beijing).Format(time.DateOnly)).Scan(&held, &ordinary, &pending); err != nil {
 			return err
@@ -188,6 +196,16 @@ func (t *probeTx) checkGrant(account int64, cfg ProbeSettings, route ProbeRoute,
 	if route.Fingerprint == "" || !ValidModel(route.Mapped) {
 		p.Blocked = "mapping_error"
 		return p, nil
+	}
+	if cfg.Identity == "dedicated" && cfg.Binding == "" {
+		// An operator needs the preview fingerprint before provisioning a binding.
+		p.Blocked = "grant_missing"
+		return p, nil
+	}
+	if cfg.Identity == "account" {
+		p.Issuer = "account"
+		p.subject = fmt.Sprintf("account/%d", account)
+		return t.checkQuote(p, account, cfg, route)
 	}
 	var fingerprint string
 	var revoked bool
@@ -221,13 +239,17 @@ func (t *probeTx) checkGrant(account int64, cfg ProbeSettings, route ProbeRoute,
 		p.Blocked = "probe_credential"
 	case route.VerifiedAt != nil && (verified == nil || !verified.Equal(*route.VerifiedAt)):
 		p.Blocked = "snapshot"
-	case !feed.After(deadline):
+	case cfg.Identity == "" && !feed.After(deadline):
 		p.Blocked = "feed"
-	case p.Reserve > cfg.Limit:
+	case cfg.Identity == "" && p.Reserve > cfg.Limit:
 		p.Blocked = "limit_exceeded"
 	}
 	if p.Blocked != "" {
 		return p, nil
+	}
+	if cfg.Identity == "dedicated" {
+		p.FeedUntil = nil
+		return t.checkQuote(p, account, cfg, route)
 	}
 	data, err := json.Marshal([]any{Version, Prompt, account, cfg.Group, cfg.Model, cfg.Protocol, cfg.Effort, cfg.Output, p.Route, p.Mapped, p.Issuer, p.subject, cfg.Binding, p.Version, p.Reserve})
 	if err != nil {

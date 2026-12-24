@@ -3,14 +3,18 @@ package candy
 import (
 	"bytes"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 )
 
 type chatFrame struct {
 	ID, Model string
 	Error     any
-	Usage     map[string]any
+	Usage     json.RawMessage
+	Tier      json.RawMessage `json:"service_tier"`
 	Choices   []struct {
 		Index  *int
 		Finish string `json:"finish_reason"`
@@ -44,18 +48,118 @@ type responseFrame struct {
 		ID, Status, Model string
 		Error             any
 		Output            []responseItem
+		Usage             json.RawMessage
+		Tier              json.RawMessage `json:"service_tier"`
 		Reasoning         *struct{ Effort string }
 		Incomplete        any `json:"incomplete_details"`
 	}
 }
 
 type probeStream struct {
-	id, item, model, effort   string
-	index                     int
-	usage, textDone, partDone bool
-	answer                    strings.Builder
-	stopped, done             bool
-	seen                      map[int]string
+	id, item, model, effort        string
+	index                          int
+	usageFrame, textDone, partDone bool
+	tier                           string
+	usage                          *ProbeUsage
+	invalidUsage                   bool
+	answer                         strings.Builder
+	stopped, done                  bool
+	seen                           map[int]string
+}
+
+func (s *probeStream) observeTier(raw json.RawMessage) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return
+	}
+	var tier string
+	if json.Unmarshal(raw, &tier) != nil || !identifier.MatchString(tier) || (s.tier != "" && s.tier != tier) {
+		s.invalidUsage = true
+		return
+	}
+	s.tier = tier
+}
+
+// Only a terminal frame can certify the full request. In particular, a
+// running total on a content delta is never sufficient to release a hold.
+func (s *probeStream) captureUsage(frame, raw []byte) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return
+	}
+	if _, conflict := requestmodel.ConflictingField("application/json", frame); conflict {
+		s.invalidUsage = true
+		return
+	}
+	usage := parseProbeUsage(raw)
+	if usage == nil {
+		s.invalidUsage = true
+		return
+	}
+	usage.Model, usage.Tier = s.model, s.tier
+	if s.usage != nil && *s.usage != *usage {
+		s.invalidUsage = true
+	}
+	s.usage = usage
+}
+
+// Align with OpenAI gateway token accounting. Cache reads and writes are
+// subsets of input, and reasoning is already included in output. Missing or
+// contradictory counters leave usage unknown without changing the answer.
+func parseProbeUsage(raw []byte) *ProbeUsage {
+	type fields map[string]json.RawMessage
+	var totals fields
+	if json.Unmarshal(raw, &totals) != nil {
+		return nil
+	}
+	valid := true
+	details := func(name string) fields {
+		var result fields
+		if part := totals[name]; part != nil && json.Unmarshal(part, &result) != nil {
+			valid = false
+		}
+		return result
+	}
+	// Relays sometimes provide both Chat and Responses aliases.
+	// Reject inconsistent aliases instead of picking the cheaper value.
+	count := func(values ...json.RawMessage) int {
+		value := -1
+		for _, raw := range values {
+			if raw == nil {
+				continue
+			}
+			n, err := strconv.ParseUint(string(raw), 10, 31)
+			if err != nil || (value >= 0 && value != int(n)) {
+				valid = false
+				return 0
+			}
+			value = int(n)
+		}
+		return max(value, 0)
+	}
+	input := count(totals["input_tokens"], totals["prompt_tokens"])
+	output := count(totals["output_tokens"], totals["completion_tokens"])
+	total := count(totals["total_tokens"])
+	in, prompt := details("input_tokens_details"), details("prompt_tokens_details")
+	out, completion := details("output_tokens_details"), details("completion_tokens_details")
+	read := count(in["cached_tokens"], prompt["cached_tokens"], totals["cache_read_input_tokens"],
+		totals["cache_read_tokens"], totals["cached_tokens"], totals["prompt_cache_hit_tokens"])
+	write := count(in["cache_write_tokens"], prompt["cache_write_tokens"], in["cache_creation_tokens"],
+		prompt["cache_creation_tokens"], totals["cache_write_tokens"], totals["cache_creation_input_tokens"],
+		totals["cache_write_input_tokens"], totals["cache_creation_tokens"])
+	reasoning := count(out["reasoning_tokens"], completion["reasoning_tokens"])
+	// This probe only prices text and aggregate cache writes. Never treat
+	// more specific, unpriced token classes as ordinary input or output.
+	media := count(in["image_tokens"], prompt["image_tokens"], in["audio_tokens"], prompt["audio_tokens"],
+		out["image_tokens"], completion["image_tokens"], out["audio_tokens"], completion["audio_tokens"])
+	if media > 0 || (write > 0 && (in["cache_write_tokens_details"] != nil || prompt["cache_write_tokens_details"] != nil)) {
+		return nil
+	}
+	if !valid || input == 0 || output == 0 || read > input || write > input-read || reasoning > output {
+		return nil
+	}
+	if totals["total_tokens"] != nil && int64(total) != int64(input)+int64(output) {
+		return nil
+	}
+	return &ProbeUsage{Input: input - read - write, Output: output, CacheRead: read, CacheWrite: write, Reasoning: reasoning}
 }
 
 func (s *probeStream) chat(data []byte) string {
@@ -80,9 +184,11 @@ func (s *probeStream) chat(data []byte) string {
 		return "mismatch"
 	}
 	s.id = f.ID
+	s.observeTier(f.Tier)
 	if s.stopped {
-		if !s.usage && f.Choices != nil && len(f.Choices) == 0 && f.Usage != nil {
-			s.usage = true
+		if !s.usageFrame && f.Choices != nil && len(f.Choices) == 0 && f.Usage != nil {
+			s.usageFrame = true
+			s.captureUsage(data, f.Usage)
 			return ""
 		}
 		return "conflict"
@@ -105,6 +211,7 @@ func (s *probeStream) chat(data []byte) string {
 	case "":
 	case "stop":
 		s.stopped = true
+		s.captureUsage(data, f.Usage)
 	case "length":
 		return "truncated"
 	default:
@@ -217,6 +324,8 @@ func (s *probeStream) responses(data []byte) string {
 		if !found {
 			return "unverified"
 		}
+		s.observeTier(r.Tier)
+		s.captureUsage(data, r.Usage)
 		s.done = true
 	case "response.incomplete":
 		return "truncated"
@@ -327,5 +436,8 @@ func ParseProbeStream(protocol, model, effort string, raw []byte) ProbeResult {
 		return fail("oversize")
 	}
 	verdict, answer, reason, _ := grade(Sample{Outcome: "complete", Text: s.answer.String()})
-	return ProbeResult{Verdict: verdict, Answer: answer, Reason: reason, ResponseID: s.id}
+	if s.invalidUsage {
+		s.usage = nil
+	}
+	return ProbeResult{Verdict: verdict, Answer: answer, Reason: reason, ResponseID: s.id, Usage: s.usage}
 }

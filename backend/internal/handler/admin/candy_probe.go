@@ -64,16 +64,27 @@ func (h *CandyHandler) ProbePreview(c *gin.Context) {
 	if id == 0 || !readCandy(c, &cfg) {
 		return
 	}
+	if cfg.Identity == "" {
+		candyResponse(c, nil, candy.ErrInvalid)
+		return
+	}
 	data, err := h.Probes.Preflight(c.Request.Context(), id, cfg)
 	candyResponse(c, data, err)
 }
 
 func (h *CandyHandler) ProbePolicy(c *gin.Context) {
-	var input candy.Policy
+	var input struct {
+		candy.Policy
+		Currency string `json:"currency"`
+	}
 	if probeAccount(c) == 0 || !readCandy(c, &input) {
 		return
 	}
-	candyResponse(c, nil, h.Probes.SavePolicy(c.Request.Context(), input, false))
+	if input.Currency != "USD" {
+		candyResponse(c, nil, candy.ErrInvalid)
+		return
+	}
+	candyResponse(c, nil, h.Probes.SavePolicy(c.Request.Context(), input.Policy, false))
 }
 
 func (h *CandyHandler) ProbeStop(c *gin.Context) {
@@ -105,6 +116,10 @@ func (h *CandyHandler) ProbePlan(c *gin.Context) {
 	var input candy.ProbeEdit
 	id := probeAccount(c)
 	if id == 0 || !readCandy(c, &input) {
+		return
+	}
+	if !input.Archive && !input.Pause && input.Settings.Identity == "" {
+		candyResponse(c, nil, candy.ErrInvalid)
 		return
 	}
 	actor, _ := middleware.GetAuthSubjectFromContext(c)

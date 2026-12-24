@@ -58,7 +58,7 @@ func (s *Probes) SavePolicy(ctx context.Context, in Policy, stop bool) error {
 				return err
 			}
 		}
-		return t.exec(`UPDATE candy_budget SET revision=revision+1,daily_micros=$1,routine_micros=$2,
+		return t.exec(`UPDATE candy_budget SET revision=revision+1,probe_usd_daily=$1,probe_usd_routine=$2,
  probe_enabled=$3,probe_auto=$4,probe_manual=$5,probe_concurrency=$6,probe_pending_hours=$7,probe_epoch=$8 WHERE singleton`,
 			in.DailyMicros, in.RoutineMicros, in.Enabled, in.Auto, in.Manual, in.Concurrency, in.PendingHours, epoch)
 	})
@@ -145,8 +145,9 @@ func (s *Probes) SavePlan(ctx context.Context, account, actor int64, in ProbeEdi
 
 func (t *probeTx) enqueue(p ProbePlan, slot, purpose string, step int, actor int64) (int64, error) {
 	var id int64
-	err := t.row(`INSERT INTO candy_probe_attempts(plan_id,revision,account_id,settings,evidence,epoch,slot,purpose,step,actor_id,created_at,expires_at,event_id,correlation)
- SELECT id,revision,account_id,settings,evidence,$2,$3,$4,$5,NULLIF($6::bigint,0),$7,$8,NULLIF($9::bigint,0),$10
+	err := t.row(`INSERT INTO candy_probe_attempts(plan_id,revision,account_id,settings,evidence,epoch,slot,purpose,step,actor_id,created_at,expires_at,event_id,correlation,currency)
+ SELECT id,revision,account_id,settings,evidence,$2,$3,$4,$5,NULLIF($6::bigint,0),$7,$8,NULLIF($9::bigint,0),$10,
+ CASE WHEN settings->>'identity' IN ('account','dedicated') THEN 'USD' ELSE 'CNY' END
  FROM candy_probe_plans WHERE id=$1 ON CONFLICT DO NOTHING RETURNING id`,
 		p.ID, t.policy.Epoch, slot, purpose, step, actor, t.now, t.now.Add(time.Minute), p.State.Event, uuid.NewString()).Scan(&id)
 	return id, err
@@ -181,7 +182,7 @@ func (s *Probes) Diagnose(ctx context.Context, account, actor int64, d Diagnosti
 		}
 		var pending bool
 		if err = t.row(`SELECT EXISTS(SELECT 1 FROM candy_probe_attempts WHERE account_id=$1 AND purpose='diagnostic'
- AND (completed_at IS NULL OR (intent_at IS NOT NULL AND actual IS NULL)))`, account).Scan(&pending); err != nil {
+ AND (completed_at IS NULL OR (currency=$2 AND intent_at IS NOT NULL AND actual IS NULL)))`, account, p.Settings.currency()).Scan(&pending); err != nil {
 			return err
 		}
 		if pending {

@@ -55,6 +55,7 @@ func TestCandyScopedFeedAndUnfreeze(t *testing.T) {
 	scope.Account = 1
 	require.NoError(t, submit(grant))
 	cfg := view().Defaults
+	cfg.Identity = "" // Exercise the pre-USD receipt protocol.
 	cfg.Binding, cfg.Model, cfg.Group = "main", "public", 2
 	policy := view().Policy.Policy
 	policy.Enabled, policy.Auto, policy.Manual = true, true, true

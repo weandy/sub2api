@@ -23,6 +23,7 @@ type Policy struct {
 	PendingHours int  `json:"pending_hours"`
 }
 type SimPolicy struct {
+	Currency string `json:"currency,omitempty"`
 	Policy
 	Epoch  int64  `json:"epoch"`
 	Frozen string `json:"frozen"`
@@ -110,6 +111,7 @@ func (s Settings) nextSlot(origin, now time.Time) time.Time {
 var beijing = time.FixedZone("CST", 8*3600)
 
 type ProbeResult struct {
+	Usage                               *ProbeUsage
 	Verdict, Answer, Reason, ResponseID string
 	RetrySeconds                        int
 }
