@@ -23,7 +23,7 @@ SCHEMA = """
 CREATE TABLE metadata (start INTEGER, until INTEGER, salt BLOB, parse_errors INTEGER);
 CREATE TABLE traffic (at INTEGER, size TEXT, requests INTEGER, PRIMARY KEY(at,size));
 CREATE TABLE large (at INTEGER, edge TEXT, status INTEGER, user_tag BLOB, account_tag BLOB,
-                    data TEXT, orphan_tag BLOB);
+                    data TEXT, event_tag BLOB);
 CREATE INDEX by_time ON large(at);
 CREATE INDEX by_user ON large(user_tag,at) WHERE user_tag IS NOT NULL;
 CREATE INDEX by_account ON large(account_tag,at) WHERE account_tag IS NOT NULL;
@@ -113,24 +113,29 @@ def build(db, app_events, edge_events, salt, cutoff):
             db.execute("INSERT INTO linked VALUES (?,?)", (matched[0], orphan_tag(salt, key)))
         if matched and matched[0] < cutoff <= at:
             # Reconcile a late ingress with a previously retained app-only row.
-            db.execute("DELETE FROM large WHERE status IS NULL AND at=? AND orphan_tag=?",
+            db.execute("DELETE FROM large WHERE status IS NULL AND at=? AND event_tag=?",
                        (matched[0], orphan_tag(salt, key)))
         if at < cutoff or (not declared and not matched):
             continue
-        db.execute("INSERT INTO large VALUES (?,?,?,?,?,?,NULL)", (
+        token = hmac.digest(salt, ("ingress:" + key).encode(), hashlib.sha256) if key else None
+        db.execute("INSERT INTO large VALUES (?,?,?,?,?,?,?)", (
             at, edge, status, users.get(key) if matched else None,
-            accounts.get(key) if matched and matched[2] else None, matched[1] if matched else None))
+            accounts.get(key) if matched and matched[2] else None, matched[1] if matched else None, token))
     # Without a unique ingress match, count the observation separately. It may
     # describe an already-counted 499. Never assign it to an ingress by time.
     for key, entry in diagnostics.items():
         orphans.append((entry[0], orphan_tag(salt, key)))
-    db.executemany("INSERT INTO large(at,orphan_tag) VALUES (?,?)",
+    db.executemany("INSERT INTO large(at,event_tag) VALUES (?,?)",
                    ((at, token) for at, token in orphans if at >= cutoff))
     return sum(traffic.values())
 
 
 def orphan_tag(salt, key):
     return hmac.digest(salt, ("orphan:" + key).encode(), hashlib.sha256)
+
+
+def has_event_tags(db):
+    return any(row[1] == "event_tag" for row in db.execute("PRAGMA table_info(large)"))
 
 
 def verify_overlap(db, output, cutoff):
@@ -143,21 +148,33 @@ def verify_overlap(db, output, cutoff):
             row = db.execute("SELECT requests FROM traffic WHERE at=? AND size=?", (at, size)).fetchone()
             if not row or row[0] < n:
                 raise ValueError("incomplete ingress log overlap")
-        for at, status, n, matched, users, accounts in old.execute("""
-                SELECT at,status,count(*),count(data),count(user_tag),count(account_tag)
-                FROM large WHERE status IS NOT NULL AND at>=? GROUP BY at,status""", (cutoff,)):
-            current = db.execute("""
-                SELECT count(*),count(data),count(user_tag),count(account_tag)
-                FROM large WHERE at=? AND status=?""", (at, status)).fetchone()
-            if any(a < b for a, b in zip(current, (n, matched, users, accounts))):
-                raise ValueError("incomplete diagnostic log overlap")
-        for at, token, n in old.execute("""
-                SELECT at,orphan_tag,count(*) FROM large
-                WHERE status IS NULL AND at>=? GROUP BY at,orphan_tag""", (cutoff,)):
-            remaining = db.execute("""
-                SELECT count(*) FROM large WHERE at=? AND status IS NULL AND orphan_tag IS ?""",
-                (at, token)).fetchone()[0]
-            if remaining < n and not db.execute("SELECT 1 FROM linked WHERE at=? AND token=?", (at, token)).fetchone():
+        # Check the multiset of actual observations. Extra rows in the same
+        # second cannot compensate for a missing timing, identity or edge.
+        tagged = has_event_tags(old)
+        identity = "at,status,edge,event_tag" if tagged else "at,status,edge"
+        # Missing fields may be filled by late events. Every already observed
+        # value must still be present for the same ingress identity.
+        columns = ["data", "user_tag"] + (["account_tag"] if tagged else [])
+        for column in [None, *columns]:
+            sql = f"SELECT {identity}"
+            if column:
+                sql += f",{column}"
+            sql += " FROM large WHERE status IS NOT NULL AND at>=?"
+            if column:
+                sql += f" AND {column} IS NOT NULL"
+            remaining = Counter(db.execute(sql, (cutoff,)))
+            for row in old.execute(sql, (cutoff,)):
+                remaining[row] -= 1
+                if remaining[row] < 0:
+                    raise ValueError("incomplete diagnostic log overlap")
+        orphan_fields = "at,event_tag" if tagged else "at"
+        sql = f"SELECT {orphan_fields} FROM large WHERE status IS NULL AND at>=?"
+        remaining = Counter(db.execute(sql, (cutoff,)))
+        for row in old.execute(sql, (cutoff,)):
+            remaining[row] -= 1
+            if remaining[row] >= 0:
+                continue
+            if not tagged or not db.execute("SELECT 1 FROM linked WHERE at=? AND token=?", row).fetchone():
                 raise ValueError("incomplete app-only log overlap")
 
 
@@ -173,12 +190,16 @@ def carry_history(db, output, start, end):
         if until <= start:
             return start, start, secrets.token_bytes(32)
         since = max(since, start)
+        if not has_event_tags(old):
+            # Rebuild pre-release snapshots without reusing unverified account
+            # labels. verify_overlap still protects their original observations.
+            return since, since, salt
         cutoff = max(since, until - 3600)
         window = (since, cutoff)
         db.executemany("INSERT INTO traffic VALUES (?,?,?)",
                        old.execute("SELECT at,size,requests FROM traffic WHERE at>=? AND at<?", window))
         db.executemany("INSERT INTO large VALUES (?,?,?,?,?,?,?)",
-                       old.execute("SELECT at,edge,status,user_tag,account_tag,data,orphan_tag FROM large WHERE at>=? AND at<?", window))
+                       old.execute("SELECT at,edge,status,user_tag,account_tag,data,event_tag FROM large WHERE at>=? AND at<?", window))
         return since, cutoff, salt
 
 

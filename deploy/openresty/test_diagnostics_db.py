@@ -60,6 +60,33 @@ class SnapshotTest(unittest.TestCase):
             build(db, app, [dict(join_id="late", status=499, _at=3601)], b"salt", 3600)
             self.assertEqual(db.execute("SELECT status FROM large").fetchall(), [(499,)])
 
+    def test_same_second_replacement_and_legacy_snapshot(self):
+        with tempfile.TemporaryDirectory() as root, closing(sqlite3.connect(":memory:")) as db:
+            output = Path(root) / "history.sqlite"
+            with closing(sqlite3.connect(output)) as old:
+                old.executescript(SCHEMA)
+                old.executescript("""
+                    INSERT INTO metadata VALUES (0,7200,'salt',0);
+                    INSERT INTO large VALUES (4001,'LAX',200,NULL,NULL,'{"body_read":12}',X'01');
+                """)
+            db.executescript(SCHEMA)
+            db.execute("""INSERT INTO large VALUES (4001,'LAX',200,NULL,NULL,'{"body_read":37}',X'02')""")
+            with self.assertRaisesRegex(ValueError, "incomplete diagnostic"):
+                verify_overlap(db, output, 3600)
+            db.execute("UPDATE large SET event_tag=X'01',user_tag=X'11'")
+            with self.assertRaisesRegex(ValueError, "incomplete diagnostic"):
+                verify_overlap(db, output, 3600)
+            db.execute("UPDATE large SET event_tag=X'02'")
+            db.execute("""UPDATE large SET data='{"body_read":12}'""")
+            with self.assertRaisesRegex(ValueError, "incomplete diagnostic"):
+                verify_overlap(db, output, 3600)
+            db.execute("UPDATE large SET event_tag=X'01'")
+            verify_overlap(db, output, 3600)
+            with closing(sqlite3.connect(output)) as old:
+                old.execute("ALTER TABLE large DROP COLUMN event_tag")
+            self.assertEqual(carry_history(db, output, 100, 7800), (100, 100, "salt"))
+            verify_overlap(db, output, 100)
+
     def test_rotation_and_incremental_window(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "sub2api.log.gz"
