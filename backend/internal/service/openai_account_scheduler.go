@@ -1329,11 +1329,15 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 		if req.SessionHash != "" && !req.PreserveStickyBinding {
 			_ = s.service.bindOpenAIStickySessionDuringSelection(ctx, req.GroupID, req.SessionHash, fresh.ID)
 		}
-		return attachSelectionProfitGate(ctx, &AccountSelectionResult{
+		selection := attachSelectionProfitGate(ctx, &AccountSelectionResult{
 			Account:     fresh,
 			Acquired:    true,
 			ReleaseFunc: result.ReleaseFunc,
-		}), compactBlocked, nil
+		})
+		if s.service.candyShadow.Watching(fresh.ID) {
+			selection.shadowOrder = scoredShadowOrder(selectionOrder[i+1:])
+		}
+		return selection, compactBlocked, nil
 	}
 	return nil, compactBlocked, nil
 }

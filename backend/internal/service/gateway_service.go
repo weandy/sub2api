@@ -20,6 +20,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/Wei-Shaw/sub2api/internal/candy"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -660,6 +661,7 @@ type AccountWaitPlan struct {
 }
 
 type AccountSelectionResult struct {
+	shadowOrder        *candy.ShadowOrder
 	OpenCodeGoBorrowed bool
 	Account            *Account
 	Acquired           bool

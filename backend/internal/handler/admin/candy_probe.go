@@ -31,6 +31,33 @@ func (h *CandyHandler) ProbeDashboard(c *gin.Context) {
 	candyResponse(c, data, err)
 }
 
+func (h *CandyHandler) ShadowHistory(c *gin.Context) {
+	id := probeAccount(c)
+	if id == 0 {
+		return
+	}
+	var query struct {
+		Days int   `form:"days"`
+		Plan int64 `form:"plan"`
+	}
+	if c.ShouldBindQuery(&query) != nil {
+		candyResponse(c, nil, candy.ErrInvalid)
+		return
+	}
+	view, err := h.Probes.ShadowHistory(c.Request.Context(), id, query.Plan, query.Days)
+	candyResponse(c, view, err)
+}
+
+func (h *CandyHandler) ShadowSettings(c *gin.Context) {
+	id := probeAccount(c)
+	var input candy.ShadowSettings
+	if id == 0 || !readCandy(c, &input) {
+		return
+	}
+	actor, _ := middleware.GetAuthSubjectFromContext(c)
+	candyResponse(c, nil, h.Probes.SaveShadow(c.Request.Context(), id, actor.UserID, input))
+}
+
 func (h *CandyHandler) ProbePreview(c *gin.Context) {
 	var cfg candy.ProbeSettings
 	id := probeAccount(c)

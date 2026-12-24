@@ -46,7 +46,7 @@ func TestCandyProbeHTTPPostgres(t *testing.T) {
 	db, err := sql.Open("postgres", dsn+name)
 	require.NoError(t, err)
 	defer db.Close()
-	for _, file := range []string{"254_candy_offline_observation", "255_candy_simulation", "256_candy_probe", "257_candy_feed"} {
+	for _, file := range []string{"254_candy_offline_observation", "255_candy_simulation", "256_candy_probe", "257_candy_feed", "258_candy_shadow"} {
 		ddl, err := os.ReadFile("../../../migrations/" + file + ".sql")
 		require.NoError(t, err)
 		_, err = db.Exec(string(ddl))
@@ -101,6 +101,15 @@ func TestCandyProbeHTTPPostgres(t *testing.T) {
 	var plan candy.ProbePlan
 	call("PUT", "/plan", candy.ProbeEdit{Evidence: preview.Evidence, Settings: cfg}, &plan, 200)
 	require.Equal(t, preview.Evidence, plan.Evidence)
+	var shadow candy.ShadowView
+	call("GET", "/shadow?days=7", nil, &shadow, 200)
+	require.False(t, shadow.Settings.Enabled)
+	shadow.Settings.Enabled = true
+	call("PUT", "/shadow", shadow.Settings, nil, 200)
+	call("PUT", "/shadow", shadow.Settings, nil, 409)
+	call("GET", "/shadow?days=30&plan=1", nil, &shadow, 200)
+	require.True(t, shadow.Settings.Enabled)
+	require.EqualValues(t, 1, shadow.Settings.Revision)
 	var receipt struct{ ID int64 }
 	for range 2 {
 		call("POST", "/diagnose", candy.Diagnostic{ID: plan.ID, Revision: 1, Key: "repeat", Evidence: preview.Evidence}, &receipt, 200)

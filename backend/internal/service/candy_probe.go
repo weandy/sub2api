@@ -31,7 +31,11 @@ type candyResolver struct {
 }
 
 func ProvideCandyProbes(db *sql.DB, accounts AccountRepository, groups GroupRepository, channels ChannelRepository, settings SettingRepository, slots *ConcurrencyService, gateway *OpenAIGatewayService, plugins *PluginManager) *candy.Probes {
-	return candy.NewProbes(db, &candyResolver{accounts, groups, channels, settings, slots, gateway, plugins, candyTransport})
+	probes := candy.NewProbes(db, &candyResolver{accounts, groups, channels, settings, slots, gateway, plugins, candyTransport})
+	if gateway != nil {
+		gateway.candyShadow = &probes.Shadow
+	}
+	return probes
 }
 
 func (s *candyResolver) Resolve(ctx context.Context, id int64, cfg candy.ProbeSettings, acquire bool) candy.ProbeRoute {
@@ -43,7 +47,9 @@ func (s *candyResolver) Resolve(ctx context.Context, id int64, cfg candy.ProbeSe
 		return candy.ProbeRoute{Blocked: "capacity"}
 	}
 	if !acquire {
-		return s.resolve(ctx, a, cfg)
+		route := s.resolve(ctx, a, cfg)
+		route.AccountUpdatedAt = a.UpdatedAt
+		return route
 	}
 	waiting, err := s.slots.GetAccountWaitingCount(ctx, id)
 	if err != nil || waiting != 0 {
@@ -221,21 +227,28 @@ func (s *candyResolver) resolve(ctx context.Context, a *Account, cfg candy.Probe
 	if err != nil {
 		return block("mapping_error")
 	}
-	check := func(ctx context.Context, tx *sql.Tx) bool {
+	check := func(ctx context.Context, tx *sql.Tx, lock bool) bool {
+		var accountLock, channelLock string
+		if lock {
+			accountLock, channelLock = " FOR SHARE OF a,ag,g NOWAIT", " FOR SHARE NOWAIT"
+		}
 		var ok bool
 		err := tx.QueryRowContext(ctx, `SELECT true FROM accounts a JOIN account_groups ag ON ag.account_id=a.id
  JOIN groups g ON g.id=ag.group_id WHERE a.id=$1 AND g.id=$2 AND a.updated_at=$3 AND g.updated_at=$4
  AND a.deleted_at IS NULL AND g.deleted_at IS NULL AND a.schedulable AND a.status='active' AND g.status='active'
- AND coalesce((SELECT channel_id FROM channel_groups WHERE group_id=g.id),0)=$5 FOR SHARE OF a,ag,g NOWAIT`, a.ID, g.ID, a.UpdatedAt, g.UpdatedAt, channelID).Scan(&ok)
+ AND coalesce((SELECT channel_id FROM channel_groups WHERE group_id=g.id),0)=$5`+accountLock, a.ID, g.ID, a.UpdatedAt, g.UpdatedAt, channelID).Scan(&ok)
 		if err != nil || !ok {
 			return false
 		}
 		if lookup != nil {
-			err = tx.QueryRowContext(ctx, `SELECT true FROM channels WHERE id=$1 AND updated_at=$2 FOR SHARE NOWAIT`, channelID, lookup.channel.UpdatedAt).Scan(&ok)
+			err = tx.QueryRowContext(ctx, `SELECT true FROM channels WHERE id=$1 AND updated_at=$2`+channelLock, channelID, lookup.channel.UpdatedAt).Scan(&ok)
 		}
 		return err == nil && ok
 	}
-	route := candy.ProbeRoute{Mapped: mapped, VerifiedAt: verifiedAt, Check: check, RequestIDHeader: header, Fingerprint: fmt.Sprintf("%x", sha256.Sum256(evidence))}
+	route := candy.ProbeRoute{Mapped: mapped, VerifiedAt: verifiedAt, RequestIDHeader: header, Fingerprint: fmt.Sprintf("%x", sha256.Sum256(evidence)),
+		Check:         func(ctx context.Context, tx *sql.Tx) bool { return check(ctx, tx, true) },
+		CheckSnapshot: func(ctx context.Context, tx *sql.Tx) bool { return check(ctx, tx, false) },
+	}
 	if a.IsOpenAIApiKey() {
 		key := probeCredential(cfg.Binding, a.ID, route.Fingerprint)
 		route.CredentialMatches = func(issuer, subject string) bool {

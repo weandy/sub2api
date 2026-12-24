@@ -39,6 +39,15 @@ func TestFilterSchedulerCredentialsKeepsGeminiExplicitCacheKeys(t *testing.T) {
 	require.NotContains(t, filtered, "service_account_json")
 }
 
+func TestCandyShadowSchedulerMetadataVersion(t *testing.T) {
+	account := service.Account{ID: 42, UpdatedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	raw, err := json.Marshal(buildSchedulerMetadataAccount(account))
+	require.NoError(t, err)
+	var restored service.Account
+	require.NoError(t, json.Unmarshal(raw, &restored))
+	require.Equal(t, account.UpdatedAt, restored.UpdatedAt)
+}
+
 func TestSchedulerMetadataAccountKeepsOpenAISubscriptionIdentity(t *testing.T) {
 	account := service.Account{
 		ID:       24,

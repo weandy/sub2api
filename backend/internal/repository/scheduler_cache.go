@@ -1542,6 +1542,7 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		RateMultiplier:          account.RateMultiplier,
 		Status:                  account.Status,
 		LastUsedAt:              account.LastUsedAt,
+		UpdatedAt:               account.UpdatedAt,
 		ExpiresAt:               account.ExpiresAt,
 		AutoPauseOnExpired:      account.AutoPauseOnExpired,
 		Schedulable:             account.Schedulable,
