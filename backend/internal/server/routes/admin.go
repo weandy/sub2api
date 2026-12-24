@@ -202,6 +202,7 @@ func registerCandyProbeRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	group.Use(candy.ProbeStepUp)
 	group.PUT("/policy", candy.ProbePolicy)
 	group.POST("/stop", candy.ProbeStop)
+	group.POST("/unfreeze", candy.ProbeUnfreeze)
 	group.PUT("/plan", candy.ProbePlan)
 	group.POST("/diagnose", candy.ProbeDiagnose)
 	group.PUT("/review", candy.ProbeReview)

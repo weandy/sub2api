@@ -8,12 +8,13 @@ import (
 )
 
 type ProbeView struct {
-	Policy   SimPolicy         `json:"policy"`
-	Defaults ProbeSettings     `json:"defaults"`
-	Plans    []ProbePlan       `json:"plans"`
-	Bindings map[string]string `json:"bindings"`
-	Ledger   json.RawMessage   `json:"ledger"`
-	History  json.RawMessage   `json:"history"`
+	Policy      SimPolicy         `json:"policy"`
+	Defaults    ProbeSettings     `json:"defaults"`
+	Plans       []ProbePlan       `json:"plans"`
+	Bindings    map[string]string `json:"bindings"`
+	CanUnfreeze bool              `json:"can_unfreeze"`
+	Ledger      json.RawMessage   `json:"ledger"`
+	History     json.RawMessage   `json:"history"`
 }
 
 func (s *Probes) Dashboard(ctx context.Context, account int64, f SimFilter) (ProbeView, error) {
@@ -35,6 +36,11 @@ func (s *Probes) Dashboard(ctx context.Context, account int64, f SimFilter) (Pro
 	defer tx.Rollback()
 	if err = readPolicy(tx.QueryRowContext(ctx, probePolicy), &view.Policy); err != nil {
 		return view, err
+	}
+	if view.Policy.Frozen != "" {
+		if err = tx.QueryRowContext(ctx, "SELECT "+canUnfreeze).Scan(&view.CanUnfreeze); err != nil {
+			return view, err
+		}
 	}
 	rows, err := tx.QueryContext(ctx, "SELECT "+probeFields+" FROM candy_probe_plans p WHERE account_id=$1 ORDER BY archived,id DESC", account)
 	if err != nil {
@@ -76,6 +82,13 @@ func (s *Probes) Dashboard(ctx context.Context, account int64, f SimFilter) (Pro
  'pending',coalesce((SELECT json_agg(x) FROM (SELECT * FROM pending ORDER BY intent_at LIMIT 50) x),'[]'),
  'inflight',(SELECT count(*) FROM pending WHERE completed_at IS NULL),
  'held',(SELECT coalesce(sum(reserved),0) FROM pending),
+ 'incidents',coalesce((SELECT json_agg(i) FROM (
+ SELECT b.id,b.disposition,b.micros,b.received_at,b.resolved_by,a.id AS attempt_id,a.account_id,a.day,a.reserved,a.actual,
+ a.settings->>'binding' AS binding,coalesce(g.revoked,true) AS revoked
+ FROM candy_probe_receipts b LEFT JOIN candy_probe_attempts a USING(correlation)
+ LEFT JOIN candy_probe_grants g ON g.binding=a.settings->>'binding' AND g.account_id=a.account_id
+ WHERE b.disposition IN ('overrun','bill_conflict','unmatched')
+ ORDER BY (b.resolved_by IS NULL AND b.disposition<>'unmatched') DESC,(g.revoked=false) DESC NULLS LAST,b.id DESC LIMIT 50) i),'[]'),
  'cancelled',(SELECT count(*) FROM candy_probe_attempts WHERE reason='stopped' AND epoch=$1-1))`, view.Policy.Epoch).Scan(&ledger)
 	if err != nil {
 		return view, err

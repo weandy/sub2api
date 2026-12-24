@@ -97,7 +97,7 @@ func (s *Probes) claim(ctx context.Context, candidate ProbePlan, route ProbeRout
 		if reason == "" {
 			var backlog bool
 			if err = t.row(`SELECT EXISTS(SELECT 1 FROM candy_probe_receipts b JOIN candy_probe_attempts a USING(correlation)
- WHERE b.disposition='' AND a.completed_at IS NOT NULL)`).Scan(&backlog); err != nil {
+ WHERE b.disposition='' AND a.intent_at IS NOT NULL AND a.completed_at IS NOT NULL)`).Scan(&backlog); err != nil {
 				return err
 			}
 			if backlog {

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -192,13 +193,13 @@ func (s *candyResolver) resolve(ctx context.Context, a *Account, cfg candy.Probe
 		// The provider feed attests this exact account snapshot. A freshness
 		// update alone never changes the calibrated route or its price version.
 		verifiedAt = &a.UpdatedAt
-		token = a.GetOpenAIApiKey()
+		token = ""
 		target = buildOpenAIResponsesURLForPlatform(a.Platform, base)
 		if cfg.Protocol == "chat" {
 			target = buildOpenAIChatCompletionsURL(base)
 		}
 	}
-	if strings.TrimSpace(token) == "" {
+	if a.IsOpenAIOAuth() && strings.TrimSpace(token) == "" {
 		return block("expired")
 	}
 	u, err := url.Parse(target)
@@ -208,7 +209,15 @@ func (s *candyResolver) resolve(ctx context.Context, a *Account, cfg candy.Probe
 	if ip := net.ParseIP(u.Hostname()); ip != nil && isPrivateIP(ip) {
 		return block("unsupported")
 	}
-	evidence, err := json.Marshal([]any{"direct-v1", a.ID, a.Type, identity, revision, target, headers, cfg.Model, cfg.Protocol, g.ID, g.UpdatedAt, channelID, mapping, mapped, a.IsOpenAIPassthroughEnabled(), body})
+	header := UpstreamRequestIDHeaderName(a)
+	if header == "" {
+		header = "X-Request-Id"
+	}
+	if ValidateUpstreamRequestIDHeaderExtra(map[string]any{AccountExtraUpstreamRequestIDHeader: header}) != nil {
+		return block("billing_header")
+	}
+	header = http.CanonicalHeaderKey(header)
+	evidence, err := json.Marshal([]any{"direct-v2", a.ID, a.Type, identity, revision, target, header, headers, cfg.Model, cfg.Protocol, g.ID, g.UpdatedAt, channelID, mapping, mapped, a.IsOpenAIPassthroughEnabled(), body})
 	if err != nil {
 		return block("mapping_error")
 	}
@@ -226,7 +235,47 @@ func (s *candyResolver) resolve(ctx context.Context, a *Account, cfg candy.Probe
 		}
 		return err == nil && ok
 	}
-	return candy.ProbeRoute{Mapped: mapped, VerifiedAt: verifiedAt, Check: check, Fingerprint: fmt.Sprintf("%x", sha256.Sum256(evidence)), Send: func(ctx context.Context, correlation string) (candy.ProbeResult, string) {
-		return sendCandy(ctx, s.transport(), target, token, headers, correlation, cfg.Protocol, mapped, cfg.Effort, body)
-	}}
+	route := candy.ProbeRoute{Mapped: mapped, VerifiedAt: verifiedAt, Check: check, RequestIDHeader: header, Fingerprint: fmt.Sprintf("%x", sha256.Sum256(evidence))}
+	if a.IsOpenAIApiKey() {
+		key := probeCredential(cfg.Binding, a.ID, route.Fingerprint)
+		route.CredentialMatches = func(issuer, subject string) bool {
+			return key.Issuer == issuer && key.Subject == subject && key.Token != ""
+		}
+		if key.Token == "" || strings.TrimSpace(a.GetOpenAIApiKey()) == key.Token {
+			route.CredentialMatches = func(string, string) bool { return false }
+			return route
+		}
+		token = key.Token
+	}
+	route.Send = func(ctx context.Context, correlation string) (candy.ProbeResult, string) {
+		return sendCandy(ctx, s.transport(), target, token, headers, header, correlation, cfg.Protocol, mapped, cfg.Effort, body)
+	}
+	return route
+}
+
+type candyCredential struct {
+	Account int64  `json:"account_id"`
+	Route   string `json:"route_hash"`
+	Issuer  string `json:"issuer"`
+	Subject string `json:"subject_ref"`
+	Token   string `json:"token"`
+}
+
+// Only the server's mounted file can supply test credentials. The binding
+// selects a map entry, never a path or an environment variable name.
+func probeCredential(binding string, account int64, route string) candyCredential {
+	path := os.Getenv("CANDY_PROBE_KEYS_FILE")
+	if binding == "" || path == "" {
+		return candyCredential{}
+	}
+	raw, err := os.ReadFile(path)
+	var keys map[string]candyCredential
+	if err != nil || json.Unmarshal(raw, &keys) != nil {
+		return candyCredential{}
+	}
+	k := keys[binding]
+	if k.Account != account || k.Route != route || strings.ContainsAny(k.Token, " \r\n\t") {
+		return candyCredential{}
+	}
+	return k
 }

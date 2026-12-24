@@ -63,6 +63,17 @@ func (h *CandyHandler) ProbeStop(c *gin.Context) {
 	h.ProbeDashboard(c)
 }
 
+func (h *CandyHandler) ProbeUnfreeze(c *gin.Context) {
+	var input struct {
+		Revision int64 `json:"revision"`
+	}
+	if probeAccount(c) == 0 || !readCandy(c, &input) {
+		return
+	}
+	actor, _ := middleware.GetAuthSubjectFromContext(c)
+	candyResponse(c, nil, h.Probes.Unfreeze(c.Request.Context(), actor.UserID, input.Revision))
+}
+
 func (h *CandyHandler) ProbePlan(c *gin.Context) {
 	var input candy.ProbeEdit
 	id := probeAccount(c)

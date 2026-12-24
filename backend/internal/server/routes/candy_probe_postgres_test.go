@@ -46,7 +46,7 @@ func TestCandyProbeHTTPPostgres(t *testing.T) {
 	db, err := sql.Open("postgres", dsn+name)
 	require.NoError(t, err)
 	defer db.Close()
-	for _, file := range []string{"254_candy_offline_observation", "255_candy_simulation", "256_candy_probe"} {
+	for _, file := range []string{"254_candy_offline_observation", "255_candy_simulation", "256_candy_probe", "257_candy_feed"} {
 		ddl, err := os.ReadFile("../../../migrations/" + file + ".sql")
 		require.NoError(t, err)
 		_, err = db.Exec(string(ddl))
@@ -85,6 +85,8 @@ func TestCandyProbeHTTPPostgres(t *testing.T) {
 	p.Enabled, p.Manual, p.Auto = true, true, true
 	call("PUT", "/policy", p, nil, 200)
 	call("PUT", "/policy", p, nil, 409)
+	call("POST", "/unfreeze", gin.H{"revision": p.Revision}, nil, 409)
+	call("POST", "/unfreeze", gin.H{"revision": p.Revision, "actual": 0}, nil, 400)
 	call("POST", "/preview", gin.H{"url": "sensitive-canary"}, nil, 400)
 	cfg := view.Defaults
 	cfg.Group, cfg.Model, cfg.Binding = 2, "model", "grant"

@@ -38,7 +38,7 @@ func candyTransport() *http.Transport {
 		TLSHandshakeTimeout: 10 * time.Second, MaxResponseHeaderBytes: 32 << 10}
 }
 
-func sendCandy(ctx context.Context, transport http.RoundTripper, target, token string, headers http.Header, correlation, protocol, model, effort string, body []byte) (candy.ProbeResult, string) {
+func sendCandy(ctx context.Context, transport http.RoundTripper, target, token string, headers http.Header, idHeader, correlation, protocol, model, effort string, body []byte) (candy.ProbeResult, string) {
 	fail := func(reason string) candy.ProbeResult {
 		return candy.ProbeResult{Verdict: "availability", Reason: reason}
 	}
@@ -65,7 +65,7 @@ func sendCandy(ctx context.Context, transport http.RoundTripper, target, token s
 	}
 	defer resp.Body.Close()
 	var upstream string
-	if ids := resp.Header.Values("X-Request-Id"); len(ids) == 1 && candy.ValidModel(ids[0]) {
+	if ids := resp.Header.Values(idHeader); len(ids) == 1 && candy.ValidModel(ids[0]) {
 		upstream = ids[0]
 	}
 	switch {

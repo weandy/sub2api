@@ -54,7 +54,7 @@ func TestCandyProbeGuards(t *testing.T) {
 		return w.Code
 	}
 	jwt := service.AuditAuthMethodJWT
-	for path, method := range map[string]string{"/policy": "PUT", "/stop": "POST", "/plan": "PUT", "/review": "PUT", "/diagnose": "POST"} {
+	for path, method := range map[string]string{"/policy": "PUT", "/stop": "POST", "/plan": "PUT", "/review": "PUT", "/diagnose": "POST", "/unfreeze": "POST"} {
 		require.Equal(t, 403, call(method, path, service.AuditAuthMethodAdminAPIKey, "actor"))
 		require.Equal(t, 403, call(method, path, jwt, ""))
 		require.Equal(t, 401, call(method, path, jwt, "actor"))

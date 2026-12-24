@@ -16,6 +16,8 @@ type ProbeResolver interface {
 
 type ProbeRoute struct {
 	Mapped, Fingerprint, Blocked string
+	RequestIDHeader              string
+	CredentialMatches            func(issuer, subject string) bool
 	VerifiedAt                   *time.Time
 	Check                        func(context.Context, *sql.Tx) bool
 	Send                         func(ctx context.Context, correlation string) (ProbeResult, string)
@@ -74,10 +76,13 @@ type ProbeEdit struct {
 type Preflight struct {
 	ManualBlocked string `json:"manual_blocked"`
 	Preview
-	Route   string     `json:"route"`
-	Until   *time.Time `json:"until"`
-	Issuer  string     `json:"issuer"`
-	subject string
+	Route           string     `json:"route"`
+	RequestIDHeader string     `json:"request_id_header"`
+	VerifiedAt      *time.Time `json:"verified_account_at"`
+	FeedUntil       *time.Time `json:"feed_until"`
+	Until           *time.Time `json:"until"`
+	Issuer          string     `json:"issuer"`
+	subject         string
 }
 
 const probePolicy = `SELECT revision,daily_micros,routine_micros,probe_enabled,probe_auto,probe_manual,
@@ -110,6 +115,8 @@ func (s *Probes) write(ctx context.Context, fn func(*probeTx) error) error {
 
 const probeFields = `p.id,p.account_id,p.revision,p.settings,p.evidence,p.state,p.next_at,p.blocked,p.archived,p.enabled,
  EXISTS(SELECT 1 FROM candy_probe_attempts a WHERE a.plan_id=p.id AND a.evidence=p.evidence AND a.purpose='diagnostic'
+ AND a.intent_at>COALESCE((SELECT probe_calibration_after FROM candy_budget WHERE singleton),'-infinity'::timestamptz)
+ AND NOT EXISTS(SELECT 1 FROM candy_probe_receipts b WHERE b.id=a.receipt_id AND b.no_charge)
  AND a.verdict IN ('correct','wrong') AND a.actual IS NOT NULL AND a.receipt_id IS NOT NULL AND a.actual<=a.reserved)`
 
 func scanProbe(row interface{ Scan(...any) error }) (ProbePlan, error) {
@@ -166,7 +173,8 @@ func (s *Probes) Preflight(ctx context.Context, account int64, cfg ProbeSettings
 }
 
 func (t *probeTx) check(account int64, cfg ProbeSettings, route ProbeRoute) (Preflight, error) {
-	p := Preflight{Preview: Preview{Binding: cfg.Binding, Mapped: route.Mapped, Blocked: route.Blocked}, Route: route.Fingerprint}
+	p := Preflight{Preview: Preview{Binding: cfg.Binding, Mapped: route.Mapped, Blocked: route.Blocked}, Route: route.Fingerprint,
+		RequestIDHeader: route.RequestIDHeader, VerifiedAt: route.VerifiedAt}
 	if p.Blocked != "" {
 		return p, nil
 	}
@@ -192,11 +200,18 @@ func (t *probeTx) check(account int64, cfg ProbeSettings, route ProbeRoute) (Pre
 		return p, err
 	}
 	deadline := t.now.Add(time.Duration(cfg.Timeout+5) * time.Second)
+	p.FeedUntil = &feed
 	switch {
 	case cfg.Binding == "" || revoked || !identifier.MatchString(p.Issuer) || !identifier.MatchString(p.subject) || !identifier.MatchString(p.Version) || !p.Until.After(deadline):
 		p.Blocked = "grant_expired"
 	case fingerprint != route.Fingerprint:
 		p.Blocked = "target_changed"
+	case route.RequestIDHeader != "" && ((p.Issuer == "oauth") != (route.VerifiedAt == nil)):
+		p.Blocked = "probe_credential"
+	case p.Issuer == "a6" && route.RequestIDHeader != "X-Oneapi-Request-Id":
+		p.Blocked = "billing_header"
+	case route.CredentialMatches != nil && !route.CredentialMatches(p.Issuer, p.subject):
+		p.Blocked = "probe_credential"
 	case route.VerifiedAt != nil && (verified == nil || !verified.Equal(*route.VerifiedAt)):
 		p.Blocked = "snapshot"
 	case !feed.After(deadline):

@@ -41,6 +41,12 @@ func (s *Probes) maintain(ctx context.Context) error {
 }
 
 func (t *probeTx) settleReceipt() error {
+	// Legacy direct imports may predate scoped ingestion. Quarantine
+	// receipts without a dispatch permit so they cannot stall the runner.
+	if err := t.exec(`UPDATE candy_probe_receipts b SET disposition='unmatched' WHERE disposition=''
+ AND NOT EXISTS(SELECT 1 FROM candy_probe_attempts a WHERE a.correlation=b.correlation AND a.intent_at IS NOT NULL)`); err != nil {
+		return err
+	}
 	var receipt, id, amount, held int64
 	var issuer, subject, ref, day, purpose string
 	var matches bool
@@ -48,7 +54,7 @@ func (t *probeTx) settleReceipt() error {
 	var previous *string
 	err := t.row(`SELECT b.id,a.id,b.micros,a.reserved,a.issuer,a.subject_ref,b.bill_ref,a.day::text,a.purpose,
  coalesce(b.issuer=a.issuer AND b.subject_ref=a.subject_ref AND b.currency='CNY' AND b.purpose=a.purpose
- AND b.sent_day=a.day AND (a.upstream_hash IS NULL OR b.upstream_hash=a.upstream_hash),false),a.actual,a.bill_hash
+ AND b.sent_day=a.day AND (b.no_charge OR a.upstream_hash IS NULL OR b.upstream_hash=a.upstream_hash),false),a.actual,a.bill_hash
  FROM candy_probe_receipts b JOIN candy_probe_attempts a ON a.correlation=b.correlation
  WHERE b.disposition='' AND a.intent_at IS NOT NULL AND a.completed_at IS NOT NULL
  ORDER BY b.id LIMIT 1 FOR UPDATE OF a,b`).Scan(&receipt, &id, &amount, &held, &issuer, &subject, &ref, &day, &purpose, &matches, &actual, &previous)
@@ -68,10 +74,13 @@ func (t *probeTx) settleReceipt() error {
 		if err := t.stop(reason); err != nil {
 			return err
 		}
-		return t.exec(`UPDATE candy_budget SET probe_frozen=$1,probe_enabled=false,probe_auto=false,probe_manual=false,
+		if err := t.exec("UPDATE candy_probe_plans SET evidence='' WHERE NOT archived"); err != nil {
+			return err
+		}
+		return t.exec(`UPDATE candy_budget SET probe_frozen=$1,probe_calibration_after=clock_timestamp(),probe_enabled=false,probe_auto=false,probe_manual=false,
  revision=revision+1,probe_epoch=probe_epoch+1 WHERE singleton`, reason)
 	}
-	if !matches || !identifier.MatchString(ref) {
+	if !matches || !identifier.MatchString(ref) || amount > maxReceiptMicros {
 		return freeze("bill_conflict")
 	}
 	digest := hash(issuer + "\x00" + subject + "\x00" + ref)
@@ -81,8 +90,8 @@ func (t *probeTx) settleReceipt() error {
 		}
 		return freeze("bill_conflict")
 	}
-	var exists bool
-	if err = t.row("SELECT EXISTS(SELECT 1 FROM candy_probe_attempts WHERE bill_hash=$1)", digest).Scan(&exists); err != nil {
+	exists, err := t.receiptTaken(receipt)
+	if err != nil {
 		return err
 	}
 	if exists {
@@ -96,11 +105,22 @@ func (t *probeTx) settleReceipt() error {
  routine_pending=routine_pending-$5 WHERE day=$1`, day, amount, held, routine, ordinary); err != nil {
 		return err
 	}
-	if err = t.exec(`UPDATE candy_probe_attempts SET actual=$2,settled_at=$3,bill_hash=$4,receipt_id=$5,upstream_hash=(SELECT upstream_hash FROM candy_probe_receipts WHERE id=$5) WHERE id=$1`, id, amount, t.now, digest, receipt); err != nil {
+	if err = t.exec(`UPDATE candy_probe_attempts SET actual=$2,settled_at=$3,bill_hash=$4,receipt_id=$5,upstream_hash=coalesce(upstream_hash,(SELECT upstream_hash FROM candy_probe_receipts WHERE id=$5 AND NOT no_charge)) WHERE id=$1`, id, amount, t.now, digest, receipt); err != nil {
 		return err
 	}
 	if amount > held {
 		return freeze("overrun")
 	}
 	return mark("settled")
+}
+
+// A corrected bill still belongs to its original request. A zero-charge
+// certificate consumes its own bill reference but no upstream request ID.
+func (t *probeTx) receiptTaken(receipt int64) (bool, error) {
+	var taken bool
+	err := t.row(`SELECT EXISTS(SELECT 1 FROM candy_probe_receipts b JOIN candy_probe_receipts prior
+ ON prior.issuer=b.issuer AND prior.subject_ref=b.subject_ref AND prior.correlation<>b.correlation
+ AND (prior.bill_ref=b.bill_ref OR (NOT b.no_charge AND NOT prior.no_charge AND prior.upstream_hash=b.upstream_hash))
+ WHERE b.id=$1 AND prior.disposition IN ('settled','overrun','correction'))`, receipt).Scan(&taken)
+	return taken, err
 }

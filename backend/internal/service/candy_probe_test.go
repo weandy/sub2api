@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -67,6 +69,10 @@ func TestCandyDirectRoutes(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
 				w.Header().Set("X-Request-ID", "billable")
+				if tc.auth == AccountTypeAPIKey {
+					w.Header().Set("X-Request-ID", "other")
+					w.Header().Set("X-Oneapi-Request-ID", "billable")
+				}
 				if tc.protocol == "chat" {
 					fmt.Fprint(w, "data: "+`{"id":"x","model":"`+expected+`","choices":[{"index":0,"delta":{"content":"21"},"finish_reason":"stop"}]}`+"\n\ndata: "+`{"id":"x","model":"`+expected+`","choices":[],"usage":{"total_tokens":29}}`+"\n\ndata: [DONE]\n\n")
 				} else {
@@ -87,6 +93,21 @@ func TestCandyDirectRoutes(t *testing.T) {
 				Extra:       map[string]any{"openai_responses_supported": tc.protocol == "responses"},
 				Credentials: map[string]any{"api_key": "fixture", "access_token": "fixture", "chatgpt_account_id": "test-account", "chatgpt_user_id": "test-user", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "model_mapping": map[string]any{"middle": "gpt-5"}}}
 			cfg := candy.ProbeSettings{Settings: candy.Defaults(), Group: 2, Protocol: tc.protocol, Model: "public", Timeout: 90, Output: 1024}
+			if tc.auth == AccountTypeAPIKey {
+				a.Extra[AccountExtraUpstreamRequestIDHeader] = "x-oneapi-request-id"
+				cfg.Binding = "test"
+				path := filepath.Join(t.TempDir(), "keys.json")
+				t.Setenv("CANDY_PROBE_KEYS_FILE", path)
+				r := s.resolve(ctx, a, cfg)
+				require.Nil(t, r.Send)
+				raw, err := json.Marshal(map[string]candyCredential{"test": {Account: 1, Route: r.Fingerprint, Token: "fixture", Issuer: "a6", Subject: "test"}})
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(path, raw, 0600))
+				require.Nil(t, s.resolve(ctx, a, cfg).Send)
+				a.Credentials["api_key"] = "other-fixture"
+				require.True(t, s.resolve(ctx, a, cfg).CredentialMatches("a6", "test"))
+				require.False(t, s.resolve(ctx, a, cfg).CredentialMatches("df", "test"))
+			}
 			route := s.resolve(ctx, a, cfg)
 			require.Empty(t, route.Blocked)
 			require.Equal(t, expected, route.Mapped)
@@ -123,7 +144,7 @@ func TestCandyTransportSingleAttempt(t *testing.T) {
 			w.WriteHeader(code)
 			fmt.Fprint(w, "data: "+`{"id":"x","model":"m","choices":[{"index":0,"delta":{"content":"21"},"finish_reason":"stop"}]}`+"\n\n")
 		}))
-		result, _ := sendCandy(context.Background(), server.Client().Transport, server.URL, "fixture", nil, "id", "chat", "m", "high", []byte("{}"))
+		result, _ := sendCandy(context.Background(), server.Client().Transport, server.URL, "fixture", nil, "X-Request-Id", "id", "chat", "m", "high", []byte("{}"))
 		server.Close()
 		require.EqualValues(t, 1, count.Load())
 		require.Equal(t, reason, result.Reason)
