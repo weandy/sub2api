@@ -50,6 +50,9 @@ func (g *profileGroup) finish(restricted, targeted bool) bool {
 		}
 		g.Speed, g.ReadMS = &speed, &ms
 	}
+	if g.Edge == "unmarked" || g.Size == "unknown" || g.Size == "0" {
+		return true
+	}
 	medians := make([]float64, 0, len(g.byUser))
 	for _, speeds := range g.byUser {
 		m := medianUpload(speeds)
@@ -75,6 +78,11 @@ func addUploadProfiles(ctx context.Context, conn *sql.Conn, result *DiagnosticsR
 	}
 	principal := adminaccess.RestrictedFromContext(ctx)
 	restricted := principal != nil
+	var since int64
+	var compactSince sql.NullInt64
+	if err := conn.QueryRowContext(ctx, "SELECT since,compact_since FROM upload_window").Scan(&since, &compactSince); err != nil {
+		return err
+	}
 	if view == "overview" {
 		if restricted {
 			return nil
@@ -88,6 +96,7 @@ func addUploadProfiles(ctx context.Context, conn *sql.Conn, result *DiagnosticsR
 		}
 		result.Data.(map[string]any)["upload_coverage"] = map[string]int{
 			"linked": linked, "measured": measured, "users": users, "measured_users": timedUsers,
+			"since": int(since), "compact_since": int(compactSince.Int64),
 		}
 		return nil
 	}
@@ -95,9 +104,19 @@ func addUploadProfiles(ctx context.Context, conn *sql.Conn, result *DiagnosticsR
 	// An individual lookup key grants no access to other users. Without
 	// the node permission it receives only a breakdown by declared size.
 	query := "SELECT edge,size,user_tag,read_ms,kbps FROM uploads WHERE at>=? AND at<?"
-	args := []any{result.Start, result.End}
+	start := result.Start
+	if start < since {
+		start = since
+	}
+	if restricted {
+		start = (start + 299) / 300 * 300
+	}
+	args := []any{start, result.End}
 	hideNode := false
-	if restricted && targeted {
+	if targeted && !restricted {
+		query += " AND (edge,size) IN (SELECT DISTINCT edge,size FROM uploads WHERE user_tag=? AND at>=? AND at<?)"
+		args = append(args, target, start, result.End)
+	} else if targeted {
 		query += " AND user_tag=?"
 		args = append(args, target)
 		hideNode = !adminaccess.RouteAllowed(principal.Policy, "GET", "/api/v1/admin/ops/diagnostics/edges")
@@ -141,7 +160,7 @@ func addUploadProfiles(ctx context.Context, conn *sql.Conn, result *DiagnosticsR
 			g.speeds = append(g.speeds, rate)
 			g.durations = append(g.durations, float64(ms.Int64))
 		}
-		if !targeted || (!inScope && key.edge != "unmarked") {
+		if !targeted || (!inScope && key.edge != "unmarked" && key.size != "unknown" && key.size != "0") {
 			g.byUser[string(user)] = append(g.byUser[string(user)], rate)
 		}
 	}

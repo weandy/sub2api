@@ -246,6 +246,10 @@ onBeforeUnmount(() => {
       <div class="card min-w-0 p-4 sm:p-6">
         <p v-if="overview.upload_coverage" class="hint mb-3">
           {{ t('opsDiagnostics.allCoverage', { ...overview.upload_coverage }) }}
+          <span v-if="overview.upload_coverage.since"> · {{ t('opsDiagnostics.profileSince', { time: time(overview.upload_coverage.since) }) }}</span>
+          <span v-if="overview.upload_coverage.compact_since && snapshot.start < overview.upload_coverage.compact_since">
+            · {{ t('opsDiagnostics.compactSince', { time: time(overview.upload_coverage.compact_since) }) }}
+          </span>
         </p>
         <div class="flex flex-wrap gap-1 border-b border-gray-200 pb-2 dark:border-dark-700">
           <button v-for="item in tabs" :key="item" type="button" class="rounded-lg px-3 py-1.5 text-sm font-medium"
@@ -280,8 +284,13 @@ onBeforeUnmount(() => {
                 <td>{{ row.samples }} / {{ row.success }}</td><td>{{ row.zero_ms }}</td>
                 <td>{{ ms(row.p50_read_ms) }}</td><td>{{ speed(row.p50_mbps) }}</td>
                 <td>{{ row.compared_users }}</td>
-                <td>{{ speed(row.user_median_mbps) }}</td>
-                <td v-if="tab === 'edges'">{{ row.users_below_1 }} / {{ row.compared_users }}</td>
+                <td>
+                  {{ speed(row.user_median_mbps) }}
+                  <span v-if="row.user_median_mbps != null && row.compared_users < 3" class="text-xs text-amber-600 dark:text-amber-400">
+                    · {{ label('fewUsers') }}
+                  </span>
+                </td>
+                <td v-if="tab === 'edges'">{{ row.user_median_mbps == null ? '—' : row.users_below_1 + ' / ' + row.compared_users }}</td>
               </tr></tbody>
             </table>
             <p class="hint mt-2">{{ label('profileHint') }}</p>

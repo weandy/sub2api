@@ -25,7 +25,7 @@ func TestOpsDiagnosticsScopeAndCoverage(t *testing.T) {
 	defer db.Close()
 	_, err = db.Exec(`
     CREATE TABLE metadata(start,until,salt,parse_errors);
-    INSERT INTO metadata VALUES(1,2000,'test',0);
+    INSERT INTO metadata VALUES(0,2000,'test',0);
     CREATE TABLE traffic(at,size,requests);
     INSERT INTO traffic VALUES(300,'>20MB',7);
     INSERT INTO traffic VALUES(120,'>20MB',3);
@@ -126,6 +126,8 @@ func TestOpsDiagnosticsAllSizes(t *testing.T) {
 		CREATE TABLE traffic(at,size,requests);
 		CREATE TABLE large(at,edge,status,user_tag,account_tag,data);
 		CREATE TABLE uploads(at,edge,size,user_tag,read_ms,kbps);
+		CREATE TABLE upload_window(since,compact_since);
+		INSERT INTO upload_window VALUES(0,60);
 		INSERT INTO uploads VALUES
 		 (10,'HKG','1-5MB','peer1',500,4000),
 		 (11,'HKG','1-5MB','peer1',600,4000),
@@ -152,7 +154,7 @@ func TestOpsDiagnosticsAllSizes(t *testing.T) {
 	}
 	ctx := context.Background()
 	coverage := read(ctx, "overview").(map[string]any)["upload_coverage"]
-	require.Equal(t, map[string]int{"linked": 12, "measured": 10, "users": 4, "measured_users": 4}, coverage)
+	require.Equal(t, map[string]int{"linked": 12, "measured": 10, "users": 4, "measured_users": 4, "since": 0, "compact_since": 60}, coverage)
 	profiles := read(ctx, "users").(map[string]any)["profiles"].([]uploadProfile)
 	require.Len(t, profiles, 1)
 	p := profiles[0]
@@ -173,6 +175,23 @@ func TestOpsDiagnosticsAllSizes(t *testing.T) {
 	require.Equal(t, 0.4, *limited.Speed)
 	require.Equal(t, 5000.0, *limited.ReadMS)
 	require.Empty(t, read(restricted, "edges"))
+	for _, change := range []string{"size='unknown'", "size='1-5MB',edge=''"} {
+		_, err = db.Exec("UPDATE uploads SET " + change)
+		require.NoError(t, err)
+		profile := read(ctx, "users").(map[string]any)["profiles"].([]uploadProfile)[0]
+		require.NotNil(t, profile.Speed)
+		require.Nil(t, profile.UserMedian)
+		require.Zero(t, profile.ComparedUsers)
+		for _, node := range read(ctx, "edges").(map[string]*uploadTotals) {
+			require.Nil(t, node.Profiles[0].UserMedian)
+		}
+	}
+	_, err = db.Exec("UPDATE metadata SET start=61,until=580")
+	require.NoError(t, err)
+	clipped, err := readDiagnostics(restricted, path, "users", 0, 600, 3, false)
+	require.NoError(t, err)
+	require.True(t, clipped.Outside)
+	require.Empty(t, clipped.Data.(map[string]any)["profiles"])
 }
 
 func TestOpsDiagnosticsUploadDistribution(t *testing.T) {

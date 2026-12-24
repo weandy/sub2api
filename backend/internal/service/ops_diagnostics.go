@@ -275,20 +275,22 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 			end -= end % 300
 		}
 		start = end - duration
-	} else if restricted {
-		// Only whole five-minute buckets are available to summary readers.
-		start = (start + 299) / 300 * 300
-		end = end / 300 * 300
 	}
 	result.Start, result.End = start, min(end, result.Until)
 	if result.Start < result.Since {
 		result.Start = result.Since
 	}
+	if restricted {
+		// Clip to actual coverage before discarding partial five-minute buckets.
+		result.Start = (result.Start + 299) / 300 * 300
+		result.End = result.End / 300 * 300
+	}
 	result.Outside = result.End <= result.Start
-	result.Partial = start < result.Since || end > result.Until
+	result.Partial = start != result.Start || end != result.End
 	if result.Outside {
 		result.Start, result.End = 0, 0
 	}
+	start, end = result.Start, result.End
 	if view != "overview" {
 		result.ParseErrors = 0
 	}

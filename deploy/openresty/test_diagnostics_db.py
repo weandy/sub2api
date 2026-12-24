@@ -45,7 +45,41 @@ class SnapshotTest(unittest.TestCase):
                 verify_overlap(db, output, 0)
             with closing(sqlite3.connect(output)) as old:
                 old.execute("DROP TABLE uploads")
-            self.assertEqual(carry_history(db, output, 0, 4000), (0, 0, b"salt"))
+            with closing(sqlite3.connect(":memory:")) as upgrade:
+                upgrade.executescript(SCHEMA)
+                self.assertEqual(carry_history(upgrade, output, 0, 4000), (0, 200, b"salt"))
+                self.assertEqual(upgrade.execute("SELECT since FROM upload_window").fetchone(), (200,))
+                self.assertEqual(upgrade.execute("SELECT sum(requests) FROM traffic").fetchone(), (len(edges),))
+                verify_overlap(upgrade, output, 200)
+
+    def test_long_stream_reuses_only_verified_ingress_identity(self):
+        audit = dict(stage="http", method="POST", path="/responses", user_id=9, request_id="long", _at=3500)
+        timing = dict(join_id="long", status=200, upload_ms=400, upload_kBps=501, _at=7250)
+        edge = dict(join_id="long", status=200, content_length="0-1MB", edge="HKG", _at=7250)
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path(root) / "old.sqlite"
+            with closing(sqlite3.connect(previous)) as old:
+                old.executescript(SCHEMA)
+                old.execute("INSERT INTO metadata VALUES (0,10800,?,0)", (b"salt",))
+                old.execute("INSERT INTO upload_window VALUES (0,NULL)")
+                build(old, [audit, timing], [edge], b"salt", 6900)
+                old.commit()
+            for events, ingress, valid in [([timing], edge, True),
+                                           ([timing, dict(audit, user_id=8)], edge, False),
+                                           ([timing, audit, audit], edge, False),
+                                           ([], edge, False),
+                                           ([timing], dict(edge, edge="LAX"), False)]:
+                with closing(sqlite3.connect(":memory:")) as db:
+                    db.executescript(SCHEMA)
+                    _, cutoff, salt = carry_history(db, previous, 0, 11100)
+                    self.assertEqual(cutoff, 7200)
+                    build(db, events, [ingress], salt, cutoff)
+                    if valid:
+                        verify_overlap(db, previous, cutoff)
+                        self.assertEqual(db.execute("SELECT compact_since FROM upload_window").fetchone(), (7250,))
+                    else:
+                        with self.assertRaisesRegex(ValueError, "incomplete upload"):
+                            verify_overlap(db, previous, cutoff)
 
     def test_rebuild_keeps_audit_before_seven_day_boundary(self):
         now = datetime.now(timezone.utc).replace(microsecond=0)

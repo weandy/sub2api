@@ -47,7 +47,7 @@ export interface UploadTotals {
 }
 
 export interface UploadOverview {
-  upload_coverage?: { linked: number; measured: number; users: number; measured_users: number }
+  upload_coverage?: { linked: number; measured: number; users: number; measured_users: number; since: number; compact_since: number }
   large: UploadTotals
   hours: Record<string, UploadTotals>
   sizes: Record<string, number>

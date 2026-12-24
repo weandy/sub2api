@@ -26,6 +26,9 @@ CREATE TABLE uploads (at INTEGER, edge TEXT, size TEXT, user_tag BLOB, event_tag
                       read_ms INTEGER, kbps INTEGER);
 CREATE INDEX uploads_by_time ON uploads(at);
 CREATE INDEX uploads_by_user ON uploads(user_tag,at);
+CREATE INDEX uploads_by_group ON uploads(edge,size,at);
+CREATE TABLE upload_window (since INTEGER, compact_since INTEGER);
+CREATE TEMP TABLE prior_uploads (token BLOB PRIMARY KEY, at INTEGER, edge TEXT, size TEXT, user_tag BLOB);
 CREATE TABLE large (at INTEGER, edge TEXT, status INTEGER, user_tag BLOB, account_tag BLOB,
                     data TEXT, event_tag BLOB, speed_band INTEGER);
 CREATE INDEX by_time ON large(at);
@@ -104,6 +107,7 @@ def build(db, app_events, edge_events, salt, cutoff):
     users, accounts, diagnostics, timings = {}, {}, {}, {}
     app_counts = Counter()
     orphans = []
+    first_compact = None
     for event in app_events:
         if event.get("path") in ROUTES and event.get("method") == "POST":
             key = event.get("request_id")
@@ -116,6 +120,8 @@ def build(db, app_events, edge_events, salt, cutoff):
         if key and (isinstance(diag, dict) or "upload_ms" in event):
             app_counts[key] += 1
             timings[key] = upload_timing(event)
+            if "upload_ms" in event and "_at" in event and event["_at"] >= cutoff:
+                first_compact = min(first_compact or event["_at"], event["_at"])
         if not isinstance(diag, dict):
             continue
         if any(diag.get(k) in LARGE for k in ("declared_size", "wire_size", "decoded_size")):
@@ -126,6 +132,8 @@ def build(db, app_events, edge_events, salt, cutoff):
                         diag.get("sends") == 1 and len(diag.get("attempts", [])) == 1)
             diagnostics[key] = (event["_at"], metrics(diag), verified, speed_band(diag))
 
+    if first_compact is not None:
+        db.execute("UPDATE upload_window SET compact_since=coalesce(compact_since,?)", (first_compact,))
     traffic, joins = Counter(), Counter()
     pending = []
     for event in edge_events:
@@ -139,7 +147,7 @@ def build(db, app_events, edge_events, salt, cutoff):
             traffic[at, size] += 1
         if key:
             joins[key] += 1
-        if size in LARGE or key in diagnostics or (status == 200 and users.get(key)):
+        if size in LARGE or key in diagnostics or (status == 200 and key and at >= cutoff):
             node = event.get("edge") or ""
             pending.append((key, at, node if re.fullmatch("[A-Z]{3}", node) else "", status, size))
 
@@ -147,9 +155,18 @@ def build(db, app_events, edge_events, salt, cutoff):
                    ((at, size, n) for (at, size), n in traffic.items()))
     for key, at, edge, status, size in pending:
         token = hmac.digest(salt, ("ingress:" + key).encode(), hashlib.sha256) if key else None
-        if at >= cutoff and status == 200 and joins[key] == 1 and users.get(key) and app_counts[key] <= 1:
+        user = users.get(key)
+        eligible = at >= cutoff and status == 200 and joins[key] == 1 and app_counts[key] <= 1
+        if eligible and key not in users:
+            # A long stream can outlive the audit lookback. Reuse a verified
+            # identity only on the same ingress, never on conflicting audits.
+            prior = db.execute("SELECT user_tag FROM prior_uploads WHERE token=? AND at=? AND edge=? AND size=?",
+                               (token, at, edge, size)).fetchone()
+            if prior:
+                user = prior[0]
+        if eligible and user:
             ms, speed = timings.get(key, (None, None))
-            db.execute("INSERT INTO uploads VALUES (?,?,?,?,?,?,?)", (at, edge, size, users[key], token, ms, speed))
+            db.execute("INSERT INTO uploads VALUES (?,?,?,?,?,?,?)", (at, edge, size, user, token, ms, speed))
         if size not in LARGE and key not in diagnostics:
             continue
         matched = diagnostics.pop(key, None) if joins[key] == 1 and app_counts[key] == 1 else None
@@ -162,7 +179,7 @@ def build(db, app_events, edge_events, salt, cutoff):
         if at < cutoff or (size not in LARGE and not matched):
             continue
         db.execute("INSERT INTO large VALUES (?,?,?,?,?,?,?,?)", (
-            at, edge, status, users.get(key) if matched else None,
+            at, edge, status, user if matched else None,
             accounts.get(key) if matched and matched[2] else None, matched[1] if matched else None, token,
             matched[3] if matched and status == 200 else None))
     # Without a unique ingress match, count the observation separately. It may
@@ -239,6 +256,7 @@ def verify_overlap(db, output, cutoff):
 def carry_history(db, output, start, end, *, rebuild=False):
     # Re-read the most recent hour for late access/diagnostic pairs. Copy only
     # retained rows into a fresh file so expired data never lives in free pages.
+    db.execute("INSERT INTO upload_window VALUES (?,NULL)", (start,))
     if not output.exists():
         return start, start, secrets.token_bytes(32)
     with closing(sqlite3.connect(output.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as old:
@@ -249,15 +267,24 @@ def carry_history(db, output, start, end, *, rebuild=False):
             return start, start, secrets.token_bytes(32)
         since = max(since, start)
         available = large_columns(old)
-        if rebuild or "event_tag" not in available or not has_uploads(old):
+        db.execute("UPDATE upload_window SET since=?", (since,))
+        if rebuild or "event_tag" not in available:
             # Rebuild pre-release snapshots without reusing unverified account
             # labels. verify_overlap still protects their original observations.
             return since, since, salt
         cutoff = max(since, until - 3600)
         window = (since, cutoff)
-        db.executemany("INSERT INTO uploads VALUES (?,?,?,?,?,?,?)",
-                       old.execute("SELECT at,edge,size,user_tag,event_tag,read_ms,kbps FROM uploads "
-                                   "WHERE at>=? AND at<?", window))
+        if has_uploads(old):
+            coverage = old.execute("SELECT since,compact_since FROM upload_window").fetchone()
+            if coverage:
+                db.execute("UPDATE upload_window SET since=?,compact_since=?", (max(since, coverage[0]), coverage[1]))
+            db.executemany("INSERT INTO uploads VALUES (?,?,?,?,?,?,?)",
+                           old.execute("SELECT at,edge,size,user_tag,event_tag,read_ms,kbps FROM uploads "
+                                       "WHERE at>=? AND at<?", window))
+            db.executemany("INSERT INTO prior_uploads VALUES (?,?,?,?,?)",
+                           old.execute("SELECT event_tag,at,edge,size,user_tag FROM uploads WHERE at>=?", (cutoff,)))
+        else:
+            db.execute("UPDATE upload_window SET since=?", (cutoff,))
         db.executemany("INSERT INTO traffic VALUES (?,?,?)",
                        old.execute("SELECT at,size,requests FROM traffic WHERE at>=? AND at<?", window))
         band = "speed_band" if "speed_band" in available else "NULL"
