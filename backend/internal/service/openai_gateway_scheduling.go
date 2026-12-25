@@ -1585,7 +1585,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Co
 		}
 
 		orderLegacyOpenCodeGoPool(ctx, poolRequest, selectionOrder, loadMap, rateOrder)
-		for i, account := range selectionOrder {
+		for _, account := range selectionOrder {
 			fresh := s.resolveFreshSchedulableOpenAIAccount(ctx, account, platform, requestedModel, false, requiredCapability)
 			if fresh == nil {
 				continue
@@ -1605,9 +1605,6 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Co
 				}
 				if !stickySpillover {
 					s.bindLegacyStickyCandidate(ctx, groupID, sessionHash, selection.Account, requiredTransport)
-				}
-				if s.candyShadow.Watching(fresh.ID) {
-					selection.shadowOrder = legacyShadowOrder(selectionOrder[i+1:], loadMap)
 				}
 				return selection, true, nil
 			}

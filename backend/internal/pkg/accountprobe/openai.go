@@ -1,5 +1,4 @@
-// Package accountprobe decodes visible output for interactive account tests
-// and background quality probes. It has no access to account or billing state.
+// Package accountprobe decodes visible output for interactive account tests.
 package accountprobe
 
 import (

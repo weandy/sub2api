@@ -48,37 +48,6 @@ const anchorRect = new DOMRect(100, 100, 24, 24)
 const getBodyText = () => document.body.textContent ?? ''
 const getBodyButtons = () => Array.from(document.body.querySelectorAll('button'))
 
-describe('AccountActionMenu — candy observations', () => {
-  it.each([
-    ['openai', 'oauth', null, true],
-    ['openai', 'apikey', null, true],
-    ['openai', 'oauth', 42, false],
-    ['anthropic', 'apikey', null, false],
-  ] as const)('checks platform %s, type %s and parent %s', (platform, type, parent, enabled) => {
-    const account = makeAccount({ platform, type, parent_account_id: parent })
-    const wrapper = mount(AccountActionMenu, {
-      props: { show: true, account, anchorRect },
-      attachTo: document.body,
-    })
-    try {
-      const button = getBodyButtons().find(item => item.textContent?.includes('admin.candy.title'))
-      const probe = getBodyButtons().find(item => item.textContent?.includes('admin.candyProbe.title'))
-      expect(Boolean(probe)).toBe(enabled)
-      if (probe) {
-        probe.click()
-        expect(wrapper.emitted('probe')).toEqual([[account]])
-      }
-      expect(Boolean(button)).toBe(enabled)
-      if (button) {
-        button.click()
-        expect(wrapper.emitted('candy')).toEqual([[account]])
-      }
-    } finally {
-      wrapper.unmount()
-    }
-  })
-})
-
 describe('AccountActionMenu — spark shadow 按钮可见性', () => {
   it('普通账号显示「复制账号」按钮', () => {
     const account = makeAccount({ platform: 'anthropic', type: 'apikey', parent_account_id: null })

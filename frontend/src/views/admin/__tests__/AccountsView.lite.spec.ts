@@ -37,10 +37,6 @@ const {
   showWarning: vi.fn()
 }))
 
-vi.mock('@/api/admin/candySimulation', () => ({
-  simulationAPI: { available: async () => false }
-}))
-
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     accounts: {

@@ -1089,7 +1089,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 		attemptBody := h.deriveOpenAIForwardAttemptBody(reqLog, attemptChannelBody, account, &passthroughFailoverState)
 		diag.Add("body_rewrite", rewriteStart)
-		shadow := h.gatewayService.BeginCandyShadow(c.Request.Context(), selection, scheduleDecision, apiKey.GroupID, reqModel, "responses", body, isPoolAttempt || videoRead || requireCompact, c.Request.UserAgent())
 		diag.Mark("forward")
 		var videoSlotErr error
 		result, err := func() (*service.OpenAIForwardResult, error) {
@@ -1119,7 +1118,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "server_error", videoSlotErr.Error(), streamStarted)
 			return
 		}
-		shadow.Finish(c, result, err)
 		if h.handleForwardRequestBodyMemoryOverload(c, err, streamStarted) {
 			return
 		}
@@ -1833,7 +1831,6 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		// 应用渠道模型映射到请求体；池请求按选中平台的渠道映射从 canonical body
 		// 派生本次 attempt 的 body：公开模型 → 选中平台渠道映射 → 账号 model_mapping。
 		forwardBody := mappedBodyForMessages(attemptPolicyMsg.Mapping.Mapped, attemptPolicyMsg.Mapping.MappedModel)
-		shadow := h.gatewayService.BeginCandyShadow(c.Request.Context(), selection, scheduleDecision, apiKey.GroupID, reqModel, "messages", nil, true, c.Request.UserAgent())
 		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
@@ -1849,7 +1846,6 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			}
 			return h.gatewayService.ForwardAsAnthropic(forwardCtx, c, account, forwardBody, promptCacheKey, defaultMappedModel)
 		}()
-		shadow.Finish(c, result, err)
 		var cyberBlockBodyMsg []byte
 		if service.GetOpsCyberPolicy(c) != nil {
 			cyberBlockBodyMsg = body
@@ -3824,7 +3820,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		var requestPayloadHash string
 		var turnStartsMu sync.Mutex
 		turnStarts := make(map[int]time.Time, 4)
-		var shadowTurns map[int]*service.CandyTurn
 		recordTurnStart := func(turn int, startedAt time.Time) {
 			if turn <= 0 || startedAt.IsZero() {
 				return
@@ -3833,24 +3828,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			turnStarts[turn] = startedAt
 			turnStartsMu.Unlock()
 		}
-		beginShadowTurn := func(turn int) {
-			if shadow := h.gatewayService.BeginCandyShadow(wsAttemptCtx, selection, scheduleDecision, apiKey.GroupID, reqModel, "ws", nil, false, c.Request.UserAgent()); shadow != nil {
-				turnStartsMu.Lock()
-				if shadowTurns == nil {
-					shadowTurns = make(map[int]*service.CandyTurn)
-				}
-				shadowTurns[turn] = shadow
-				turnStartsMu.Unlock()
-			}
-		}
-		getTurnStart := func(turn int) (time.Time, *service.CandyTurn) {
+		getTurnStart := func(turn int) time.Time {
 			turnStartsMu.Lock()
 			startedAt := turnStarts[turn]
-			shadow := shadowTurns[turn]
-			delete(shadowTurns, turn)
 			delete(turnStarts, turn)
 			turnStartsMu.Unlock()
-			return startedAt, shadow
+			return startedAt
 		}
 		// Passthrough rejects overlapping response.create frames, so one immutable
 		// turn-tagged slot preserves the exact mapping used for the in-flight request.
@@ -3867,7 +3850,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
 			return
 		}
-		beginShadowTurn(1)
 		hooks := &service.OpenAIWSIngressHooks{
 			ClientLifecycleContext:      clientLifecycleCtx,
 			InitialRequestModel:         reqModel,
@@ -3995,11 +3977,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				currentUserRelease = wrapReleaseOnDone(ctx, userReleaseFunc)
 				currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
-				beginShadowTurn(turn)
 				return checkSimpleModeTurnBilling(wsAttemptCtx)
 			},
 			AfterTurn: func(turn int, result *service.OpenAIForwardResult, turnErr error) {
-				turnStart, shadow := getTurnStart(turn)
+				turnStart := getTurnStart(turn)
 				cyberBlockBody := takeCyberTurnBody(turn)
 				// 每次 attempt 都清 cyber mark；failover 链结束前保留 recorded guard，
 				// 避免同一逻辑 turn 换号后重复落风控。CyberBlocked 必须在 submit 前
@@ -4018,7 +3999,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if result != nil {
 					turnUpstreamModel = strings.TrimSpace(result.UpstreamModel)
 				}
-				shadow.FinishWS(turnRequestedModel, result)
 				var turnMapping service.ChannelMappingResult
 				if snapshot := turnChannelMapping.Load(); snapshot != nil && snapshot.turn == turn {
 					turnMapping = snapshot.mapping

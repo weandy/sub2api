@@ -83,43 +83,6 @@ func TestContentModerationLogInputReadAuditsIDOnly(t *testing.T) {
 	require.NotContains(t, entry.Extra, "text")
 }
 
-func TestCandySimulationAuditOmitsProbeInput(t *testing.T) {
-	repo := &auditCaptureRepository{}
-	audit := service.NewAuditLogService(repo, nil)
-	audit.Start()
-	router := gin.New()
-	router.Use(gin.HandlerFunc(NewAuditLogMiddleware(audit)))
-	for path, method := range map[string]string{"/preview": "POST", "/diagnose": "POST", "/plan": "PUT"} {
-		url := "/api/v1/admin/candy/simulation" + path
-		router.Handle(method, url, func(c *gin.Context) { c.Status(200) })
-		body := bytes.NewBufferString(`{"key":"private-canary"}`)
-		request := httptest.NewRequest(method, url, body)
-		request.Header.Set("Content-Type", "application/json")
-		router.ServeHTTP(httptest.NewRecorder(), request)
-	}
-	audit.Stop()
-	require.Len(t, repo.logs, 3)
-	for _, entry := range repo.logs {
-		require.Equal(t, "<credential-bearing body omitted>", entry.RequestBody)
-	}
-}
-
-func TestCandyObservationAuditOmitsRawSamples(t *testing.T) {
-	repo := &auditCaptureRepository{}
-	audit := service.NewAuditLogService(repo, nil)
-	audit.Start()
-	router := gin.New()
-	router.Use(gin.HandlerFunc(NewAuditLogMiddleware(audit)))
-	router.POST("/api/v1/admin/candy/accounts/:id/observations", func(c *gin.Context) { c.Status(200) })
-	body := bytes.NewBufferString(`{"samples":[{"text":"private-canary"}]}`)
-	request := httptest.NewRequest("POST", "/api/v1/admin/candy/accounts/5/observations", body)
-	request.Header.Set("Content-Type", "application/json")
-	router.ServeHTTP(httptest.NewRecorder(), request)
-	audit.Stop()
-	require.Len(t, repo.logs, 1)
-	require.Equal(t, "<credential-bearing body omitted>", repo.logs[0].RequestBody)
-}
-
 func TestAdminNotificationsAuditReadsAndOmitWriteBodies(t *testing.T) {
 	repo := &auditCaptureRepository{}
 	audit := service.NewAuditLogService(repo, nil)
