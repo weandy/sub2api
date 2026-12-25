@@ -22,6 +22,9 @@ LINK_TABLE = """CREATE TABLE IF NOT EXISTS socket_samples (
     start_ms INTEGER, end_ms INTEGER, peer BLOB, instance BLOB, received INTEGER,
     queue INTEGER, allocated INTEGER, capacity INTEGER, rtt_us INTEGER, variation_us INTEGER,
     retrans INTEGER, ooo INTEGER, PRIMARY KEY(start_ms,instance))"""
+HEALTH_TABLE = """CREATE TABLE IF NOT EXISTS sample_health (
+    at_ms INTEGER PRIMARY KEY, capture_ms INTEGER, elapsed_ms INTEGER, sockets INTEGER,
+    truncated INTEGER, saved INTEGER, oldest_ms INTEGER, failed INTEGER, discarded INTEGER)"""
 
 
 def packed(endpoint):
@@ -46,16 +49,24 @@ def socket_sample(line, cookie, counts, key):
                 round(float(rtt[1])*1000), round(float(rtt[2])*1000), counts[1], counts[3])
 
 
-def save_samples(db, start, end, rows, *, prune=True):
+def save_samples(db, start, end, rows, *, prune=True, observed=None, failed=False):
     with db:
         if prune:
             db.execute("DELETE FROM socket_samples WHERE start_ms<?", (start - 3*3600_000,))
             # Prune once a minute. At most 512 new points per tick.
             db.execute("""DELETE FROM socket_samples WHERE start_ms <=
                 (SELECT start_ms FROM socket_samples ORDER BY start_ms DESC LIMIT 1 OFFSET 300000)""")
-        if 0 <= end - start <= 250:
+        discarded = not 0 <= end - start <= 250
+        if not discarded:
             db.executemany("INSERT OR IGNORE INTO socket_samples VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                            ((start, end, *row) for row in rows))
+        if observed is not None:
+            if prune:
+                db.execute("DELETE FROM sample_health WHERE at_ms<?", (start - 86400_000,))
+            oldest = db.execute("SELECT min(start_ms) FROM socket_samples").fetchone()[0]
+            db.execute("INSERT OR REPLACE INTO sample_health VALUES (?,?,?,?,?,?,?,?,?)",
+                       (start, end-start, time.time_ns()//1_000_000-start, observed, max(0, observed-512),
+                        0 if discarded else len(rows), oldest, failed, discarded))
 
 
 def peer_ranges(config):
@@ -101,8 +112,9 @@ def parse_socket(line, ranges):
     return cookie[1], (peer, counts)
 
 
-def sockets(lines, ranges, key=None, samples=None):
+def sockets(lines, ranges, key=None, samples=None, batch=0):
     result, seen = {}, set()
+    candidates = {}
     for line in lines:
         try:
             cookie, values = parse_socket(line, ranges)
@@ -113,16 +125,22 @@ def sockets(lines, ranges, key=None, samples=None):
             continue
         seen.add(cookie)
         result[cookie] = values
-        if key and samples is not None and len(samples) < 512:
+        if key and samples is not None:
+            candidates[cookie] = line
+    if candidates:
+        # Hold each slice for multiple ticks to preserve adjacent pairs,
+        # rotate by half a slice so even a stable ss ordering is covered.
+        cookies = sorted(result)
+        if len(cookies) > 512:
+            first = (batch * 256) % len(cookies)
+            cookies = (cookies[first:] + cookies[:first])[:512]
+        for cookie in cookies:
             try:
-                row = socket_sample(line, cookie, values[1], key)
+                row = socket_sample(candidates[cookie], cookie, result[cookie][1], key)
                 if row:
                     samples[cookie] = row
             except (ValueError, OverflowError):
                 continue
-    if samples is not None:
-        for cookie in samples.keys() - result.keys():
-            del samples[cookie]
     if len(result) < len(lines):
         print("TCP skipped sockets:", len(lines) - len(result), "of", len(lines), file=sys.stderr)
         if not result:
@@ -153,10 +171,9 @@ def publish(db, minute, totals):
                         row["retrans_out"], row["data_in"], row["ooo_in"]))
 
 
-def sample(ranges, key=None, samples=None):
-    output = subprocess.check_output(["ss", "-HntiemO" if key else "-HntieO", "state", "established", "sport = :443"],
-                                     text=True, timeout=3, stderr=subprocess.DEVNULL)
-    return sockets(output.splitlines(), ranges, key, samples)
+def capture(key):
+    return subprocess.check_output(["ss", "-HntiemO" if key else "-HntieO", "state", "established", "sport = :443"],
+                                   text=True, timeout=3, stderr=subprocess.DEVNULL)
 
 
 def main():
@@ -169,21 +186,24 @@ def main():
     if key is not None and len(key) != 32:
         raise ValueError("invalid link credential")
     db.execute(LINK_TABLE)
+    db.execute(HEALTH_TABLE)
     db.execute("CREATE INDEX IF NOT EXISTS by_peer ON socket_samples(peer,start_ms)")
     previous = None
     minute = None
     totals = {}
+    last_prune = None
     while True:
         started = time.monotonic()
+        samples = {}
+        start = time.time_ns() // 1_000_000
+        end = None
         try:
-            samples = {}
-            start = time.time_ns() // 1_000_000
-            current = sample(ranges, key, samples)
-            if key or minute != start // 60000 * 60:
-                save_samples(db, start, time.time_ns() // 1_000_000, samples.values(),
-                             prune=minute != start // 60000 * 60)
+            output = capture(key)
+            end = time.time_ns() // 1_000_000
+            current = sockets(output.splitlines(), ranges, key, samples, start // 5000)
         except (ValueError, IndexError, subprocess.SubprocessError, OSError):
             previous = None
+            samples.clear()
             print("TCP sample unavailable", file=sys.stderr)
         else:
             now = int(time.time()) // 60 * 60
@@ -195,6 +215,11 @@ def main():
                 for peer, values in deltas(previous, current).items():
                     totals.setdefault(peer, Counter()).update(values)
             previous = current
+        if key or last_prune != start // 60000:
+            save_samples(db, start, end or time.time_ns() // 1_000_000, samples.values(),
+                         prune=last_prune != start // 60000, observed=len(previous or {}) if key else None,
+                         failed=previous is None)
+            last_prune = start // 60000
         time.sleep(max(0, (1 if key else INTERVAL) - (time.monotonic() - started)))
 
 

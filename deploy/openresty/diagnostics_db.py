@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from listener_tcp import PEERS, TABLE
-from upload_links import insert_link, link_tags, read_listener
+from upload_links import insert_link, link_tags, merge_detail, read_listener
 from upload_summary import LARGE, ROUTES, ingress_id, once, records, resolve_join
 
 SIZES = {"unknown", "0", "0-1MB", "1-5MB", "5-10MB", *LARGE}
@@ -427,10 +427,10 @@ def verify_overlap(db, output, cutoff):
                                      (token,)).fetchone()
                 if not current or current[:3] != (at, conn, exit_tag) or (detail and not current[3]):
                     raise ValueError("incomplete upload link overlap")
-                # Short-lived TCP samples may have expired between publications.
-                # Keep the first sampled window, but allow a missing one to fill in.
-                if detail and "tcp" in json.loads(detail):
-                    db.execute("UPDATE upload_links SET detail=? WHERE event_tag=?", (detail, token))
+                if detail:
+                    merged = merge_detail(detail, current[3])
+                    if merged != current[3]:
+                        db.execute("UPDATE upload_links SET detail=? WHERE event_tag=?", (merged, token))
         if has_workloads(old):
             for prior in old.execute("SELECT * FROM workloads WHERE at>=?", (cutoff,)):
                 current = db.execute("SELECT * FROM workloads WHERE event_tag=?", (prior[1],)).fetchone()

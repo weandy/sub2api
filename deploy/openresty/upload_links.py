@@ -68,9 +68,13 @@ def summarize(points):
     return result
 
 
-def correlate(listener, peer, detail):
+def correlate(listener, peer, detail, token=None, ingress_end=None):
     start = detail.pop("start")
     end = start + detail.pop("length")
+    if ingress_end is not None:
+        # The access-log timestamp is rounded down to whole seconds. On an
+        # early disconnect never use points after the ingress went away.
+        end = min(end, ingress_end * 1000)
     detail["coverage"] = "unavailable"
     if not peer or listener is None:
         return
@@ -86,12 +90,15 @@ def correlate(listener, peer, detail):
     if not rows:
         detail["coverage"] = "no_sample"
         return
-    if (len(rows) > 10800 or any(p[2] != rows[0][2] or not all(map(numeric, (*p[:2], *p[3:])))
+    if (len(rows) > 10800 or any(not isinstance(p[2], bytes) or p[2] != rows[0][2] or not all(map(numeric, (*p[:2], *p[3:])))
                                 or not 0 <= p[1]-p[0] <= 250 for p in rows)
             or any(b[i] < a[i] for a, b in zip(rows, rows[1:]) for i in (3, 9, 10))):
         detail["coverage"] = "ambiguous"
         return
     detail["tcp"] = summarize(rows)
+    if token:
+        # Compare across refreshes without retaining a reusable instance ID.
+        detail["instance_check"] = hmac.digest(token, rows[0][2], "sha256").hex()
     detail["coverage"] = "sampled" if detail["tcp"]["covered_ms"] else "point_only"
     for stall in detail["stalls"]:
         left = start + stall["offset_ms"]
@@ -99,6 +106,26 @@ def correlate(listener, peer, detail):
         tcp = summarize([p for p in rows if left < p[0] and p[1] <= right])
         if tcp:
             stall["tcp"] = tcp
+
+
+def merge_detail(previous, current):
+    old, new = json.loads(previous), json.loads(current)
+    if old["coverage"] == "ambiguous":
+        return previous
+    if new["coverage"] == "ambiguous":
+        return current
+    if ("instance_check" in old and "instance_check" in new and
+            old["instance_check"] != new["instance_check"]):
+        new["coverage"] = "ambiguous"
+        new.pop("instance_check")
+        new.pop("tcp", None)
+        for stall in new["stalls"]:
+            stall.pop("tcp", None)
+        return json.dumps(new, separators=(",", ":"))
+    def quality(d):
+        tcp = d.get("tcp", {})
+        return tcp.get("covered_ms", 0), tcp.get("samples", 0)
+    return previous if quality(old) > quality(new) else current
 
 
 @contextmanager
@@ -124,7 +151,7 @@ def insert_link(db, listener, token, at, tags, diag, network):
     detail = timeline(diag) if diag else None
     if detail:
         detail.update(shared_possible=network[1] == "HTTP/2.0", path=network[0], reuse=network[4])
-        correlate(listener, peer, detail)
+        correlate(listener, peer, detail, token, at)
     if tags or detail:
         db.execute("INSERT INTO upload_links VALUES (?,?,?,?,?)",
                    (at, token, connection, exit_key, json.dumps(detail, separators=(",", ":")) if detail else None))

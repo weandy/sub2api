@@ -156,3 +156,7 @@ set_by_lua_file $sub2api_diag_link /只读路径/diagnostics-link.lua /只读路
 - `requests[].upload_link` 记录声明或实收超过 10,000,000 字节的前 32 次相邻正读取间隔（至少 1 秒）。offset_ms 相对开始读包，at_bytes 为停顿前累计字节，omitted 为省略数。前后速度按相邻连续读取段计算，排除首读字节、跨停顿间隔与 EOF 等待。durations_near_5s 与 periods_near_5s 分别统计持续时间、相邻开始间距落在 4500～5500 ms 的次数，仅覆盖所列事件。
 - tcp 汇总整个读取窗口及各次停顿内完整落入的采样。sampled 表示至少一对间距不超过 1500 ms 的有效点，covered_ms 表示实际采样跨度。point_only 只有离散点，no_sample 表示窗口内无点，ambiguous 表示冲突或回退，unavailable 表示缺少关联条件。queue_max 为内核接收队列峰值，allocated_max、capacity_max 为接收内存占用与上限的独立峰值。received 是采样段内 TCP 收字节增量。高队列提示需检查读取背压，零队列也可能漏掉短时堆积。HTTP/2 可能有共享流，所有指标反映直连对端。
 - `users.exit_profiles` 按出口、路径、节点、声明大小、协议及复用状态分组，入口 200 且能关联用户和连接的请求进入分母。p50_MBps 为十进制 MB/s。timelines 为可观测大请求数，stalled 为其中有停顿的请求数。connection_reads 提供最近 100 条有时间线的同用户成功记录。编号仅在本次查询内有效，unknown 表示出口未知。
+
+出口对照最多使用最近 20,000 条符合条件的记录，超出时返回 exit_profiles_truncated。tcp_sampled 统计读取窗口出现有效采样对的请求数，stalls_sampled 统计有有效采样对的停顿次数，covered_stall_ms / listed_stall_ms 表示已列停顿的时间覆盖率。入口结束时刻保守向下取整至秒。出现异常计数或连接冲突后保留 ambiguous，整条请求与各停顿均撤销 TCP 归因。
+
+连接数超过 512 时按 socket 标识排序，每五秒轮移 256 个位置。负载高时保留时长会缩短。监听库 sample_health 保留一天，capture_ms 仅计 ss 耗时，超过 250 ms 整批跳过并标记 discarded，elapsed_ms 包括解析与入库准备。sockets、truncated、saved、failed、oldest_ms 依次表示可解析总数、轮换跳过数、保存点数、采样失败标记和最早保留时间。长流结束时采样可能已过期。

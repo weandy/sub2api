@@ -11,11 +11,53 @@ from pathlib import Path
 from unittest.mock import patch
 
 from diagnostics_db import SCHEMA, build, carry_history, import_listener, main, metrics, records, speed_band, tag, verify_overlap
-from listener_tcp import LINK_TABLE, TABLE, check_support, deltas, peer_ranges, publish, save_samples, sockets
-from upload_links import correlate, link_tags, timeline
+from listener_tcp import HEALTH_TABLE, LINK_TABLE, TABLE, check_support, deltas, peer_ranges, publish, save_samples, sockets
+from upload_links import correlate, link_tags, merge_detail, timeline
 
 
 class SnapshotTest(unittest.TestCase):
+    def test_rotation_and_discard_metrics(self):
+        lines = [f"42 0 192.0.2.1:443 198.51.100.1:{i+1} sk:{i:x} skmem:(r80,rb100,t0) "
+                 "rtt:1.2/0.6 bytes_received:1234" for i in range(700)]
+        a, b = {}, {}
+        sockets(lines, [], b"x"*32, a, 0)
+        sockets(lines[::-1], [], b"x"*32, b, 1)
+        self.assertEqual(len(a.keys() | b.keys()), 700)
+        self.assertEqual(len(a), 512)
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute(LINK_TABLE)
+            db.execute(HEALTH_TABLE)
+            save_samples(db, 1000, 1251, a.values(), observed=700)
+            save_samples(db, 2000, 2100, b.values(), observed=700)
+            self.assertEqual(db.execute("SELECT truncated,saved,discarded,oldest_ms FROM sample_health "
+                                        "ORDER BY at_ms").fetchall(), [(188, 0, 1, None), (188, 512, 0, 2000)])
+
+    def test_conflict_survives_expiry_and_refresh_cutoff(self):
+        def observed(mode, check):
+            return json.dumps(dict(coverage=mode, instance_check=check, stalls=[dict(tcp={})],
+                                   tcp=dict(covered_ms=1000 if mode == "sampled" else 0, samples=2)))
+        one, pair = observed("point_only", "a"), observed("sampled", "a")
+        conflict = json.dumps(dict(coverage="ambiguous", stalls=[{}]))
+        self.assertEqual(merge_detail(one, pair), pair)
+        self.assertEqual(merge_detail(pair, conflict), conflict)
+        self.assertEqual(merge_detail(conflict, pair), conflict)
+        rejected = json.loads(merge_detail(pair, observed("sampled", "b")))
+        self.assertEqual(rejected, json.loads(conflict))
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path(root) / "old.sqlite"
+            for until, detail in [(200, conflict), (4200, pair), (4800, None)]:
+                new = Path(root) / "new.sqlite"
+                with closing(sqlite3.connect(new)) as db:
+                    db.executescript(SCHEMA)
+                    _, cutoff, salt = carry_history(db, previous, 0, until)
+                    if detail:
+                        db.execute("INSERT INTO upload_links VALUES (100,1,NULL,NULL,?)", (detail,))
+                    verify_overlap(db, previous, cutoff)
+                    self.assertEqual(db.execute("SELECT detail FROM upload_links").fetchone()[0], conflict)
+                    db.execute("INSERT INTO metadata VALUES (0,?,?,0)", (until, salt))
+                    db.commit()
+                new.replace(previous)
+
     def test_link_socket_identity_and_read_boundaries(self):
         line = ("42 0 192.0.2.1:443 [::ffff:198.51.100.1]:1200 sk:abc skmem:(r80,rb100,t0) "
                 "rtt:1.2/0.6 bytes_received:1234 retrans:0/2 rcv_ooopack:1")

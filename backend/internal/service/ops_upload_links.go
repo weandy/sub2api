@@ -59,6 +59,9 @@ type exitProfile struct {
 	Timelines         int      `json:"timelines"`
 	Stalled           int      `json:"stalled"`
 	TCPSampled        int      `json:"tcp_sampled"`
+	StallsSampled     int      `json:"stalls_sampled"`
+	StallMS           int64    `json:"listed_stall_ms"`
+	CoveredStallMS    int64    `json:"covered_stall_ms"`
 	Connections       int      `json:"connections"`
 	speeds, durations []float64
 }
@@ -86,12 +89,13 @@ func addExitProfiles(ctx context.Context, conn *sql.Conn, result *DiagnosticsRes
 	if err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='upload_links')").Scan(&available); err != nil || !available {
 		return err
 	}
+	const maxReads = 20000
 	rows, err := conn.QueryContext(ctx, `SELECT l.exit_tag,l.connection_tag,n.path,coalesce(nullif(n.edge,''),'unmarked'),
         n.size,n.protocol,n.reuse,u.read_ms,u.kbps,l.detail FROM uploads u
         JOIN upload_links l ON l.event_tag=u.event_tag AND l.at=u.at
         JOIN network n ON n.event_tag=u.event_tag AND n.at=u.at
         WHERE u.user_tag=? AND u.at>=? AND u.at<? AND l.connection_tag IS NOT NULL
-        ORDER BY u.at DESC,u.rowid DESC`, target, result.Start, result.End)
+        ORDER BY u.at DESC,u.rowid DESC LIMIT ?`, target, result.Start, result.End, maxReads+1)
 	if err != nil {
 		return err
 	}
@@ -105,7 +109,14 @@ func addExitProfiles(ctx context.Context, conn *sql.Conn, result *DiagnosticsRes
 	seen := map[membership]bool{}
 	var profiles []*exitProfile
 	var recent []connectionRead
+	data := result.Data.(map[string]any)
+	total := 0
 	for rows.Next() {
+		if total == maxReads {
+			data["exit_profiles_truncated"] = true
+			break
+		}
+		total++
 		var d exitDimensions
 		var exit, connection, detail []byte
 		var ms, speed *int64
@@ -148,6 +159,13 @@ func addExitProfiles(ctx context.Context, conn *sql.Conn, result *DiagnosticsRes
 		if o.Coverage == "sampled" {
 			g.TCPSampled++
 		}
+		for _, s := range o.Stalls {
+			g.StallMS += s.DurationMS
+			if s.TCP != nil && s.TCP.CoveredMS > 0 {
+				g.StallsSampled++
+				g.CoveredStallMS += s.TCP.CoveredMS
+			}
+		}
 		if len(recent) < 100 {
 			recent = append(recent, connectionRead{d, id, ms, speed, stalls, o.Coverage})
 		}
@@ -162,7 +180,6 @@ func addExitProfiles(ctx context.Context, conn *sql.Conn, result *DiagnosticsRes
 			g.Speed, g.ReadMS = &speed, &ms
 		}
 	}
-	data := result.Data.(map[string]any)
 	if len(profiles) > 0 {
 		data["exit_profiles"] = profiles
 	}
