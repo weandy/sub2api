@@ -71,18 +71,19 @@ func (m *uploadMetrics) decode(raw []byte) error {
 }
 
 type uploadTotals struct {
-	Requests   int                 `json:"requests"`
-	Success    int                 `json:"success"`
-	Matched    int                 `json:"matched"`
-	Complete   int                 `json:"complete"`
-	Incomplete int                 `json:"incomplete"`
-	Timed      int                 `json:"timed"`
-	Slow30     int                 `json:"ge_30s"`
-	Slow60     int                 `json:"ge_60s"`
-	Slow120    int                 `json:"ge_120s"`
-	Stalled    int                 `json:"gap_ge_5s"`
-	Upload     *uploadDistribution `json:"upload,omitempty"`
-	Profiles   []uploadProfile     `json:"profiles,omitempty"`
+	Requests        int                 `json:"requests"`
+	Success         int                 `json:"success"`
+	Matched         int                 `json:"matched"`
+	Complete        int                 `json:"complete"`
+	Incomplete      int                 `json:"incomplete"`
+	Timed           int                 `json:"timed"`
+	Slow30          int                 `json:"ge_30s"`
+	Slow60          int                 `json:"ge_60s"`
+	Slow120         int                 `json:"ge_120s"`
+	Stalled         int                 `json:"gap_ge_5s"`
+	Upload          *uploadDistribution `json:"upload,omitempty"`
+	Profiles        []uploadProfile     `json:"profiles,omitempty"`
+	NetworkProfiles []networkProfile    `json:"network_profiles,omitempty"`
 }
 
 // Only counts leave the aggregation. Unknown users contribute to the request
@@ -363,6 +364,9 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 	result.Data, err = projectDiagnostics(rows, view, result.Data, restricted)
 	if err == nil && !result.Outside && (view == "users" || view == "edges" || view == "overview") {
 		err = addUploadProfiles(ctx, conn, &result, view, targetTag)
+		if err == nil {
+			err = addNetworkDiagnostics(ctx, conn, &result, view, targetTag)
+		}
 		if err == nil && view == "overview" {
 			err = addLifecycle(ctx, conn, &result, restricted)
 		}

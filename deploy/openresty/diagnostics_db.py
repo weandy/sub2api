@@ -13,13 +13,17 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from listener_tcp import PEERS, TABLE
 from upload_summary import LARGE, ROUTES, ingress_id, once, records, resolve_join
 
 SIZES = {"unknown", "0", "0-1MB", "1-5MB", "5-10MB", *LARGE}
 CATEGORIES = ("instructions", "text", "inline_image", "inline_file", "reference",
               "tool_schema", "tool_call", "tool_result", "reasoning", "other")
 SHAPE_SIZES = {"0", "0-1KB", "1-16KB", "16-256KB", "256KB-1MB", *SIZES}
-SCHEMA = """
+SCHEMA = TABLE + """;
+CREATE TABLE network (at INTEGER, event_tag BLOB PRIMARY KEY, path TEXT, edge TEXT, size TEXT,
+                      status INTEGER, protocol TEXT, rtt TEXT, rttvar TEXT, reuse TEXT);
+CREATE INDEX network_by_time ON network(at);
 CREATE TABLE metadata (start INTEGER, until INTEGER, salt BLOB, parse_errors INTEGER);
 CREATE TABLE traffic (at INTEGER, size TEXT, requests INTEGER, PRIMARY KEY(at,size));
 CREATE TABLE lifecycle (at INTEGER, event_tag BLOB PRIMARY KEY, status INTEGER, app_status INTEGER, data TEXT);
@@ -96,7 +100,20 @@ def transport(event):
     rtt = event.get("peer_rtt")
     return dict(protocol=protocol if protocol in ("HTTP/1.0", "HTTP/1.1", "HTTP/2.0", "HTTP/3.0") else "unknown",
                 peer_rtt=rtt if rtt in ("lt10", "10-50", "50-100", "100-200", "ge200") else "unknown",
-                generation="v1" if event.get("ingress_generation") == "v1" else "unknown")
+                generation=event["ingress_generation"] if event.get("ingress_generation") in ("v1", "v2") else "unknown")
+
+
+def network_fields(event):
+    path = event.get("peer_path")
+    if event.get("ingress_generation") != "v2" or path not in ("cloudflare", "proxy", "direct", "unverified"):
+        return None
+    peer = transport(event)
+    variation, reuse = event.get("peer_rttvar"), event.get("connection_use")
+    if peer["protocol"] not in ("HTTP/1.0", "HTTP/1.1", "HTTP/2.0"):
+        variation, reuse, peer["peer_rtt"] = None, None, "unknown"
+    return (path, peer["protocol"], peer["peer_rtt"],
+            variation if variation in ("lt5", "5-20", "20-50", "ge50") else "unknown",
+            reuse if reuse in ("first", "reused") else "unknown")
 
 
 def metrics(diag, peer=None):
@@ -246,7 +263,7 @@ def build(db, app_events, edge_events, salt, cutoff):
 
     if first_compact is not None:
         db.execute("UPDATE upload_window SET compact_since=coalesce(compact_since,?)", (first_compact,))
-    traffic, joins = Counter(), Counter()
+    traffic, joins, identities = Counter(), Counter(), Counter()
     pending = []
     for event in edge_events:
         proxy = ingress_id(event)
@@ -262,18 +279,25 @@ def build(db, app_events, edge_events, salt, cutoff):
             traffic[at, size] += 1
         if key:
             joins[key] += 1
-        if size in LARGE or key in diagnostics or (key and at >= cutoff):
+        network = network_fields(event) if at >= cutoff else None
+        if size in LARGE or key in diagnostics or (key and at >= cutoff) or network:
             node = event.get("edge") or ""
+            if event.get("ingress_generation") == "v2" and event.get("peer_path") != "cloudflare":
+                node = ""
             identity = event.get("join_id") or ("proxy:" + proxy if proxy else None)
+            identities[identity] += 1
             pending.append((key, proxy, identity, at, node if re.fullmatch("[A-Z]{3}", node) else "", status, size,
-                            transport(event) if key in diagnostics else None))
+                            transport(event) if key in diagnostics else None, network))
 
     db.executemany("INSERT INTO traffic VALUES (?,?,?)",
                    ((at, size, n) for (at, size), n in traffic.items()))
-    for key, proxy, identity, at, edge, status, size, peer in pending:
+    for key, proxy, identity, at, edge, status, size, peer, network in pending:
         if proxy and proxy_counts[proxy] != 1:
             key = None
         token = hmac.digest(salt, ("ingress:" + identity).encode(), hashlib.sha256) if identity else None
+        if network and token and identities[identity] == 1 and (not proxy or proxy_counts[proxy] == 1):
+            db.execute("INSERT INTO network VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (at, token, network[0], edge, size, status, *network[1:]))
         user = users.get(key)
         eligible = at >= cutoff and key and joins[key] == 1 and app_counts[key] <= 1
         if eligible and key in summaries:
@@ -342,6 +366,27 @@ def has_workloads(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workloads'").fetchone() is not None
 
 
+def has_table(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def import_listener(db, source, since, end):
+    if not source or not source.is_file():
+        return
+    # Read only finalized minutes. Keep prior samples through sampler outages.
+    try:
+        with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as listener:
+            listener.execute("PRAGMA trusted_schema=OFF")
+            rows = listener.execute("SELECT * FROM listener_tcp WHERE at>=? AND at+60<=?", (since, end)).fetchall()
+    except sqlite3.DatabaseError:
+        print("listener TCP samples unavailable")
+        return
+    for row in rows:
+        if (len(row) == 8 and row[1] in PEERS and
+                all(type(v) is int and 0 <= v < 2**48 for v in (row[0], *row[2:])) and row[0] % 60 == 0):
+            db.execute("INSERT OR IGNORE INTO listener_tcp VALUES (?,?,?,?,?,?,?,?)", row)
+
+
 def verify_overlap(db, output, cutoff):
     if not output.exists():
         return
@@ -365,6 +410,10 @@ def verify_overlap(db, output, cutoff):
                 current = db.execute("SELECT at,status,app_status,data FROM lifecycle WHERE event_tag=?", (token,)).fetchone()
                 if not current or list(current) != prior:
                     raise ValueError("incomplete lifecycle log overlap")
+        if has_table(old, "network"):
+            for prior in old.execute("SELECT * FROM network WHERE at>=?", (cutoff,)):
+                if db.execute("SELECT * FROM network WHERE event_tag=?", (prior[1],)).fetchone() != prior:
+                    raise ValueError("incomplete network log overlap")
         if has_workloads(old):
             for prior in old.execute("SELECT * FROM workloads WHERE at>=?", (cutoff,)):
                 current = db.execute("SELECT * FROM workloads WHERE event_tag=?", (prior[1],)).fetchone()
@@ -430,6 +479,9 @@ def carry_history(db, output, start, end, *, rebuild=False):
         if until <= start:
             return start, start, secrets.token_bytes(32)
         since = max(since, start)
+        if has_table(old, "listener_tcp"):
+            db.executemany("INSERT INTO listener_tcp VALUES (?,?,?,?,?,?,?,?)",
+                           old.execute("SELECT * FROM listener_tcp WHERE at>=?", (since,)))
         available = large_columns(old)
         db.execute("UPDATE upload_window SET since=?", (since,))
         if rebuild or "event_tag" not in available:
@@ -438,6 +490,9 @@ def carry_history(db, output, start, end, *, rebuild=False):
             return since, since, salt
         cutoff = max(since, until - 3600)
         window = (since, cutoff)
+        if has_table(old, "network"):
+            db.executemany("INSERT INTO network VALUES (?,?,?,?,?,?,?,?,?,?)",
+                           old.execute("SELECT * FROM network WHERE at>=? AND at<?", window))
         if has_workloads(old):
             db.executemany("INSERT INTO workloads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            old.execute("SELECT * FROM workloads WHERE at>=? AND at<?", window))
@@ -476,6 +531,7 @@ def main():
     parser.add_argument("--edge-log", type=Path, required=True)
     parser.add_argument("--since", type=datetime.fromisoformat, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--tcp-db", type=Path)
     parser.add_argument("--rebuild", action="store_true", help="Re-read retained logs and verify the entire previous window")
     args = parser.parse_args()
     if not args.since.tzinfo or not (args.app_dir / "sub2api.log").is_file() or not args.edge_log.is_file():
@@ -503,6 +559,7 @@ def main():
             if sum(errors.values()) > max(5, count // 20) or (not count and errors):
                 raise ValueError("excessive log parsing errors")
             verify_overlap(db, args.output, cutoff)
+            import_listener(db, args.tcp_db, since, int(end.timestamp()))
             db.execute("INSERT INTO metadata VALUES (?,?,?,?)",
                        (since, int(end.timestamp()), salt, sum(errors.values())))
         owner = (args.app_dir / "sub2api.log").stat()

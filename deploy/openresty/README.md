@@ -128,3 +128,13 @@ python3 -B -E -s diagnostics_db.py \
 - 自首笔正读取起，以满一秒后的下一笔正读取关闭窗口，按窗口均速严格低于 500,000 B/s 累计 `slow_ms`，并保留最长连续时长 `longest_slow_ms`。分母 `measured_ms` 只含已关闭窗口。中途停顿可能计入低速，结合相邻正读取间隔桶（50、100、250、1000 ms 为左闭边界）判断。首数据等待和最后等待单列。
 - `peer_rtt` 为 OpenResty 在记日志时从 TCP_INFO 取得的直连对端平滑 RTT 桶，单位毫秒。复用连接时多个请求共享这个观测，只能作为回源侧线索。用户到边缘的耗时仍未知。
 - 上游负载复用转发结果和已有 HTTP 追踪，成功路径仅记录固定枚举和 Token 桶。入口、应用、上游均须为 200，要求唯一访问日志、发送账户核对、一次 HTTP 发送及一次连接、可测等头时间、正输入用量、完整终态且未检测到断开。剔除估算、切换重试、多轮、WS 与返回模型冲突。缓存读取比例以含缓存的总输入为分母，显式零与缺失分开。
+
+## v2 入口与 TCP 观测
+
+需要 HTTP realip 模块和 Linux TCP_INFO。以 `$realip_remote_addr` 匹配 Cloudflare [IPv4](https://www.cloudflare.com/ips-v4) 和 [IPv6](https://www.cloudflare.com/ips-v6) 清单，只有命中才接受 CF-Ray 的节点提示。定期核对网段。在同一 geo 块中可将经过核实的其他代理专属网段标成 `proxy`。其余对端携带转发声明时归入 `unverified`，无声明归入 `direct`。后者仍可能经由 VPN 或透明代理。旧记录保留原始分组，缺少 v2 观测时不推断路径。
+
+入口日志在请求结束时记录 RTT、RTT 变化量（毫秒，分界为 5、20、50）和连接请求数分桶（1 为 first，更多为 reused）。HTTP/2 并发流共享连接，计数反映日志时刻。HTTP/3 和缺测值按 unknown 处理。快照 `network` 按唯一入口关联，包含可识别的断开请求。用户上传基线另要求入口成功和可信用户关联。
+
+可选的独立采样器要求与 OpenResty 共用网络命名空间，且 Linux 内核与 iproute2 支持 ss 的 sk、TCP_INFO、retrans 和 rcv_ooopack。将 `listener_tcp.py` 与同版 `diagnostics-http.conf` 以 root 所有、只读方式安装到 `/opt/sub2api-listener/`，安装同目录提供的 systemd 单元并执行 `systemctl daemon-reload`、`systemctl enable --now sub2api-listener-tcp.service`。更新网段时同步两份配置并重启采样器。快照任务增加 `--tcp-db /var/lib/sub2api-listener/samples.sqlite`，确保任务可读。停用时先移除该参数，再停用单元。
+
+每 5 秒观察主机全部站点 443 端口的已建立 TCP 连接，只对相邻两次都存在、计数单调的同一内核 socket cookie 求差。地址和 cookie 仅用于内存匹配。按后一次采样所在分钟累计，保留约七天。只覆盖两次采样间可见的部分，短连接、首尾区间、采样失败和重启会造成漏计。没有 HTTP 请求头时，采样器将其余对端统称 other。服务端发包重传和入站乱序用于观察同一时间窗口的网络状况，无法据此判断单个用户上传丢包。

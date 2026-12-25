@@ -10,10 +10,64 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from diagnostics_db import SCHEMA, build, carry_history, main, metrics, records, speed_band, tag, verify_overlap
+from diagnostics_db import SCHEMA, build, carry_history, import_listener, main, metrics, records, speed_band, tag, verify_overlap
+from listener_tcp import TABLE, deltas, peer_ranges, publish, sockets
 
 
 class SnapshotTest(unittest.TestCase):
+    def test_network_overlap_and_whitelist(self):
+        edge = dict(ingress_generation="v2", peer_path="direct", edge="HKG", protocol="HTTP/2.0",
+                    peer_rtt="lt10", peer_rttvar="5-20", connection_use="reused", content_length="10-20MB",
+                    status=200, _at=100, join_id="a")
+        edges = [edge, dict(edge, _at=102, join_id="", ingress_id="1" * 32, status=499, peer_path="cloudflare",
+                            peer_rttvar="sensitive", connection_use="sensitive"),
+                 dict(edge, join_id="b", ingress_generation="v1"), dict(edge, join_id="c", peer_path="sensitive"),
+                 dict(edge, join_id="d", protocol="HTTP/3.0"), dict(edge, join_id="e"), dict(edge, join_id="e")]
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path(root) / "old.sqlite"
+            with closing(sqlite3.connect(previous)) as db:
+                db.executescript(SCHEMA)
+                build(db, [], edges, b"salt", 0)
+                rows = db.execute("SELECT path,edge,status,rtt,rttvar,reuse FROM network ORDER BY rowid").fetchall()
+                self.assertEqual(rows, [("direct", "", 200, "lt10", "5-20", "reused"),
+                                        ("cloudflare", "HKG", 499, "lt10", "unknown", "unknown"),
+                                        ("direct", "", 200, "unknown", "unknown", "unknown")])
+                db.execute("INSERT INTO metadata VALUES (0,3701,?,0)", (b"salt",))
+                db.commit()
+            with closing(sqlite3.connect(":memory:")) as db:
+                db.executescript(SCHEMA)
+                _, cutoff, salt = carry_history(db, previous, 0, 4000)
+                self.assertEqual(db.execute("SELECT count(*) FROM network").fetchone()[0], 2)
+                build(db, [], edges, salt, cutoff)
+                verify_overlap(db, previous, cutoff)
+                db.execute("UPDATE network SET rttvar='lt5' WHERE at=102")
+                with self.assertRaisesRegex(ValueError, "incomplete network"):
+                    verify_overlap(db, previous, cutoff)
+
+    def test_listener_deltas_and_closed_minutes(self):
+        rules = peer_ranges(Path(__file__).with_name("diagnostics-http.conf").read_text() + "\n192.0.2.0/24 proxy;")
+        line = "0 0 [::]:443 [::ffff:192.0.2.1]:101 sk:abc rtt:1/2 data_segs_in:8 retrans:0/3"
+        a = sockets([line], rules)
+        b = sockets([line.replace("0/3", "1/5") + " rcv_ooopack:4", line.replace("abc", "def")], rules)
+        self.assertEqual(deltas(b, a)["proxy"]["socket_intervals"], 0)
+        counts = deltas(a, b)
+        self.assertEqual(counts["proxy"]["socket_intervals"], 1)
+        self.assertEqual(counts["proxy"]["retrans_out"], 2)
+        self.assertEqual(counts["proxy"]["ooo_in"], 4)
+        self.assertEqual(sockets([line.replace("::ffff:192.0.2.1", "2606:4700::1")], rules)["abc"][0], "cloudflare")
+        with tempfile.TemporaryDirectory() as root:
+            source = Path(root) / "tcp.sqlite"
+            with closing(sqlite3.connect(source)) as listener:
+                listener.execute(TABLE)
+                for at in [0, 60, 120]:
+                    publish(listener, at, counts)
+            with closing(sqlite3.connect(":memory:")) as db:
+                db.executescript(SCHEMA)
+                for _ in range(2):
+                    import_listener(db, source, 1, 179)
+                self.assertEqual(db.execute("SELECT count(*),sum(retrans_out),sum(ooo_in) FROM listener_tcp").fetchone(),
+                                 (3, 2, 4))
+
     def test_workload_scope_and_curve(self):
         quality = dict(terminal_state="completed", output_tokens_per_second=83.7)
         profile = dict(model="gpt-6.3-astra", requested_effort="private", effort="high", stream=True,
@@ -80,6 +134,8 @@ class SnapshotTest(unittest.TestCase):
             with closing(sqlite3.connect(previous)) as old:
                 old.executescript(SCHEMA)
                 old.execute("DROP TABLE workloads")
+                old.execute("DROP TABLE network")
+                old.execute("DROP TABLE listener_tcp")
                 old.execute("INSERT INTO metadata VALUES (0,5000,?,0)", (b"salt",))
                 old.commit()
             with closing(sqlite3.connect(":memory:")) as db:

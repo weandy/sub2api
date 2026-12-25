@@ -1,0 +1,24 @@
+[Unit]
+Description=Aggregate HTTPS listener TCP counters
+
+[Service]
+DynamicUser=yes
+StateDirectory=sub2api-listener
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 -I -B /opt/sub2api-listener/listener_tcp.py /var/lib/sub2api-listener/samples.sqlite
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+MemoryMax=64M
+CPUQuota=10%
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

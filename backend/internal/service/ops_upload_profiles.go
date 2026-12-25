@@ -28,6 +28,31 @@ type profileGroup struct {
 	uploadProfile
 	speeds, durations []float64
 	byUser            map[string][]float64
+	path              string
+}
+
+func (g *profileGroup) comparable() bool {
+	return g.Size != "unknown" && g.Size != "0" && (g.Edge != "unmarked" || g.path == "direct" || g.path == "proxy")
+}
+
+func (g *profileGroup) observe(user string, ms, speed sql.NullInt64, targeted, inScope bool) {
+	if inScope {
+		g.Success++
+		if ms.Valid && ms.Int64 == 0 {
+			g.ZeroMS++
+		}
+	}
+	if !ms.Valid || ms.Int64 <= 0 || !speed.Valid || speed.Int64 < 0 {
+		return
+	}
+	rate := float64(speed.Int64) / 1000
+	if inScope {
+		g.speeds = append(g.speeds, rate)
+		g.durations = append(g.durations, float64(ms.Int64))
+	}
+	if !targeted || (!inScope && g.comparable()) {
+		g.byUser[user] = append(g.byUser[user], rate)
+	}
 }
 
 func medianUpload(values []float64) float64 {
@@ -50,7 +75,7 @@ func (g *profileGroup) finish(restricted, targeted bool) bool {
 		}
 		g.Speed, g.ReadMS = &speed, &ms
 	}
-	if g.Edge == "unmarked" || g.Size == "unknown" || g.Size == "0" {
+	if !g.comparable() {
 		return true
 	}
 	medians := make([]float64, 0, len(g.byUser))
@@ -150,24 +175,7 @@ func addUploadProfiles(ctx context.Context, conn *sql.Conn, result *DiagnosticsR
 			g = &profileGroup{uploadProfile: uploadProfile{Edge: key.edge, Size: key.size}, byUser: make(map[string][]float64)}
 			groups[key] = g
 		}
-		inScope := !targeted || string(user) == string(target)
-		if inScope {
-			g.Success++
-			if ms.Valid && ms.Int64 == 0 {
-				g.ZeroMS++
-			}
-		}
-		if !ms.Valid || ms.Int64 <= 0 || !speed.Valid || speed.Int64 < 0 {
-			continue
-		}
-		rate := float64(speed.Int64) / 1000
-		if inScope {
-			g.speeds = append(g.speeds, rate)
-			g.durations = append(g.durations, float64(ms.Int64))
-		}
-		if !targeted || (!inScope && key.edge != "unmarked" && key.size != "unknown" && key.size != "0") {
-			g.byUser[string(user)] = append(g.byUser[string(user)], rate)
-		}
+		g.observe(string(user), ms, speed, targeted, !targeted || string(user) == string(target))
 	}
 	if err := rows.Err(); err != nil {
 		return err
