@@ -22,6 +22,7 @@ type Trace struct {
 	mu          sync.Mutex
 	report      Report
 	writeTime   time.Duration
+	requestDone <-chan struct{}
 }
 
 type Report struct {
@@ -48,6 +49,7 @@ type Report struct {
 func Begin(ctx context.Context, encoding string, sampleShape bool, largeRate float64) (context.Context, *Trace) {
 	d := &Trace{
 		start:       time.Now(),
+		requestDone: ctx.Done(),
 		sampleShape: sampleShape,
 		largeRate:   largeRate,
 		draw:        rand.Float64(),
@@ -92,6 +94,13 @@ func (d *Trace) Mark(event string) {
 		return
 	}
 	d.mu.Lock()
+	// Freeze the last milestone before advancing it, even when an upstream
+	// drain continues on a detached context after the client has gone.
+	select {
+	case <-d.requestDone:
+		d.disconnectLocked()
+	default:
+	}
 	if _, ok := d.report.Offsets[event]; !ok {
 		d.report.Offsets[event] = time.Since(d.start).Milliseconds()
 	}

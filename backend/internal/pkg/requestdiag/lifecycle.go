@@ -9,7 +9,7 @@ type Quality struct {
 	Disconnect         string   `json:"disconnect_stage,omitempty"`
 	Keepalives         int      `json:"keepalive_count"`
 	UpstreamKeepalives int      `json:"upstream_keepalive_count"`
-	MaxGapMS           int64    `json:"max_content_gap_ms"`
+	MaxGapMS           *int64   `json:"max_content_gap_ms,omitempty"`
 	Gaps5s             int      `json:"content_gap_5s_count"`
 	WriteMS            int64    `json:"downstream_write_ms"`
 	MaxWriteMS         int64    `json:"max_downstream_write_ms"`
@@ -18,7 +18,7 @@ type Quality struct {
 
 // StreamResult only accepts fixed states from the SSE handler. A subsequent
 // attempt replaces its predecessor's outcome, never its observed write cost.
-func (d *Trace) StreamResult(state string, last time.Time, maxGap time.Duration, gaps, heartbeats int, rate *float64, disconnected bool) {
+func (d *Trace) StreamResult(state string, last time.Time, maxGap time.Duration, hasGap bool, gaps, heartbeats int, rate *float64, disconnected bool) {
 	if d == nil {
 		return
 	}
@@ -29,7 +29,11 @@ func (d *Trace) StreamResult(state string, last time.Time, maxGap time.Duration,
 	if !last.IsZero() {
 		d.report.Offsets["last_content"] = last.Sub(d.start).Milliseconds()
 	}
-	q.MaxGapMS = maxGap.Milliseconds()
+	q.MaxGapMS = nil
+	if hasGap {
+		ms := maxGap.Milliseconds()
+		q.MaxGapMS = &ms
+	}
 	q.Gaps5s = gaps
 	q.UpstreamKeepalives = heartbeats
 	q.TokensPerSecond = rate

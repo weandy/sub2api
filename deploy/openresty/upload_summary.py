@@ -48,20 +48,24 @@ def ingress_id(event):
         return value
 
 
-def resolve_join(event, by_ingress):
+def resolve_join(event, by_ingress, app_proxy):
     # On a pre-header disconnect only the independent proxy ID survives.
     # Reject ambiguous pairs even when the response header looks valid.
     key = event.get("join_id")
     ingress = ingress_id(event)
-    if ingress not in by_ingress:
-        return key
-    linked = by_ingress[ingress]
-    return linked if linked and (not key or linked == key) else None
+    if ingress in by_ingress:
+        linked = by_ingress[ingress]
+        if not linked or (key and linked != key):
+            return None
+        key = linked
+    if key in app_proxy and (app_proxy[key] is None or (ingress and app_proxy[key] and app_proxy[key] != ingress)):
+        return None
+    return key
 
 
 def summarize(app_events, edge_events):
     edges, accounts, reports = {}, {}, {}
-    by_ingress, seen = {}, Counter()
+    by_ingress, app_proxy, seen = {}, {}, Counter()
     pending = []
     ingress = Counter(requests=0, declared_large=0, declared_large_non_200=0, declared_large_no_join_id=0)
     for event in edge_events:
@@ -88,9 +92,11 @@ def summarize(app_events, edge_events):
             once(accounts, event.get("request_id"), hash(str(event["user_id"])))
             continue
         diag = event.get("diagnostics")
+        if isinstance(diag, dict) or "lifecycle" in event or "upload_ms" in event:
+            once(by_ingress, ingress_id(event), event.get("join_id"))
+            once(app_proxy, event.get("join_id"), ingress_id(event) or "")
         if not isinstance(diag, dict):
             continue
-        once(by_ingress, ingress_id(event), event.get("join_id"))
         progress = diag.get("body_progress")
         if not progress:
             if diag.get("declared_size") in LARGE:
@@ -105,7 +111,7 @@ def summarize(app_events, edge_events):
 
     for event, label, status in pending:
         if seen[ingress_id(event)] <= 1:
-            once(edges, resolve_join(event, by_ingress), (label, status))
+            once(edges, resolve_join(event, by_ingress, app_proxy), (label, status))
 
     durations = []
     nodes = defaultdict(Counter)
@@ -186,7 +192,7 @@ def main():
     if start >= end:
         parser.error("no completed reporting window")
     errors = Counter()
-    app = records(args.app_dir.glob("sub2api*.log*"), start, end, True, errors)
+    app = records(args.app_dir.glob("sub2api*.log*"), start, end, True, errors, include_access=True)
     edge = records(args.edge_log.parent.glob(args.edge_log.name + "*"), start, end, False, errors)
     result = summarize(app, edge)
     result.update(start=start.isoformat(), end=end.isoformat(), parse_errors=errors)

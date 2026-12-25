@@ -85,7 +85,28 @@ func TestRequestDiagLifecycle(t *testing.T) {
 	require.Equal(t, "first_content_flush", report.Quality.Disconnect)
 	require.Equal(t, 1, report.Quality.Gaps5s)
 	require.Equal(t, 1, report.Quality.UpstreamKeepalives)
-	require.GreaterOrEqual(t, report.Quality.MaxGapMS, int64(6000))
+	require.NotNil(t, report.Quality.MaxGapMS)
+	require.GreaterOrEqual(t, *report.Quality.MaxGapMS, int64(6000))
 	require.Contains(t, report.Compact(), "first_content_flush")
 	require.NotContains(t, report.Compact(), "wait_header")
+}
+
+func TestRequestDiagFreezeCancelBeforeDrain(t *testing.T) {
+	for _, kind := range []string{"response.cancelled", "response.canceled"} {
+		req, cancel := context.WithCancel(context.Background())
+		_, trace := requestdiag.Begin(req, "identity", false, 0)
+		trace.Mark("forward")
+		cancel()
+		d := sseDiagnostics{trace: trace}
+		d.observe("response.created", "{}")
+		d.finishFrame()
+		d.observe("response.output_text.delta", `{"delta":"x"}`)
+		d.observe(kind, "{}")
+		d.finish(context.Background(), false, 0, nil)
+		r, keep := trace.Finish(200, true)
+		require.True(t, keep)
+		require.Equal(t, "forward", r.Quality.Disconnect)
+		require.Equal(t, "canceled", r.Quality.Terminal)
+		require.Nil(t, r.Quality.MaxGapMS)
+	}
 }

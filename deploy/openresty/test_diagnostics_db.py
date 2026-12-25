@@ -14,6 +14,35 @@ from diagnostics_db import SCHEMA, build, carry_history, main, metrics, records,
 
 
 class SnapshotTest(unittest.TestCase):
+    def test_upgrade_legacy_untagged_disconnect_requires_unique_proxy_and_same_bucket(self):
+        edge = dict(join_id="", ingress_id="f" * 32, content_length=">20MB", _at=150, status=499, edge="LAX")
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path(root) / "old.sqlite"
+            with closing(sqlite3.connect(previous)) as old:
+                old.executescript(SCHEMA)
+                build(old, [], [dict(edge, ingress_id="")], b"salt", 0)
+                old.commit()
+            for candidate, valid in [(edge, True), (dict(edge, edge="HKG"), False),
+                                     (dict(edge, status=400), False), (dict(edge, join_id="other"), False)]:
+                with closing(sqlite3.connect(":memory:")) as db:
+                    db.executescript(SCHEMA)
+                    build(db, [], [candidate], b"salt", 0)
+                    if valid:
+                        verify_overlap(db, previous, 0)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "incomplete diagnostic"):
+                            verify_overlap(db, previous, 0)
+
+    def test_summary_rejects_mismatch_and_duplicate_compact_record(self):
+        from upload_summary import summarize
+        key = "c" * 32
+        diag = dict(declared_size=">20MB", body_progress=dict(complete=True, body_max_gap_ms=0), durations_ms=dict(body_read=900))
+        event = dict(join_id="one", ingress_id=key, status=200, diagnostics=diag)
+        edge = dict(join_id="one", ingress_id=key, edge="AMS", status=200)
+        for app, entry in [([event], dict(edge, ingress_id="d" * 32)),
+                           ([event, dict(join_id="two", ingress_id=key, upload_ms=0)], edge)]:
+            self.assertNotIn("AMS", summarize(app, [entry])["edge"])
+
     def test_pre_header_failure_and_compact_lifecycle(self):
         proxy = "d" * 32
         quality = dict(terminal_state="eof", disconnect_stage="read_begin", private="redact")

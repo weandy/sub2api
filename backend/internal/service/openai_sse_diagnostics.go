@@ -14,7 +14,7 @@ import (
 type sseDiagnostics struct {
 	trace                                *requestdiag.Trace
 	pending, frame, semantic, text, tool bool
-	contentLine, queued, flushed         bool
+	contentLine, queued, flushed, hasGap bool
 	first, last                          time.Time
 	maxGap                               time.Duration
 	gaps, heartbeats                     int
@@ -47,6 +47,8 @@ func (s *sseDiagnostics) observe(kind, data string) {
 		}
 	case "response.failed", "error":
 		s.state = "failed"
+	case "response.cancelled", "response.canceled":
+		s.state = "canceled"
 	case "response.incomplete":
 		s.state = "incomplete"
 	case "response.completed", "response.done":
@@ -115,6 +117,7 @@ func (s *sseDiagnostics) content(now time.Time) {
 		s.first = now
 		s.trace.Mark("first_visible_output")
 	} else {
+		s.hasGap = true
 		gap := now.Sub(s.last)
 		if gap > s.maxGap {
 			s.maxGap = gap
@@ -146,10 +149,9 @@ func (s *sseDiagnostics) finish(ctx context.Context, disconnected bool, tokens i
 	}
 	state := s.state
 	switch {
-	case state == "failed" || state == "incomplete":
+	case state == "failed" || state == "incomplete" || state == "canceled" || state == "timeout":
 	case ctx.Err() != nil && state != "completed" && state != "done":
 		state = "canceled"
-	case state == "timeout":
 	case streamErr != nil && state != "eof":
 		state = "error"
 	case state == "":
@@ -163,7 +165,7 @@ func (s *sseDiagnostics) finish(ctx context.Context, disconnected bool, tokens i
 			rate = &value
 		}
 	}
-	s.trace.StreamResult(state, s.last, s.maxGap, s.gaps, s.heartbeats, rate, disconnected)
+	s.trace.StreamResult(state, s.last, s.maxGap, s.hasGap, s.gaps, s.heartbeats, rate, disconnected)
 }
 
 // Some upstreams deliver a complete output item without any delta events.

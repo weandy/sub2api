@@ -30,6 +30,7 @@ CREATE INDEX uploads_by_time ON uploads(at);
 CREATE INDEX uploads_by_user ON uploads(user_tag,at);
 CREATE INDEX uploads_by_group ON uploads(edge,size,at);
 CREATE TABLE upload_window (since INTEGER, compact_since INTEGER);
+CREATE TEMP TABLE proxy_ingress (token BLOB PRIMARY KEY);
 CREATE TEMP TABLE prior_uploads (token BLOB PRIMARY KEY, at INTEGER, edge TEXT, size TEXT, user_tag BLOB);
 CREATE TEMP TABLE prior_large (token BLOB PRIMARY KEY, at INTEGER, edge TEXT, status INTEGER, user_tag BLOB);
 CREATE TABLE large (at INTEGER, edge TEXT, status INTEGER, user_tag BLOB, account_tag BLOB,
@@ -164,7 +165,7 @@ def build(db, app_events, edge_events, salt, cutoff):
         if key and (isinstance(diag, dict) or "upload_ms" in event or "lifecycle" in event):
             proxy = ingress_id(event)
             once(by_ingress, proxy, key)
-            app_proxy[key] = proxy
+            once(app_proxy, key, proxy or "")
             summary = lifecycle(event)
             if summary:
                 summaries[key] = (event.get("status"), summary)
@@ -190,9 +191,7 @@ def build(db, app_events, edge_events, salt, cutoff):
         proxy = ingress_id(event)
         if proxy:
             proxy_counts[proxy] += 1
-        key = resolve_join(event, by_ingress)
-        if proxy and app_proxy.get(key) and app_proxy[key] != proxy:
-            key = None
+        key = resolve_join(event, by_ingress, app_proxy)
         size = event.get("content_length")
         if size not in SIZES:
             size = "unknown"
@@ -243,6 +242,8 @@ def build(db, app_events, edge_events, salt, cutoff):
                        (matched[0], orphan_tag(salt, key)))
         if at < cutoff or (size not in LARGE and not matched):
             continue
+        if identity and identity.startswith("proxy:") and proxy_counts[proxy] == 1:
+            db.execute("INSERT INTO proxy_ingress VALUES (?)", (token,))
         db.execute("INSERT INTO large VALUES (?,?,?,?,?,?,?,?)", (
             at, edge, status, user if matched else None,
             accounts.get(key) if matched and matched[2] else None, matched[1] if matched else None, token,
@@ -313,9 +314,23 @@ def verify_overlap(db, output, cutoff):
             if column:
                 sql += f" AND {column} IS NOT NULL"
             remaining = Counter(db.execute(sql, (cutoff,)))
+            untagged = Counter()
             for row in old.execute(sql, (cutoff,)):
+                # The legacy collector could read a new pre-header 499 before
+                # upgrade. Reserve exact matches first. Only a unique proxy
+                # ingress may replace a missing NULL tag, never a UUID row.
+                if tagged and column is None and row[3] is None:
+                    untagged[row[:3]] += 1
+                    continue
                 remaining[row] -= 1
                 if remaining[row] < 0:
+                    raise ValueError("incomplete diagnostic log overlap")
+            if untagged:
+                proxies = {r[0] for r in db.execute("SELECT token FROM proxy_ingress")}
+                for row, n in remaining.items():
+                    if row[3] is None or row[3] in proxies:
+                        untagged[row[:3]] -= n
+                if any(n > 0 for n in untagged.values()):
                     raise ValueError("incomplete diagnostic log overlap")
         orphan_fields = "at,event_tag" if tagged else "at"
         sql = f"SELECT {orphan_fields} FROM large WHERE status IS NULL AND at>=?"
