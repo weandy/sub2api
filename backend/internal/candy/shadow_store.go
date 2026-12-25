@@ -201,7 +201,7 @@ func (s *Probes) refreshShadow(ctx context.Context) error {
 
 func (t *probeTx) shadowProof(p ProbePlan, route ProbeRoute) (shadowProof, error) {
 	proof := shadowProof{Plan: p.ID, Revision: p.Revision, Event: p.State.Event, Updated: route.AccountUpdatedAt, Mapped: route.Mapped}
-	if !p.Settings.Enabled || !t.policy.Enabled || !t.policy.Auto || t.policy.Frozen != "" || !p.Calibrated || p.Blocked != "" {
+	if !p.Settings.Enabled || !t.policy.Enabled || !t.policy.Auto || t.policy.Frozen != "" || !p.Calibrated || p.MeteringPaused || p.Blocked != "" {
 		proof.Block = "inactive"
 		return proof, nil
 	}

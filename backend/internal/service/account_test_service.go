@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/accountprobe"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -1052,19 +1053,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	// Set OAuth-specific headers for ChatGPT internal API
 	if isOAuth {
 		req.Host = "chatgpt.com"
-		req.Header.Set("accept", "text/event-stream")
-		req.Header.Set("OpenAI-Beta", "responses=experimental")
-		canonical := resolveCodexOutboundIdentity("")
-		req.Header.Set("Originator", canonical.originator)
-		if customUA := strings.TrimSpace(credentialAccount.GetOpenAIUserAgent()); customUA != "" {
-			req.Header.Set("User-Agent", customUA)
-		} else {
-			req.Header.Set("User-Agent", canonical.userAgent)
-		}
-		setOpenAIChatGPTAccountHeaders(req.Header, credentialAccount)
-		// 与真实转发一致：账号级自定义 UA 同样作为管理员显式配置传入，否则测试用的身份
-		// 与该账号真实出站的身份不是同一个（issue #3901 的配对不变式由收口保证）。
-		enforceCodexIdentityHeadersWithUA(req.Header, credentialAccount.GetOpenAIUserAgent())
+		setOAuthTestHeaders(req.Header, credentialAccount, credentialAccount.GetOpenAIUserAgent())
 	}
 
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
@@ -2915,6 +2904,22 @@ func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader)
 	}
 }
 
+func setOAuthTestHeaders(headers http.Header, account *Account, userAgent string) {
+	headers.Set("accept", "text/event-stream")
+	headers.Set("OpenAI-Beta", "responses=experimental")
+	canonical := resolveCodexOutboundIdentity("")
+	headers.Set("Originator", canonical.originator)
+	if customUA := strings.TrimSpace(userAgent); customUA != "" {
+		headers.Set("User-Agent", customUA)
+	} else {
+		headers.Set("User-Agent", canonical.userAgent)
+	}
+	setOpenAIChatGPTAccountHeaders(headers, account)
+	// 与真实转发一致：账号级自定义 UA 同样作为管理员显式配置传入，否则测试用的身份
+	// 与该账号真实出站的身份不是同一个（issue #3901 的配对不变式由收口保证）。
+	enforceCodexIdentityHeadersWithUA(headers, userAgent)
+}
+
 // createOpenAITestPayload creates a test payload for OpenAI Responses API
 func createOpenAITestPayload(modelID string, isOAuth bool, prompt ...string) map[string]any {
 	textPrompt, _ := resolveAccountTestTextPrompt(prompt...)
@@ -3058,44 +3063,24 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 			return complete()
 		}
 
-		var data map[string]any
-		if err := json.Unmarshal([]byte(jsonStr), &data); err != nil {
+		var chunk accountprobe.ChatFrame
+		if err := json.Unmarshal([]byte(jsonStr), &chunk); err != nil {
 			return s.sendErrorAndEnd(c, "Invalid Chat Completions response from /v1/chat/completions: expected JSON data")
 		}
 		seenJSON = true
-
-		if errData, ok := data["error"].(map[string]any); ok {
-			errorMsg := "Chat Completions API (/v1/chat/completions) returned an error"
-			if msg, ok := errData["message"].(string); ok && msg != "" {
-				errorMsg = msg
+		if errData, ok := chunk.Error.(map[string]any); ok {
+			msg, _ := errData["message"].(string)
+			if msg == "" {
+				msg = "Chat Completions API (/v1/chat/completions) returned an error"
 			}
-			return s.sendErrorAndEnd(c, fmt.Sprintf("Chat Completions API (/v1/chat/completions) error: %s", errorMsg))
+			return s.sendErrorAndEnd(c, fmt.Sprintf("Chat Completions API (/v1/chat/completions) error: %s", msg))
 		}
-
-		choices, ok := data["choices"].([]any)
-		if !ok {
-			continue
-		}
-		for _, choiceValue := range choices {
-			choice, ok := choiceValue.(map[string]any)
-			if !ok {
-				continue
+		for _, choice := range chunk.Choices {
+			if text := choice.Visible(seenText); text != "" {
+				seenText = seenText || strings.TrimSpace(text) != ""
+				s.sendEvent(c, TestEvent{Type: "content", Text: text})
 			}
-			if delta, ok := choice["delta"].(map[string]any); ok {
-				if text, ok := delta["content"].(string); ok && text != "" {
-					seenText = seenText || strings.TrimSpace(text) != ""
-					s.sendEvent(c, TestEvent{Type: "content", Text: text})
-				}
-			}
-			if message, ok := choice["message"].(map[string]any); ok && !seenText {
-				if text, ok := message["content"].(string); ok && text != "" {
-					seenText = strings.TrimSpace(text) != ""
-					s.sendEvent(c, TestEvent{Type: "content", Text: text})
-				}
-			}
-			if finishReason, ok := choice["finish_reason"].(string); ok && finishReason != "" {
-				seenFinish = true
-			}
+			seenFinish = seenFinish || choice.Finish != ""
 		}
 	}
 }
@@ -3104,7 +3089,7 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader) error {
 	reader := bufio.NewReader(body)
 	seenText := false
-	var doneText, itemText strings.Builder
+	var visible accountprobe.ResponsesText
 
 	for {
 		line, err := reader.ReadString('\n')
@@ -3125,72 +3110,44 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 			return s.sendErrorAndEnd(c, "Stream ended before response.completed")
 		}
 
-		var data map[string]any
-		if err := json.Unmarshal([]byte(jsonStr), &data); err != nil {
+		var frame accountprobe.ResponseFrame
+		if err := json.Unmarshal([]byte(jsonStr), &frame); err != nil {
 			continue
 		}
-
-		eventType, _ := data["type"].(string)
-
-		switch eventType {
-		case "response.output_text.delta":
-			// OpenAI Responses API uses "delta" field for text content
-			if delta, ok := data["delta"].(string); ok && delta != "" {
-				seenText = seenText || strings.TrimSpace(delta) != ""
-				s.sendEvent(c, TestEvent{Type: "content", Text: delta})
+		switch frame.Type {
+		case "response.failed", "error":
+			message := "Unknown error"
+			upstreamErr := frame.Error
+			if frame.Type == "response.failed" {
+				message = "OpenAI response failed"
+				if frame.Response != nil {
+					upstreamErr = frame.Response.Error
+				}
 			}
-		case "response.output_text.done":
-			if text, ok := data["text"].(string); ok && !seenText {
-				_, _ = doneText.WriteString(text)
+			if info, ok := upstreamErr.(map[string]any); ok {
+				if msg, ok := info["message"].(string); ok && msg != "" {
+					message = msg
+				}
 			}
-		case "response.output_item.done":
-			if !seenText && doneText.Len() == 0 {
-				_, _ = itemText.WriteString(extractOpenAIResponsesCompletedText(map[string]any{"output": []any{data["item"]}}))
-			}
+			return s.sendErrorAndEnd(c, message)
 		case "response.completed", "response.done":
-			response, _ := data["response"].(map[string]any)
-			switch response["status"] {
-			case "failed", "cancelled", "incomplete":
-				return s.sendErrorAndEnd(c, "Responses test ended without a successful completion")
+			if frame.Response != nil {
+				switch frame.Response.Status {
+				case "failed", "cancelled", "incomplete":
+					return s.sendErrorAndEnd(c, "Responses test ended without a successful completion")
+				}
 			}
-			// Compatible endpoints sometimes send the full answer only at
-			// completion. Never echo a terminal copy of streamed text.
+		}
+		if text := visible.Consume(&frame); text != "" {
+			seenText = seenText || strings.TrimSpace(text) != ""
+			s.sendEvent(c, TestEvent{Type: "content", Text: text})
+		}
+		if frame.Type == "response.completed" || frame.Type == "response.done" {
 			if !seenText {
-				text, _ := response["output_text"].(string)
-				if strings.TrimSpace(text) == "" {
-					text = extractOpenAIResponsesCompletedText(response)
-				}
-				if strings.TrimSpace(text) == "" {
-					text = doneText.String()
-				}
-				if strings.TrimSpace(text) == "" {
-					text = itemText.String()
-				}
-				if strings.TrimSpace(text) == "" {
-					return s.sendErrorAndEnd(c, "Responses test finished without text output")
-				}
-				s.sendEvent(c, TestEvent{Type: "content", Text: text})
+				return s.sendErrorAndEnd(c, "Responses test finished without text output")
 			}
 			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 			return nil
-		case "response.failed":
-			errorMsg := "OpenAI response failed"
-			if responseData, ok := data["response"].(map[string]any); ok {
-				if errData, ok := responseData["error"].(map[string]any); ok {
-					if msg, ok := errData["message"].(string); ok && msg != "" {
-						errorMsg = msg
-					}
-				}
-			}
-			return s.sendErrorAndEnd(c, errorMsg)
-		case "error":
-			errorMsg := "Unknown error"
-			if errData, ok := data["error"].(map[string]any); ok {
-				if msg, ok := errData["message"].(string); ok {
-					errorMsg = msg
-				}
-			}
-			return s.sendErrorAndEnd(c, errorMsg)
 		}
 	}
 }

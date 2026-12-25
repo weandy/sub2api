@@ -1,6 +1,9 @@
 package candy
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Input excludes cache reads/writes. Output already includes reasoning tokens.
 type ProbeUsage struct {
@@ -47,7 +50,7 @@ func (t *probeTx) checkQuote(p Preflight, account int64, cfg ProbeSettings, rout
 		p.Blocked = "cooldown"
 		return p, nil
 	}
-	data, err := json.Marshal([]any{"usd-v1", Version, Prompt, account, cfg.Group, cfg.Model, cfg.Protocol, cfg.Effort, cfg.Output, cfg.Identity,
+	data, err := json.Marshal([]any{"usd-v1", ProbeVersion, ProbePrompt, account, cfg.Group, cfg.Model, cfg.Protocol, cfg.Effort, cfg.Output, cfg.Identity,
 		cfg.Binding, p.Route, p.Mapped, p.Issuer, p.subject, p.Version, p.Reserve})
 	if err != nil {
 		return p, err
@@ -92,4 +95,30 @@ func (t *probeTx) settleUSD(d probeJob, reserved int64, current bool) error {
 	}
 	return t.exec(`UPDATE candy_probe_plans SET enabled=false,evidence='',next_at=NULL,state='{}',
  revision=revision+1,blocked='overrun' WHERE id=$1 AND NOT archived`, d.PlanID)
+}
+
+// Count dispatched attempts on the same route, including crash settlement.
+// Do not push a confirmation outside its window or erase a confirmed event.
+func (t *probeTx) limitUnmetered(p *ProbePlan) error {
+	missing := p.MissingStreak + 1
+	if missing >= p.Settings.MissingLimit {
+		if p.State.Event != 0 && p.State.Wrong < 3 {
+			if err := t.exec("UPDATE candy_probe_events SET status='closed',reason='metering_pause' WHERE id=$1 AND status='open'", p.State.Event); err != nil {
+				return err
+			}
+			p.State.Event = 0
+		}
+		if p.State.Wrong < 3 {
+			p.State.First, p.State.Deadline, p.State.Wrong = nil, nil, 0
+		}
+		p.Next, p.State.Next, p.State.Regular = nil, nil, nil
+		p.Settings.Enabled, p.Blocked = false, "metering_pause"
+	} else if missing >= 2 && p.Next != nil && p.State.Next == nil {
+		interval := time.Duration(p.Settings.IntervalMinutes) * time.Minute
+		retry := t.now.Add(2*interval + jitterDelay(p.Settings.spread(interval)))
+		if retry.After(*p.Next) {
+			p.Next, p.State.Regular = &retry, &retry
+		}
+	}
+	return nil
 }

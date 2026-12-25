@@ -15,6 +15,7 @@ vi.mock('vue-i18n', async original => ({
 enableAutoUnmount(afterEach)
 
 const defaults = {
+  question_version: 'candy-v2', missing_limit: 3,
   enabled: false, effort: 'high', interval_minutes: 60, first_seconds: 30,
   second_seconds: 60, window_minutes: 10, cooldown_minutes: 15, estimate_micros: 30000,
   group: 2, model: 'public', protocol: 'responses', identity: 'account', binding: '',
@@ -68,6 +69,37 @@ describe('controlled candy probes', () => {
     expect(api.preview).toHaveBeenLastCalledWith(defaults)
     expect(wrapper.text()).toContain('$0.05')
     expect(wrapper.text()).not.toContain('admin.candyProbe.until')
+  })
+
+  it('separates answer quality from conservative metering and filters question history', async () => {
+    const last = { answer: '21', verdict: 'correct', reason: 'integer', cost_status: 'conservative' }
+    api.view.mockResolvedValueOnce({ ...view, plans: [{ ...plan, calibrated: true, missing_streak: 1, last }] })
+    const { wrapper, button } = await open()
+    await wrapper.get('select').setValue('9')
+    expect(wrapper.text()).toContain('admin.candyProbe.requestComplete')
+    expect(wrapper.text()).toContain('admin.candyProbe.correct')
+    expect(wrapper.text()).toContain('admin.candyProbe.conservative')
+    expect(wrapper.get('input[type="checkbox"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get<HTMLInputElement>('[name="missing_limit"]').element.value).toBe('3')
+    await button('records').trigger('click')
+    await wrapper.get('[name="question_version"]').setValue('candy-v1')
+    await flushPromises()
+    expect(api.view).toHaveBeenLastCalledWith(expect.objectContaining({ question_version: 'candy-v1', page: 1 }))
+  })
+
+  it('lets an operator disarm a running plan after lowering the missing usage limit', async () => {
+    const active = { ...plan, settings: { ...defaults, enabled: true }, calibrated: true, missing_streak: 2 }
+    api.view.mockResolvedValueOnce({ ...view, plans: [active] })
+    const { wrapper } = await open()
+    await wrapper.get('select').setValue('9')
+    await wrapper.get('[name="missing_limit"]').setValue('2')
+    const toggle = wrapper.get('input[type="checkbox"]')
+    expect(toggle.attributes('disabled')).toBeUndefined()
+    await toggle.setValue(false)
+    expect(toggle.attributes('disabled')).toBeDefined()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.plan).toHaveBeenCalledWith({ ...defaults, missing_limit: 2 }, 'proof', active)
   })
 
   it('requires a fresh USD save and calibration before running a legacy CNY plan', async () => {

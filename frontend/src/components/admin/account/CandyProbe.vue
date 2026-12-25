@@ -31,6 +31,10 @@
           </div>
           <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-600 dark:text-dark-300">
             <span>{{ label('routineLeft') }} {{ usd(routineLeft) }}</span>
+            <span>{{ label('measured') }} {{ usd(data.ledger.summary.measured_micros ?? 0) }}</span>
+            <span v-if="data.ledger.summary.missing" class="text-amber-600 dark:text-amber-400">
+              {{ label('capUsage') }} {{ usd(data.ledger.summary.conservative_micros ?? 0) }}
+            </span>
             <span>{{ label('count') }} {{ data.ledger.summary.count }}</span>
             <span>{{ label('average') }} {{ data.ledger.summary.count ? usd(data.ledger.summary.charged / data.ledger.summary.count) : '—' }}</span>
             <span>{{ label('estimateCoverage') }} {{ data.ledger.summary.estimated_count }}/{{ data.ledger.summary.count }}</span>
@@ -51,13 +55,41 @@
             </select>
             <button class="btn btn-secondary" @click="select(0)">+ {{ label('draft') }}</button>
           </div>
+          <section v-if="current?.last" class="card space-y-3 p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500 dark:text-dark-300">
+              <span>{{ label('lastProbe') }} · {{ current.settings.question_version || 'candy-v1' }}</span>
+              <time :datetime="current.last.completed_at">{{ date(current.last.completed_at) }}</time>
+            </div>
+            <dl class="grid gap-3 sm:grid-cols-3">
+              <div>
+                <dt class="text-xs text-gray-500 dark:text-dark-300">{{ label('requestStatus') }}</dt>
+                <dd class="mt-1 font-medium">{{ label(requestStatus) }}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-gray-500 dark:text-dark-300">{{ label('answerStatus') }}</dt>
+                <dd class="mt-1 font-medium" :class="verdictColor">
+                  {{ label(current.last.verdict === 'availability' ? 'unknown' : current.last.verdict) }}
+                  <span v-if="current.last.answer" class="ml-1 tabular-nums">{{ current.last.answer }}</span>
+                </dd>
+              </div>
+              <div>
+                <dt class="text-xs text-gray-500 dark:text-dark-300">{{ label('meterStatus') }}</dt>
+                <dd class="mt-1 font-medium" :class="{ 'text-amber-600 dark:text-amber-400': current.missing_streak }">
+                  {{ current.last.cost_status ? label(current.last.cost_status) : '—' }}
+                  <span v-if="current.missing_streak">{{ current.missing_streak }}/{{ current.settings.missing_limit }}</span>
+                </dd>
+              </div>
+            </dl>
+          </section>
           <div v-if="current" class="flex flex-wrap gap-x-4 gap-y-1">
-            <strong>{{ label(current.settings.identity && current.calibrated ? 'calibrated' : 'needsCalibration') }}</strong>
+            <strong v-if="isLegacy">{{ label('resaveQuestion') }}</strong>
+            <strong v-else-if="current.metering_paused" class="text-amber-600 dark:text-amber-400">{{ label('metering_pause') }}</strong>
+            <strong v-else>{{ label(current.settings.identity && current.calibrated ? 'calibrated' : 'needsCalibration') }}</strong>
             <strong>r{{ current.revision }} · {{ current.state.wrong === 3 ? label('flag') : label('streak') + ' ' + current.state.wrong + '/3' }}</strong>
             <span>{{ label('nextAt') }} {{ date(current.next_at) }}</span>
             <span>{{ label('passed') }} {{ date(current.state.passed) }}</span>
             <span v-if="current.state.deadline">{{ label('deadline') }} {{ date(current.state.deadline) }}</span>
-            <span v-if="current.blocked" class="text-amber-600 dark:text-amber-400">{{ label(current.blocked) }}</span>
+            <span v-if="current.blocked && current.blocked !== 'metering_pause'" class="text-amber-600 dark:text-amber-400">{{ label(current.blocked) }}</span>
           </div>
           <form class="space-y-4" @submit.prevent="save">
             <fieldset :disabled="current?.archived" class="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
@@ -94,14 +126,15 @@
               <label>{{ label('estimate') }}<input v-model.number="estimate" class="input mt-1" type="number" min="0.000001" max="10" step="0.000001" required /></label>
               <label>{{ label('limit') }}<input v-model.number="limit" name="limit" class="input mt-1" type="number" min="0.000001" max="10" step="0.000001" required /></label>
               <label v-if="current" class="flex items-center gap-2">
-                <input v-model="cfg.enabled" type="checkbox" :disabled="!data.policy.auto || !current.settings.identity || !current.calibrated" />{{ label('schedule') }}
+                <input v-model="cfg.enabled" type="checkbox" :disabled="!cfg.enabled && scheduleBlocked" />{{ label('schedule') }}
               </label>
             </fieldset>
+            <p class="input-hint">{{ label('meterHint') }}</p>
             <p v-if="cfg.jitter_percent > 0" class="text-xs">
               {{ label('jitterRange') }} {{ range.min }}–{{ range.max }} {{ label('jitterHint') }}
             </p>
             <p v-if="cfg.first_seconds + cfg.second_seconds + 2 * cfg.timeout >= cfg.window_minutes * 60" class="text-amber-600">{{ label('shortWindow') }}</p>
-            <p>{{ label('bounds') }} · {{ label('forecastSim') }} {{ usd(Math.ceil(1440 / Math.max(1,cfg.interval_minutes)) * micros(estimate)) }}</p>
+            <p>{{ data.defaults.question_version }} · {{ label('bounds') }} · {{ label('forecastSim') }} {{ usd(Math.ceil(1440 / Math.max(1,cfg.interval_minutes)) * micros(estimate)) }}</p>
             <p v-if="preview" class="break-all rounded-lg bg-gray-50 p-3 dark:bg-dark-700">
               <strong>{{ preview.blocked ? label(preview.blocked) : label('ready') }}</strong>
               · {{ preview.mapped || '—' }} · {{ label('route') }} {{ preview.route || '—' }}
@@ -235,7 +268,22 @@ function budgetShare(amount = 0) {
   const cap = data.value?.policy.daily_micros
   return cap ? Math.min(100, amount / cap * 100) + '%' : '0%'
 }
-const filter = ref<SimFilter>({ plan: 0, revision: 0, event: 0, days: 1, page: 1, purpose: '' })
+const isLegacy = computed(() => !!current.value && current.value.settings.question_version !== data.value?.defaults.question_version)
+const scheduleBlocked = computed(() => !data.value?.policy.auto || !current.value?.settings.identity ||
+  !current.value.calibrated || current.value.metering_paused || isLegacy.value ||
+  current.value.missing_streak >= (cfg.value?.missing_limit ?? 0))
+const requestStatus = computed(() => {
+  const last = current.value?.last
+  if (!last) return 'unknown'
+  if (['correct', 'wrong'].includes(last.verdict) || last.reason === 'ambiguous') return 'requestComplete'
+  return last.reason || 'unknown'
+})
+const verdictColor = computed(() => {
+  if (current.value?.last?.verdict === 'correct') return 'text-emerald-600 dark:text-emerald-400'
+  if (current.value?.last?.verdict === 'wrong') return 'text-amber-600 dark:text-amber-400'
+  return ''
+})
+const filter = ref<SimFilter>({ question_version: 'candy-v2', plan: 0, revision: 0, event: 0, days: 1, page: 1, purpose: '' })
 const options = computed(() => [
   { key: 'protocol', values: props.account.type === 'oauth' ? ['responses'] : ['responses', 'chat'] },
   { key: 'effort', values: ['low', 'medium', 'high', 'xhigh'] }
@@ -248,6 +296,7 @@ const numbers = [
   { key: 'second_seconds', min: 1, max: 3600 },
   { key: 'window_minutes', min: 1, max: 60 },
   { key: 'cooldown_minutes', min: 1, max: 1440 },
+  { key: 'missing_limit', min: 2, max: 10 },
   { key: 'timeout', min: 1, max: 180 },
   { key: 'output', min: 128, max: 4096 }
 ] as const
@@ -269,8 +318,9 @@ function select(id: number) {
   const defaults = data.value!.defaults
   const s = current.value?.settings ?? defaults
   const identity = s.identity || 'account'
-  cfg.value = { ...s, group: s.group || groups.value[0] || 0, identity,
-    binding: identity === 'account' ? '' : s.binding, enabled: !!s.identity && s.enabled }
+  cfg.value = { ...s, question_version: defaults.question_version, missing_limit: s.missing_limit ?? defaults.missing_limit,
+    group: s.group || groups.value[0] || 0, identity,
+    binding: identity === 'account' ? '' : s.binding, enabled: !!s.identity && !isLegacy.value && s.enabled }
   // Legacy plans use CNY. Start their USD draft from today's defaults.
   const costs = s.identity ? s : defaults
   limit.value = costs.limit / 1000000
@@ -352,6 +402,10 @@ function save() {
     const input = settings.value
     preview.value = await api.preview(input)
     const pre = preview.value
+    if (input.enabled && current.value && (current.value.metering_paused || current.value.missing_streak >= input.missing_limit)) {
+      error.value = label('metering_pause')
+      return
+    }
     if (input.enabled && (pre.blocked || !current.value?.calibrated || current.value.evidence !== pre.evidence)) {
       error.value = label('needsCalibration')
       return
@@ -388,7 +442,7 @@ function filterHistory(value: SimFilter) {
 }
 function showHistory() {
   tab.value = 'records'
-  return filterHistory({ ...filter.value, plan: selected.value, revision: current.value!.revision, event: 0, page: 1, purpose: '' })
+  return filterHistory({ ...filter.value, question_version: current.value!.settings.question_version || 'candy-v1', plan: selected.value, revision: current.value!.revision, event: 0, page: 1, purpose: '' })
 }
 function review(event: SimEvent, value: string) {
   return run(async () => {

@@ -73,6 +73,12 @@ func (s *Probes) SavePlan(ctx context.Context, account, actor int64, in ProbeEdi
 	}
 	var route ProbeRoute
 	if !stopping {
+		if cfg.Identity != "" {
+			cfg.QuestionVersion = ProbeVersion
+			if cfg.MissingLimit == 0 {
+				cfg.MissingLimit = defaultMissingLimit
+			}
+		}
 		route = s.routes.Resolve(ctx, account, cfg, false)
 	}
 	err := s.write(ctx, func(t *probeTx) error {
@@ -106,7 +112,7 @@ func (s *Probes) SavePlan(ctx context.Context, account, actor int64, in ProbeEdi
 			}
 			if cfg.Enabled {
 				if !t.policy.Enabled || !t.policy.Auto || t.policy.Frozen != "" || pre.Blocked != "" ||
-					!old.Calibrated || pre.Evidence != old.Evidence {
+					!old.Calibrated || old.MeteringPaused || pre.Evidence != old.Evidence || cfg.Identity != "" && old.MissingStreak >= cfg.MissingLimit {
 					return ErrConflict
 				}
 				at := cfg.firstProbe(t.now)

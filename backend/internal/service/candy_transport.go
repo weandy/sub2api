@@ -15,23 +15,24 @@ import (
 )
 
 func candyBody(model string, cfg candy.ProbeSettings, oauth bool) ([]byte, error) {
-	body := map[string]any{"model": model, "stream": true, "store": false}
+	var body map[string]any
 	if cfg.Protocol == "chat" {
-		// Keep the route fingerprint of existing receipt-backed plans intact.
-		if cfg.Identity != "" {
-			body["stream_options"] = map[string]bool{"include_usage": true}
-		}
-		body["messages"] = []map[string]string{{"role": "user", "content": candy.Prompt}}
+		body = createOpenAIChatCompletionsTestPayload(model, candy.ProbePrompt)
+		body["stream_options"] = map[string]bool{"include_usage": true}
 		body["reasoning_effort"] = cfg.Effort
 		body["max_completion_tokens"] = cfg.Output
 	} else {
-		body["input"] = []map[string]string{{"role": "user", "content": candy.Prompt}}
-		body["reasoning"] = map[string]string{"effort": cfg.Effort}
-		body["max_output_tokens"] = cfg.Output
+		// The interactive Codex system prompt exceeds the probe's input
+		// reserve and would add unrelated instructions to a benchmark.
+		body = createOpenAITestPayload(model, oauth, candy.ProbePrompt)
+		delete(body, "instructions")
 		if oauth {
 			body["instructions"] = "You are a helpful assistant."
 		}
+		body["reasoning"] = map[string]string{"effort": cfg.Effort}
+		body["max_output_tokens"] = cfg.Output
 	}
+	body["store"] = false
 	return json.Marshal(body)
 }
 
@@ -56,9 +57,7 @@ func sendCandy(ctx context.Context, transport http.RoundTripper, target, token s
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("X-Client-Request-Id", correlation)
 	for name, values := range headers {
-		for _, value := range values {
-			req.Header.Add(name, value)
-		}
+		req.Header[name] = values
 	}
 	resp, err := transport.RoundTrip(req)
 	if err != nil {

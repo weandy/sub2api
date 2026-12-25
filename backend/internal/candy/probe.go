@@ -36,8 +36,12 @@ type Probes struct {
 
 func NewProbes(db *sql.DB, routes ProbeResolver) *Probes { return &Probes{db: db, routes: routes} }
 
+const defaultMissingLimit = 3
+
 type ProbeSettings struct {
-	Identity string `json:"identity,omitempty"`
+	QuestionVersion string `json:"question_version,omitempty"`
+	MissingLimit    int    `json:"missing_limit,omitempty"`
+	Identity        string `json:"identity,omitempty"`
 	Settings
 	Group         int64  `json:"group"`
 	Model         string `json:"model"`
@@ -52,23 +56,36 @@ type ProbeSettings struct {
 
 func (s ProbeSettings) valid() bool {
 	validIdentity := s.Identity == "" || (s.Identity == "account" && s.Binding == "") || s.Identity == "dedicated"
-	return validIdentity && s.Valid() && s.Group > 0 && ValidModel(s.Model) && (s.Binding == "" || identifier.MatchString(s.Binding)) &&
+	return validIdentity && (s.MissingLimit == 0 || s.MissingLimit >= 2 && s.MissingLimit <= 10) &&
+		(s.QuestionVersion == "" || s.QuestionVersion == ProbeVersion) && s.Valid() && s.Group > 0 && ValidModel(s.Model) && (s.Binding == "" || identifier.MatchString(s.Binding)) &&
 		(s.Protocol == "chat" || s.Protocol == "responses") && s.Offset >= 0 && s.Offset < s.IntervalMinutes &&
 		s.JitterPercent >= 0 && s.JitterPercent <= 30 &&
 		s.Timeout >= 1 && s.Timeout <= 180 && s.Output >= 128 && s.Output <= 4096 && s.Limit >= 1 && s.Limit <= 10000000
 }
 
+// LastProbe exposes only normalized diagnostic fields, never raw text or identifiers.
+type LastProbe struct {
+	Verdict   string    `json:"verdict"`
+	Reason    string    `json:"reason"`
+	Answer    string    `json:"answer"`
+	Cost      string    `json:"cost_status"`
+	Completed time.Time `json:"completed_at"`
+}
+
 type ProbePlan struct {
-	ID         int64         `json:"id"`
-	Account    int64         `json:"account_id"`
-	Revision   int64         `json:"revision"`
-	Settings   ProbeSettings `json:"settings"`
-	Evidence   string        `json:"evidence"`
-	State      SimState      `json:"state"`
-	Next       *time.Time    `json:"next_at"`
-	Blocked    string        `json:"blocked"`
-	Archived   bool          `json:"archived"`
-	Calibrated bool          `json:"calibrated"`
+	Last           *LastProbe    `json:"last,omitempty"`
+	MeteringPaused bool          `json:"metering_paused"`
+	MissingStreak  int           `json:"missing_streak"`
+	ID             int64         `json:"id"`
+	Account        int64         `json:"account_id"`
+	Revision       int64         `json:"revision"`
+	Settings       ProbeSettings `json:"settings"`
+	Evidence       string        `json:"evidence"`
+	State          SimState      `json:"state"`
+	Next           *time.Time    `json:"next_at"`
+	Blocked        string        `json:"blocked"`
+	Archived       bool          `json:"archived"`
+	Calibrated     bool          `json:"calibrated"`
 }
 
 type ProbeEdit struct {
@@ -126,19 +143,58 @@ const probeFields = `p.id,p.account_id,p.revision,p.settings,p.evidence,p.state,
  AND NOT EXISTS(SELECT 1 FROM candy_probe_receipts b WHERE b.id=a.receipt_id AND b.no_charge)
  AND a.verdict IN ('correct','wrong') AND a.actual IS NOT NULL AND a.actual<=a.reserved
  AND ((a.currency='CNY' AND a.receipt_id IS NOT NULL AND coalesce(p.settings->>'identity','')='')
- OR (a.currency='USD' AND a.cost_status='usage' AND a.actual>0 AND a.usage IS NOT NULL AND a.price_version<>''
+ OR (a.currency='USD' AND a.actual>0 AND a.price_version<>''
+ AND ((a.cost_status='usage' AND a.usage IS NOT NULL) OR (a.cost_status='conservative' AND a.actual=a.reserved))
  AND NOT EXISTS (SELECT 1 FROM candy_probe_attempts newer WHERE newer.plan_id=a.plan_id AND newer.id>a.id
- AND newer.evidence=a.evidence AND newer.cost_status='overrun'))))`
+ AND newer.evidence=a.evidence AND newer.cost_status='overrun')))),
+ (SELECT json_agg(recent ORDER BY id DESC) FROM (
+  SELECT id,verdict,reason,answer,cost_status,completed_at,settings->'missing_limit' AS missing_limit FROM candy_probe_attempts
+  WHERE plan_id=p.id AND evidence=p.evidence AND sent_at IS NOT NULL AND completed_at IS NOT NULL
+  ORDER BY id DESC LIMIT 10
+ ) recent)`
 
 func scanProbe(row interface{ Scan(...any) error }) (ProbePlan, error) {
 	var p ProbePlan
-	var cfg, state []byte
+	var cfg, state, history []byte
 	var enabled bool
-	if err := row.Scan(&p.ID, &p.Account, &p.Revision, &cfg, &p.Evidence, &state, &p.Next, &p.Blocked, &p.Archived, &enabled, &p.Calibrated); err != nil {
+	if err := row.Scan(&p.ID, &p.Account, &p.Revision, &cfg, &p.Evidence, &state, &p.Next, &p.Blocked, &p.Archived, &enabled, &p.Calibrated, &history); err != nil {
 		return p, err
 	}
 	if err := json.Unmarshal(cfg, &p.Settings); err != nil {
 		return p, err
+	}
+	if len(history) > 0 {
+		var recent []struct {
+			LastProbe
+			MissingLimit int `json:"missing_limit"`
+		}
+		if err := json.Unmarshal(history, &recent); err != nil {
+			return p, err
+		}
+		p.Last = &recent[0].LastProbe
+		for _, attempt := range recent {
+			if attempt.Cost != "conservative" {
+				break
+			}
+			p.MissingStreak++
+		}
+		// Each attempt snapshots the threshold then in force. Raising it
+		// after a pause cannot re-arm a plan without metered evidence.
+		for i, attempt := range recent[:p.MissingStreak] {
+			if attempt.MissingLimit > 0 && p.MissingStreak-i >= attempt.MissingLimit {
+				p.MeteringPaused = true
+				break
+			}
+		}
+	}
+	if p.Settings.Identity != "" {
+		if p.Settings.MissingLimit == 0 {
+			p.Settings.MissingLimit = defaultMissingLimit
+		}
+		p.MeteringPaused = p.MeteringPaused || p.MissingStreak >= p.Settings.MissingLimit
+		if p.Settings.QuestionVersion != ProbeVersion {
+			p.Calibrated = false
+		}
 	}
 	p.Settings.Enabled = enabled
 	return p, json.Unmarshal(state, &p.State)

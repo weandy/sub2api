@@ -66,7 +66,7 @@ func TestCandyDirectRoutes(t *testing.T) {
 				if (tc.auth == AccountTypeOAuth) != (r.Header.Get("ChatGPT-Account-ID") == "test-account") {
 					t.Error("identity mismatch")
 				}
-				prompt, _ := json.Marshal(candy.Prompt)
+				prompt, _ := json.Marshal(candy.ProbePrompt)
 				if strings.Count(string(raw), string(prompt)) != 1 {
 					t.Error("prompt changed")
 				}

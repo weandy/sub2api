@@ -58,7 +58,12 @@ func (s *Probes) claim(ctx context.Context, candidate ProbePlan, route ProbeRout
  WHERE plan_id=$1 AND completed_at IS NULL AND intent_at IS NULL`, p.ID, p.Revision, t.policy.Epoch, p.Evidence, t.now).Scan(&d.ID, &valid)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			if !p.Settings.Enabled || !p.Calibrated || !t.policy.Auto || p.Next == nil || p.Next.After(t.now) {
+			// A retired question or an invalidated diagnostic cannot keep a
+			// past-due plan at the head of the scheduler queue.
+			if p.Settings.Enabled && (!p.Calibrated || p.MeteringPaused) {
+				return t.exec("UPDATE candy_probe_plans SET enabled=false,next_at=NULL,blocked='needsCalibration' WHERE id=$1", p.ID)
+			}
+			if !p.Settings.Enabled || !t.policy.Auto || p.Next == nil || p.Next.After(t.now) {
 				return nil
 			}
 			d.Purpose = "routine"
@@ -83,6 +88,9 @@ func (s *Probes) claim(ctx context.Context, candidate ProbePlan, route ProbeRout
 			return err
 		}
 		reason := pre.Blocked
+		if p.Settings.Identity != "" && p.Settings.QuestionVersion != ProbeVersion {
+			reason = "target_changed"
+		}
 		if reason == "" && route.Check != nil && !route.Check(t.ctx, t.Tx) {
 			reason = "snapshot"
 		}
@@ -259,6 +267,11 @@ func (t *probeTx) complete(p ProbePlan, d probeJob, r ProbeResult, upstream stri
 			p.Evidence = ""
 			p.Settings.Enabled = false
 			p.Blocked = r.Reason
+		}
+		if currency == "USD" && reserved > 0 && !d.Sent.IsZero() && d.charge <= 0 && p.Evidence != "" {
+			if err := t.limitUnmetered(&p); err != nil {
+				return err
+			}
 		}
 		state, err := json.Marshal(p.State)
 		if err != nil {

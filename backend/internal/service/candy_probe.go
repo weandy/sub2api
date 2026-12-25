@@ -214,9 +214,7 @@ func (s *candyResolver) resolve(ctx context.Context, a *Account, cfg candy.Probe
 			return block("expired")
 		}
 		revision = a.GetChatGPTUserID()
-		setOpenAIChatGPTAccountHeaders(headers, a)
-		headers.Set("originator", resolveOpenAIUpstreamOriginator(nil, true))
-		enforceCodexIdentityHeadersWithUA(headers, s.gateway.codexIdentityOverrideUA(a))
+		setOAuthTestHeaders(headers, a, s.gateway.codexIdentityOverrideUA(a))
 	} else {
 		base, err := s.gateway.validateUpstreamBaseURL(a.GetOpenAIBaseURL())
 		if err != nil || a.UpdatedAt.IsZero() {
@@ -310,7 +308,12 @@ func (s *candyResolver) resolve(ctx context.Context, a *Account, cfg candy.Probe
 		if err := proxyutil.ConfigureTransportProxy(transport, proxyURL); err != nil {
 			return candy.ProbeResult{Verdict: "availability", Reason: "plugin"}, ""
 		}
-		return sendCandy(ctx, transport, target, token, headers, header, correlation, cfg.Protocol, mapped, cfg.Effort, body)
+		requestHeaders := headers.Clone()
+		if a.IsOpenAIApiKey() && cfg.Protocol == "responses" && !isOfficialOpenAIModelsBaseURL(target) {
+			// Generate the per-request window ID after computing the route fingerprint.
+			applyOpenAICodexProbeHeaders(requestHeaders)
+		}
+		return sendCandy(ctx, transport, target, token, requestHeaders, header, correlation, cfg.Protocol, mapped, cfg.Effort, body)
 	}
 	return route
 }

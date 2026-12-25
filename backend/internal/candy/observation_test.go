@@ -11,6 +11,8 @@ import (
 )
 
 func TestCandyFrozenQuestion(t *testing.T) {
+	require.Equal(t, "candy-v2", ProbeVersion)
+	require.Equal(t, "df1a06950b3883d44cb2f1046164281bd7e6ba09c6792c3042e6658dfbb30eb5", fmt.Sprintf("%x", sha256.Sum256([]byte(ProbePrompt))))
 	require.Equal(t, "candy-v1", Version)
 	require.Equal(t, "cfa1acbd8dcd9ddf9fd99de0ce376cee47dcbfe6d8ae749f7ccd55f265f77a53", fmt.Sprintf("%x", sha256.Sum256([]byte(Prompt))))
 	// Enumerate both shapes independently. A failure lacks both cross-flavour pairs.

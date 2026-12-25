@@ -9,6 +9,8 @@ import (
 
 const costTotals = `count(*) AS count,coalesce(sum(actual),0) AS charged,
  coalesce(sum(account_micros),0) AS estimated,count(account_micros) AS estimated_count,
+ coalesce(sum(actual) FILTER (WHERE cost_status='conservative'),0) AS conservative_micros,
+ coalesce(sum(actual) FILTER (WHERE cost_status IN ('usage','overrun')),0) AS measured_micros,
  count(*) FILTER (WHERE cost_status='conservative') AS missing`
 
 type ProbeView struct {
@@ -26,13 +28,16 @@ func (s *Probes) Dashboard(ctx context.Context, account int64, f SimFilter) (Pro
 	defaults.FirstSeconds, defaults.SecondSeconds, defaults.WindowMinutes = 150, 210, 15
 	view := ProbeView{
 		Plans: []ProbePlan{}, Bindings: map[string]string{},
-		Defaults: ProbeSettings{Settings: defaults, Identity: "account", Protocol: "responses", Timeout: 90, Output: 4096, Limit: 500000, JitterPercent: 15},
+		Defaults: ProbeSettings{QuestionVersion: ProbeVersion, MissingLimit: defaultMissingLimit, Settings: defaults, Identity: "account", Protocol: "responses", Timeout: 90, Output: 4096, Limit: 500000, JitterPercent: 15},
 	}
 	if f.Days == 0 {
 		f.Days = 1
 	}
 	if f.Page == 0 {
 		f.Page = 1
+	}
+	if f.QuestionVersion != "" && f.QuestionVersion != Version && f.QuestionVersion != ProbeVersion {
+		return view, ErrInvalid
 	}
 	if f.Plan < 0 || f.Event < 0 || f.Revision < 0 || f.Page < 1 || f.Page > 100000 ||
 		!slices.Contains([]int{1, 7, 30}, f.Days) || !slices.Contains([]string{"", "routine", "confirmation", "diagnostic"}, f.Purpose) {
@@ -66,6 +71,17 @@ func (s *Probes) Dashboard(ctx context.Context, account int64, f SimFilter) (Pro
 	}
 	if err = rows.Err(); err != nil {
 		return view, err
+	}
+	// Old clients without a filter see one question cohort, including
+	// v1-only accounts. The daily ledger always covers every version.
+	if f.QuestionVersion == "" {
+		f.QuestionVersion = Version
+		for _, plan := range view.Plans {
+			if plan.Settings.QuestionVersion == ProbeVersion {
+				f.QuestionVersion = ProbeVersion
+				break
+			}
+		}
 	}
 	grants, err := tx.QueryContext(ctx, `SELECT binding,price_version FROM candy_probe_grants WHERE account_id=$1 AND NOT revoked AND valid_until>now() ORDER BY binding`, account)
 	if err != nil {
@@ -110,7 +126,8 @@ func (s *Probes) Dashboard(ctx context.Context, account int64, f SimFilter) (Pro
 	err = tx.QueryRowContext(ctx, `WITH samples AS (
  SELECT a.id,a.plan_id,a.revision,a.purpose,a.step,a.settings,a.evidence,a.event_id,a.sent_at,a.created_at,a.completed_at,
   a.verdict,a.reason,a.transport_reason,a.answer,a.replay_of,a.reserved,a.actual,a.day,a.settled_at,a.currency,a.cost_status,a.usage,a.price_version,a.account_micros
- FROM candy_probe_attempts a WHERE a.account_id=$7 AND ($1::bigint=0 OR a.plan_id=$1) AND ($2::bigint=0 OR a.revision=$2)
+ FROM candy_probe_attempts a WHERE a.account_id=$7
+ AND coalesce(nullif(a.settings->>'question_version',''),'candy-v1')=$8 AND ($1::bigint=0 OR a.plan_id=$1) AND ($2::bigint=0 OR a.revision=$2)
  AND ($3::text='' OR a.purpose=$3) AND (CASE WHEN $4::bigint>0 THEN a.event_id=$4 ELSE a.created_at>=now()-$5::int*interval '24 hours' END)
  ), page AS (SELECT * FROM samples ORDER BY id DESC LIMIT 20 OFFSET $6)
  SELECT json_build_object('items',coalesce((SELECT json_agg(x ORDER BY x.id DESC) FROM page x),'[]'),
@@ -126,7 +143,7 @@ func (s *Probes) Dashboard(ctx context.Context, account int64, f SimFilter) (Pro
  'skipped',count(*) FILTER(WHERE verdict='skipped'),
  'confirmed',count(*) FILTER(WHERE purpose='confirmation' AND step=3 AND verdict='wrong'),
  'diagnostics',count(*) FILTER(WHERE purpose='diagnostic'),
- 'followups',count(*) FILTER(WHERE purpose='confirmation')) FROM samples`, f.Plan, f.Revision, f.Purpose, f.Event, f.Days, (f.Page-1)*20, account).Scan(&history)
+ 'followups',count(*) FILTER(WHERE purpose='confirmation')) FROM samples`, f.Plan, f.Revision, f.Purpose, f.Event, f.Days, (f.Page-1)*20, account, f.QuestionVersion).Scan(&history)
 	if err != nil {
 		return view, err
 	}

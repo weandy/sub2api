@@ -75,6 +75,7 @@ export interface SimEvent {
 }
 
 export interface SimFilter {
+  question_version?: string
   plan: number
   revision: number
   purpose: string

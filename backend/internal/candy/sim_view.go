@@ -8,12 +8,13 @@ import (
 )
 
 type SimFilter struct {
-	Plan     int64  `form:"plan"`
-	Revision int64  `form:"revision"`
-	Event    int64  `form:"event"`
-	Purpose  string `form:"purpose"`
-	Days     int    `form:"days"`
-	Page     int    `form:"page"`
+	QuestionVersion string `form:"question_version"`
+	Plan            int64  `form:"plan"`
+	Revision        int64  `form:"revision"`
+	Event           int64  `form:"event"`
+	Purpose         string `form:"purpose"`
+	Days            int    `form:"days"`
+	Page            int    `form:"page"`
 }
 
 type Dashboard struct {

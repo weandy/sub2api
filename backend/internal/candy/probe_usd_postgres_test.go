@@ -91,7 +91,8 @@ func TestCandyUSDAccounting(t *testing.T) {
 	route.missing = true
 	queue("missing")
 	require.NoError(t, s.tick(ctx))
-	require.False(t, read().Plans[0].Calibrated)
+	require.True(t, read().Plans[0].Calibrated)
+	require.Equal(t, "conservative", read().Plans[0].Last.Cost)
 	totals(50000, 0)
 	route.missing = false
 	id := queue("measured")
@@ -207,4 +208,87 @@ func TestCandyUpgradePreservesYuanHistory(t *testing.T) {
 	require.NoError(t, db.QueryRow("SELECT settled,usd_settled FROM candy_probe_days").Scan(&yuan, &usd))
 	require.EqualValues(t, 30000, yuan)
 	require.Zero(t, usd)
+}
+
+func TestCandyMissingUsageBackoffAndRecovery(t *testing.T) {
+	ctx := context.Background()
+	db := testSimulator(t).db
+	route := &usdFixture{charge: 1200, missing: true}
+	s := NewProbes(db, route)
+	read := func(version string) ProbeView {
+		v, err := s.Dashboard(ctx, 1, SimFilter{QuestionVersion: version})
+		require.NoError(t, err)
+		return v
+	}
+	view := read("")
+	policy := view.Policy.Policy
+	policy.Enabled, policy.Manual, policy.Auto = true, true, true
+	require.NoError(t, s.SavePolicy(ctx, policy, false))
+	cfg := view.Defaults
+	cfg.Group, cfg.Model = 2, "public"
+	cfg.JitterPercent = 0
+	preview, err := s.Preflight(ctx, 1, cfg)
+	require.NoError(t, err)
+	p, err := s.SavePlan(ctx, 1, 7, ProbeEdit{Settings: cfg, Evidence: preview.Evidence})
+	require.NoError(t, err)
+	diagnose := func(key string) {
+		_, err := s.Diagnose(ctx, 1, 7, Diagnostic{ID: p.ID, Revision: p.Revision, Evidence: p.Evidence, Key: key})
+		require.NoError(t, err)
+		require.NoError(t, s.tick(ctx))
+		p = read("").Plans[0]
+	}
+	diagnose("first")
+	require.True(t, p.Calibrated)
+	require.Equal(t, 1, p.MissingStreak)
+	require.Equal(t, "21", p.Last.Answer)
+	require.Equal(t, ProbeVersion, p.Settings.QuestionVersion)
+	cfg.Enabled = true
+	enable := func() (ProbePlan, error) {
+		return s.SavePlan(ctx, 1, 7, ProbeEdit{Settings: cfg, ID: p.ID, Revision: p.Revision, Evidence: p.Evidence})
+	}
+	p, err = enable()
+	require.NoError(t, err)
+	require.NoError(t, s.tick(ctx))
+	p = read("").Plans[0]
+	require.Equal(t, 2, p.MissingStreak)
+	require.NotNil(t, p.Next)
+	require.True(t, p.Next.After(time.Now().Add(119*time.Minute)))
+	_, err = db.Exec("UPDATE candy_probe_plans SET next_at=now()-interval '1 second'")
+	require.NoError(t, err)
+	require.NoError(t, s.tick(ctx))
+	p = read("").Plans[0]
+	require.Equal(t, "metering_pause", p.Blocked)
+	require.False(t, p.Settings.Enabled)
+	require.Nil(t, p.Next)
+	_, err = enable()
+	require.ErrorIs(t, err, ErrConflict)
+	require.NoError(t, s.tick(ctx))
+	require.EqualValues(t, 3, route.calls.Load())
+	cfg.MissingLimit = 4
+	disabled := cfg
+	disabled.Enabled = false
+	p, err = s.SavePlan(ctx, 1, 7, ProbeEdit{Settings: disabled, ID: p.ID, Revision: p.Revision, Evidence: p.Evidence})
+	require.NoError(t, err)
+	require.True(t, p.MeteringPaused)
+	_, err = enable()
+	require.ErrorIs(t, err, ErrConflict)
+	route.missing = false
+	diagnose("recovery")
+	require.Zero(t, p.MissingStreak)
+	require.False(t, p.Settings.Enabled)
+	require.Equal(t, "usage", p.Last.Cost)
+	_, err = enable()
+	require.NoError(t, err)
+	_, err = db.Exec(`UPDATE candy_probe_attempts SET settings=settings-'question_version' WHERE id=(SELECT min(id) FROM candy_probe_attempts)`)
+	require.NoError(t, err)
+	var history struct{ Total int }
+	require.NoError(t, json.Unmarshal(read(Version).History, &history))
+	require.Equal(t, 1, history.Total)
+	v2 := read(ProbeVersion)
+	require.NoError(t, json.Unmarshal(v2.History, &history))
+	require.Equal(t, 3, history.Total)
+	require.NoError(t, json.Unmarshal(read("").History, &history))
+	require.Equal(t, 3, history.Total)
+	require.Contains(t, string(v2.Ledger), `"conservative_micros":150000`)
+	require.Contains(t, string(v2.Ledger), `"measured_micros":1200`)
 }

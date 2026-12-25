@@ -10,6 +10,11 @@
         <input class="input w-20" type="number" min="0" :value="filter.revision" :title="label('allVersions')"
           @change="change({ revision: Number(value($event)) })" />
       </label>
+      <select v-if="'bindings' in data" class="input w-auto" name="question_version" :aria-label="label('questionVersion')"
+        :value="filter.question_version" @change="change({ question_version: value($event), revision: 0 })">
+        <option :value="data.defaults.question_version">{{ label('baseline') }} · {{ data.defaults.question_version }}</option>
+        <option value="candy-v1">{{ label('legacyQuestion') }} · candy-v1</option>
+      </select>
       <select class="input w-auto" :value="filter.purpose" :aria-label="label('purpose')" @change="change({ purpose: value($event) })">
         <option value="">{{ label('purpose') }}</option>
         <option v-for="key in ['routine','confirmation','diagnostic']" :key="key" :value="key">{{ label(key) }}</option>
@@ -48,7 +53,9 @@
         <tbody>
           <tr v-for="a in data.history.items" :key="a.id" class="border-t border-gray-200 dark:border-dark-600">
             <td class="py-3">#{{ a.id }} · {{ date(a.created_at) }}<br />{{ label('sent') }} {{ date(a.sent_at) }}<br />{{ label('finished') }} {{ date(a.completed_at) }}</td>
-            <td>#{{ a.plan_id }} r{{ a.revision }} · {{ a.evidence.slice(0, 12) }}<br />{{ target(a.settings) }}<br /><span v-if="'scenario' in a.settings">{{ label(a.settings.scenario) }}</span></td>
+            <td>#{{ a.plan_id }} r{{ a.revision }} · {{ a.evidence.slice(0, 12) }}<br />{{ target(a.settings) }}<br />
+              <span v-if="'scenario' in a.settings">{{ label(a.settings.scenario) }}</span>
+              <span v-else>{{ a.settings.question_version || 'candy-v1' }}</span></td>
             <td>{{ label(a.purpose) }} {{ a.step ? a.step + '/3' : '' }} · {{ label(a.verdict) }} {{ a.answer }}<br />
               {{ a.reason ? label(a.reason) : '' }} {{ a.replay_of ? '#' + a.replay_of : '' }}
               <span v-if="a.transport_reason && a.transport_reason !== a.reason"> · {{ label(a.transport_reason) }}</span>

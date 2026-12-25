@@ -6,12 +6,23 @@ export interface ProbeSettings extends Omit<SimSettings, 'fixture' | 'scenario' 
   identity: 'account' | 'dedicated' | ''
   binding: string
   jitter_percent: number
+  question_version?: string
+  missing_limit: number
 }
 
 export interface ProbePlan extends Omit<SimPlan, 'settings'> {
   settings: ProbeSettings
   account_id: number
   calibrated: boolean
+  missing_streak: number
+  metering_paused: boolean
+  last?: {
+    completed_at: string
+    verdict: string
+    answer: string
+    reason: string
+    cost_status: string
+  }
 }
 
 export interface Preflight extends SimPreview {
@@ -30,6 +41,8 @@ export interface ProbeCosts {
   estimated: number
   estimated_count: number
   missing: number
+  conservative_micros: number
+  measured_micros: number
 }
 
 export interface ProbeCostRow extends ProbeCosts {

@@ -236,6 +236,7 @@ func TestAccountTestService_OpenAITextProbeRequiresVisibleOutput(t *testing.T) {
 		{"only whitespace", true, `data: {"type":"response.output_text.delta","delta":" "}` + "\n\n" + empty, false},
 		{"terminal output", true, completed + "\n\n", true},
 		{"terminal without newline", true, completed, true},
+		{"optional sequence metadata", true, `data: {"type":"response.completed","sequence_number":"1","response":{"output_text":"pong"}}`, true},
 		{"output text done", true, finalText + empty, true},
 		{"output item done", true, `data: {"type":"response.output_item.done","item":{"type":"message","content":[{"type":"output_text","text":"pong"}]}}` + "\n\n" + empty, true},
 		{"failed done after content", true, delta + `data: {"type":"response.done","response":{"status":"failed"}}` + "\n\n", false},
