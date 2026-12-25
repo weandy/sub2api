@@ -1393,6 +1393,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 
 		forwardResult := &OpenAIForwardResult{
 			UpstreamTerminalEvent:         observedOpenAITerminalEvent(c),
+			diagnosticComplete:            observedDiagnosticCompletion(c),
 			RequestID:                     resp.Header.Get("x-request-id"),
 			UpstreamHeaders:               resp.Header,
 			ResponseID:                    responseID,

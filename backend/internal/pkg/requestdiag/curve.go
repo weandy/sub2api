@@ -61,7 +61,9 @@ func (c *uploadCurve) observe(start, now time.Time, received, length int64) {
 		return
 	}
 	c.measured += delta
-	if float64(received-c.window.bytes) < 500000*delta.Seconds() {
+	// 500,000 bytes/s = one byte per 2,000 ns. Round the required
+	// byte count up without multiplying a potentially large byte count.
+	if received-c.window.bytes <= (delta.Nanoseconds()-1)/2000 {
 		c.slow += delta
 		c.consecutive += delta
 		c.longest = max(c.longest, c.consecutive)

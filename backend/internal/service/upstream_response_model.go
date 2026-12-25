@@ -34,9 +34,11 @@ type upstreamResponseModelObserver struct {
 	// firstTier holds the first non-terminal tier declaration; it is discarded
 	// when later non-terminal declarations disagree. terminalTier comes from a
 	// terminal event and always wins.
-	firstTier         string
-	firstTierConflict bool
-	terminalTier      string
+	firstTier          string
+	firstTierConflict  bool
+	terminalTier       string
+	diagnosticComplete bool
+	diagnosticRejected bool
 }
 
 func (o *upstreamResponseModelObserver) Observe(model string, terminal bool) {
@@ -76,6 +78,29 @@ func (o *upstreamResponseModelObserver) ObserveOpenAI(payload []byte, eventType 
 	o.meter.observe(payload, eventType)
 	model := firstValidTrimmedGJSONString(payload, "response.model", "model")
 	terminal := isUpstreamResponseModelTerminalEvent(eventType)
+	if terminal || eventType == "error" || eventType == "" {
+		// A non-streaming HTTP 200 can carry an incomplete result. Keep
+		// diagnostic eligibility independent of billing and scheduling.
+		status := gjson.GetBytes(payload, "response.status")
+		if !status.Exists() {
+			status = gjson.GetBytes(payload, "status")
+		}
+		switch strings.TrimSpace(eventType) {
+		case "response.completed", "response.done":
+			o.diagnosticComplete = true
+			if status.Exists() && status.String() != "completed" {
+				o.diagnosticRejected = true
+			}
+		case "":
+			if status.String() == "completed" {
+				o.diagnosticComplete = true
+			} else if status.Exists() {
+				o.diagnosticRejected = true
+			}
+		default:
+			o.diagnosticRejected = true
+		}
+	}
 	o.Observe(model, terminal)
 	// Every payload that declares a service tier also declares a model, so
 	// model-free delta frames skip the extra lookups entirely.
@@ -212,6 +237,11 @@ func upstreamResponseModelObserverFromContext(c *gin.Context) *upstreamResponseM
 	}
 	observer, _ := value.(*upstreamResponseModelObserver)
 	return observer
+}
+
+func observedDiagnosticCompletion(c *gin.Context) bool {
+	o := upstreamResponseModelObserverFromContext(c)
+	return o != nil && o.diagnosticComplete && !o.diagnosticRejected
 }
 
 func observedOpenAITerminalEvent(c *gin.Context) string {

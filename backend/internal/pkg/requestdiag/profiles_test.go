@@ -36,6 +36,12 @@ func TestRequestDiagCurve(t *testing.T) {
 
 func TestRequestDiagCurvePartialAndThreshold(t *testing.T) {
 	start := time.Now()
+	var boundary uploadCurve
+	boundary.observe(start, start, 1, -1)
+	boundary.observe(start, start.Add(time.Second+10*time.Microsecond), 500006, -1)
+	if boundary.slow != 0 {
+		t.Fatal("exactly 500000 B/s")
+	}
 	var c uploadCurve
 	for i, n := range []int64{1, 400001, 900001, 1300001} {
 		c.observe(start, start.Add(time.Duration(i)*time.Second), n, math.MaxInt64)

@@ -1366,6 +1366,7 @@ func mergeOpenAIUsageNonZero(dst *OpenAIUsage, src OpenAIUsage) {
 		dst.CacheCreation30mInputTokens = src.CacheCreation30mInputTokens
 		dst.CacheCreation12hInputTokens = src.CacheCreation12hInputTokens
 	}
+	dst.diagnosticOutputZero = dst.diagnosticOutputZero || src.diagnosticOutputZero
 	dst.diagnosticReadZero = dst.diagnosticReadZero || src.diagnosticReadZero
 	dst.diagnosticWriteZero = dst.diagnosticWriteZero || src.diagnosticWriteZero
 	if src.CacheReadInputTokens > 0 {
@@ -1725,9 +1726,13 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 	if inputTokens == 0 {
 		inputTokens = value.Get("prompt_tokens").Int()
 	}
-	outputTokens := value.Get("output_tokens").Int()
+	output := value.Get("output_tokens")
+	outputTokens := output.Int()
+	outputZero := output.Type == gjson.Number && output.Float() == 0
 	if outputTokens == 0 {
-		outputTokens = value.Get("completion_tokens").Int()
+		completion := value.Get("completion_tokens")
+		outputTokens = completion.Int()
+		outputZero = outputZero || (completion.Type == gjson.Number && completion.Float() == 0)
 	}
 	// xAI reports visible output separately from reasoning_tokens; OpenAI
 	// folds reasoning into completion/output. Use total_tokens to tell them apart.
@@ -1762,6 +1767,7 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 		CacheCreation30mInputTokens: cache30m,
 		CacheCreation12hInputTokens: cache12h,
 		CacheReadInputTokens:        cacheReadTokens,
+		diagnosticOutputZero:        outputZero,
 		diagnosticReadZero:          readZero,
 		diagnosticWriteZero:         writeZero,
 		ImageOutputTokens:           int(imageOutputTokens),

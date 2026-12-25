@@ -95,6 +95,7 @@ func TestOpenAIGatewayService_OAuthPassthrough_StreamTrueStillStreams(t *testing
 
 	require.True(t, gjson.GetBytes(upstream.lastBody, "stream").Bool())
 	require.True(t, result.Stream)
+	require.True(t, result.diagnosticComplete)
 	require.True(t, strings.HasPrefix(rec.Header().Get("Content-Type"), "text/event-stream"), "Content-Type=%q", rec.Header().Get("Content-Type"))
 	require.Contains(t, rec.Body.String(), "event: response.completed")
 }
@@ -131,6 +132,7 @@ func TestOpenAIGatewayService_OAuthStreamFalseIncompleteReturnsJSON(t *testing.T
 		require.Equal(t, "Hel", gjson.GetBytes(rec.Body.Bytes(), "output.0.content.0.text").String())
 		require.Equal(t, 5, result.Usage.InputTokens)
 		require.Equal(t, 16, result.Usage.OutputTokens)
+		require.False(t, result.diagnosticComplete)
 	}
 }
 
@@ -138,11 +140,13 @@ func TestOpenAIGatewayService_OAuthStreamFalseCancelledReturnsJSON(t *testing.T)
 	cancelledSSE := "event: response.cancelled\n" +
 		`data: {"type":"response.cancelled","response":{"id":"resp_7978","object":"response","status":"cancelled","output":[],"usage":{"input_tokens":5,"output_tokens":0,"total_tokens":5}}}` + "\n\n"
 	for _, passthrough := range []bool{true, false} {
-		rec, _, _ := runOpenAIOAuthNonStreamRegression(t, passthrough,
+		rec, _, result := runOpenAIOAuthNonStreamRegression(t, passthrough,
 			`{"model":"gpt-5.4","instructions":"x","input":"hi","stream":false}`, cancelledSSE)
 
 		require.True(t, strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json"), "passthrough=%v Content-Type=%q", passthrough, rec.Header().Get("Content-Type"))
 		require.Equal(t, "cancelled", gjson.GetBytes(rec.Body.Bytes(), "status").String(), "passthrough=%v body=%s", passthrough, rec.Body.String())
+		require.False(t, result.diagnosticComplete)
+		require.True(t, result.Usage.diagnosticOutputZero)
 	}
 }
 
@@ -157,6 +161,25 @@ func TestOpenAIGatewayService_OAuthStreamFalseWithoutUpstreamContentTypeReturnsJ
 
 		require.True(t, gjson.GetBytes(upstream.lastBody, "stream").Bool(), "passthrough=%v", passthrough)
 		require.False(t, result.Stream, "passthrough=%v", passthrough)
+		require.True(t, result.diagnosticComplete)
 		requireSingleJSONResponsesObject(t, rec)
+	}
+}
+
+func TestRequestDiagNativeNonStreamStatus(t *testing.T) {
+	for _, passthrough := range []bool{true, false} {
+		for _, status := range []string{"completed", "cancelled", "incomplete", ""} {
+			body := `{"object":"response","model":"gpt-5.4","output":[],"usage":{"input_tokens":5}}`
+			if status != "" {
+				body = `{"status":"` + status + `",` + body[1:]
+			}
+			header := http.Header{"Content-Type": []string{"application/json"}}
+			rec, _, result := runOpenAIOAuthNonStreamRegressionWithHeader(t, passthrough,
+				`{"model":"gpt-5.4","instructions":"x","input":"hi","stream":false}`, header, body)
+			require.Equal(t, status, gjson.GetBytes(rec.Body.Bytes(), "status").String())
+			require.Equal(t, 5, result.Usage.InputTokens)
+			require.False(t, result.Usage.diagnosticOutputZero)
+			require.Equal(t, status == "completed", result.diagnosticComplete)
+		}
 	}
 }

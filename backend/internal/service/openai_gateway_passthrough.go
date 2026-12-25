@@ -495,6 +495,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 	forwardResult := &OpenAIForwardResult{
 		UpstreamTerminalEvent:         observedOpenAITerminalEvent(c),
+		diagnosticComplete:            observedDiagnosticCompletion(c),
 		RequestID:                     resp.Header.Get("x-request-id"),
 		UpstreamHeaders:               resp.Header,
 		ResponseID:                    responseID,

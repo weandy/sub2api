@@ -175,7 +175,7 @@ MODELS = ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt
           "gpt-5.5", "gpt-5.5-pro", "gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex", "gpt-5.3-codex-spark",
           "gpt-5.2", "gpt-5.2-codex", "codex-auto-review", "other")
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "other")
-TIERS = ("auto", "default", "flex", "priority", "scale", "other")
+TIERS = ("auto", "default", "flex", "priority", "scale", "ultrafast", "other")
 TOKENS = ("0", "lt1k", "1-8k", "8-32k", "32-128k", "128-256k", "ge256k")
 RATIOS = ("0", "lt50", "50-90", "ge90")
 

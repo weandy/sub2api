@@ -42,7 +42,7 @@ func tier(v *string) string {
 	if v == nil {
 		return "unknown"
 	}
-	return label(*v, "auto", "default", "flex", "priority", "scale")
+	return label(*v, "auto", "default", "flex", "priority", "scale", "ultrafast")
 }
 
 func tokens(n int) string {

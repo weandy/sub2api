@@ -245,8 +245,8 @@ type OpenAIUsage struct {
 	BillingServiceTier    string `json:"-"`
 	HasBillingServiceTier bool   `json:"-"`
 
-	cacheCreationInputTokensPresent         bool
-	diagnosticReadZero, diagnosticWriteZero bool
+	cacheCreationInputTokensPresent                               bool
+	diagnosticReadZero, diagnosticWriteZero, diagnosticOutputZero bool
 }
 
 // OpenAIForwardResult represents the result of forwarding
@@ -296,6 +296,7 @@ type OpenAIForwardResult struct {
 	// UpstreamTerminalEvent is the normalized terminal event observed on an
 	// upstream Responses WebSocket turn. Empty preserves legacy/non-WS success.
 	UpstreamTerminalEvent string
+	diagnosticComplete    bool
 	ResponseHeaders       http.Header
 	Duration              time.Duration
 	FirstTokenMs          *int
@@ -348,9 +349,21 @@ func (r *OpenAIForwardResult) RecordDiagnosticWorkload(d *requestdiag.Trace, acc
 	if r.UsageEstimated || r.OpenAIWSMode || r.ClientDisconnect || len(r.TurnUsages) > 1 || r.UpstreamResponseModelConflict {
 		return
 	}
+	if !r.diagnosticComplete {
+		return
+	}
+	switch r.UpstreamTerminalEvent {
+	case "", "response.completed", "response.done":
+	default:
+		return
+	}
 	u := r.Usage
 	if u.InputTokens <= 0 || u.OutputTokens < 0 || u.CacheReadInputTokens > u.InputTokens {
 		return
+	}
+	output := u.OutputTokens
+	if output == 0 && !u.diagnosticOutputZero {
+		output = -1
 	}
 	read, creation := u.CacheReadInputTokens, u.billingUsageTokens().CacheCreationTokens
 	if read == 0 && !u.diagnosticReadZero {
@@ -363,7 +376,7 @@ func (r *OpenAIForwardResult) RecordDiagnosticWorkload(d *requestdiag.Trace, acc
 	if model == "" {
 		model = r.Model
 	}
-	d.Workload(accountID, model, r.RequestedReasoningEffort, r.ReasoningEffort, r.ServiceTier, r.UpstreamResponseServiceTier, r.Stream, u.InputTokens, u.OutputTokens, read, creation)
+	d.Workload(accountID, model, r.RequestedReasoningEffort, r.ReasoningEffort, r.ServiceTier, r.UpstreamResponseServiceTier, r.Stream, u.InputTokens, output, read, creation)
 }
 
 const openAIResponsesUpstreamEndpoint = "/v1/responses"
