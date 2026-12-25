@@ -321,6 +321,10 @@ func (s *OpenAIGatewayService) handleOpenAIWSErrorEventTransientFailure(ctx cont
 	if eventType != "error" {
 		return
 	}
+	if status := isolatedStreamStatus(account, payload); status != 0 {
+		s.handleOpenAIAccountUpstreamError(ctx, account, status, headers, payload, canonicalModel)
+		return
+	}
 	status := openAIWSPayloadTransientStatus(payload)
 	if status != 0 {
 		if status == http.StatusTooManyRequests {
@@ -334,6 +338,10 @@ func (s *OpenAIGatewayService) handleOpenAIWSErrorEventTransientFailure(ctx cont
 // failures and transient failures. Its return value lets stream callers avoid
 // applying the same transition twice for an error/response.failed pair.
 func (s *OpenAIGatewayService) handleOpenAIWSFailureAccountSideEffects(ctx context.Context, account *Account, canonicalModel string, headers http.Header, payload []byte) bool {
+	if status := isolatedStreamStatus(account, payload); status != 0 {
+		s.handleOpenAIAccountUpstreamError(ctx, account, status, headers, payload, canonicalModel)
+		return true
+	}
 	message := extractOpenAISSEErrorMessage(payload)
 	status := openAIStreamFailureStatus(payload, message)
 	switch status {
@@ -394,7 +402,7 @@ func replaceOpenAIWSMessageModel(message []byte, _, toModel string) []byte {
 
 // Normalize a client copy after the raw event has been observed for billing.
 func publicOpenAIWSEvent(c *gin.Context, message []byte, eventType, originalModel string) []byte {
-	if cleaned, changed := sanitizeOpenAIResponseFailedEventForClient(message, eventType, true); changed {
+	if cleaned, changed := sanitizeOpenAIWSFrame(message, eventType); changed {
 		message = cleaned
 	}
 	message = restoreOpenAIResponsesInstructionsEchoInEvent(c, message)

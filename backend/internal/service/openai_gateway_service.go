@@ -1013,7 +1013,7 @@ func (s *OpenAIGatewayService) writeOpenAIWSFallbackErrorResponse(c *gin.Context
 	}
 
 	setOpsUpstreamError(c, statusCode, upstreamMessage, "")
-	if account != nil {
+	if account != nil && !IsolatedOpenAIAttempt(c) {
 		proxyID, proxyName := opsUpstreamWSProxyAttribution(account)
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 			ProxyID:            proxyID,

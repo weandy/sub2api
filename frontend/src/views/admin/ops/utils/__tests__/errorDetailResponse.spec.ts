@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { OpsErrorDetail } from '@/api/admin/ops'
-import { resolvePrimaryResponseBody, resolveUpstreamPayload } from '../errorDetailResponse'
+import { extractAttempts, resolvePrimaryResponseBody, resolveUpstreamPayload } from '../errorDetailResponse'
 
 function makeDetail(overrides: Partial<OpsErrorDetail>): OpsErrorDetail {
   return {
@@ -29,6 +29,20 @@ function makeDetail(overrides: Partial<OpsErrorDetail>): OpsErrorDetail {
 }
 
 describe('errorDetailResponse', () => {
+  it('keeps logical turns independent and ignores invalid and legacy attempts', () => {
+    for (const raw of [undefined, 'null', '{', '[null,{},{"attempt":1}]']) {
+      expect(extractAttempts(raw)).toEqual([])
+    }
+    const events = [
+      { dropped_turn_events: 6 },
+      { attempt: { turn: 1, number: 1 } },
+      { attempt: { turn: 2, number: 1 } }
+    ]
+    const attempts = extractAttempts(JSON.stringify(events))
+    expect(attempts.map(ev => ev.attempt.turn)).toEqual([1, 2])
+    expect(attempts[0].dropped_earlier_attempts).toBe(6)
+  })
+
   it('prefers upstream payload for request modal when error_body is generic gateway wrapper', () => {
     const detail = makeDetail({
       error_body: JSON.stringify({

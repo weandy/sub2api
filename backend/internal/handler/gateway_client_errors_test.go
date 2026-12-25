@@ -137,7 +137,8 @@ func TestGatewayClientErrorsKeepFailedResponseShape(t *testing.T) {
 	require.Equal(t, http.StatusOK, recorder.Code)
 	body := recorder.Body.String()
 	require.NotContains(t, body, "private")
-	require.Equal(t, "resp_1", gjson.Get(body, "id").Str)
+	require.True(t, strings.HasPrefix(gjson.Get(body, "id").Str, "resp_"))
+	require.NotEqual(t, "resp_1", gjson.Get(body, "id").Str)
 	require.Equal(t, "failed", gjson.Get(body, "status").Str)
 	require.EqualValues(t, 3, gjson.Get(body, "usage.input_tokens").Int())
 	require.Equal(t, "server_error", gjson.Get(body, "error.code").Str)
@@ -154,7 +155,8 @@ func TestGatewayClientErrorsKeepContextOverflow(t *testing.T) {
 		require.True(t, strings.HasPrefix(wire, ": keepalive\n\nevent: response.failed\ndata: "), wire)
 		event := wire[strings.LastIndex(wire, "data: ")+6:]
 		require.Equal(t, "context_length_exceeded", gjson.Get(event, "response.error.code").Str)
-		require.Equal(t, "resp_1", gjson.Get(event, "response.id").Str)
+		require.True(t, strings.HasPrefix(gjson.Get(event, "response.id").Str, "resp_"))
+		require.NotEqual(t, "resp_1", gjson.Get(event, "response.id").Str)
 		require.EqualValues(t, 7, gjson.Get(event, "sequence_number").Int())
 		require.True(t, gjson.Get(event, "response.created_at").Exists())
 		require.NotContains(t, event, "relay")
@@ -219,6 +221,46 @@ func TestGatewayClientErrorsPreferEarlierContextOverflow(t *testing.T) {
 	})
 	require.Equal(t, http.StatusBadRequest, recorder.Code)
 	require.Equal(t, "context_length_exceeded", gjson.Get(recorder.Body.String(), "error.code").Str)
+}
+
+func TestOpsSnapshotNestedErrors(t *testing.T) {
+	for _, body := range []string{
+		`{"success":false,"data":{"error":{"message":"private-vendor"}}}`,
+		`{"data":{"response":{"error":{"message":"private-vendor"}}}}`,
+		`{"object":"chat.completion","choices":[{"finish_reason":"error","error":{"message":"private-vendor"}}]}`,
+	} {
+		for _, path := range []string{"/v1/responses", "/v1/chat/completions", "/v1/messages"} {
+			rr := runGatewayErrorGuard(t, path, func(c *gin.Context) {
+				c.Data(200, "application/json", []byte(body))
+			})
+			require.Equal(t, 502, rr.Code)
+			require.NotContains(t, rr.Body.String(), "private-vendor")
+		}
+	}
+}
+
+func TestOpsSnapshotStreamBoundary(t *testing.T) {
+	for _, body := range []string{
+		"event: private-vendor\nid: private-vendor\nretry: private-vendor\n: private-vendor\ndata: {\ndata: \"error\":{\"message\":\"private-vendor\"}}\n\n",
+		"data: private-vendor\n\n",
+		"data: \"private-vendor\"\n\n",
+		"data: {\"message\":\"private-vendor\",\"code\":\"provider_error\"}\n\n",
+		"data: {\"type\":\"response.failed\",\"response\":{\"id\":\"private-vendor\",\"metadata\":\"private-vendor\",\"error\":{\"message\":\"private-vendor\"}}}\n\n",
+	} {
+		rr := runGatewayErrorGuard(t, "/v1/responses", func(c *gin.Context) {
+			c.Header("Content-Type", "text/event-stream")
+			c.Header("X-Provider-Trace", "private-vendor")
+			c.Header("Server", "private-vendor")
+			c.Writer.Flush()
+			for _, b := range []byte(body) {
+				_, _ = c.Writer.Write([]byte{b})
+			}
+		})
+		require.NotContains(t, rr.Body.String(), "private-vendor")
+		require.Contains(t, rr.Body.String(), "Service temporarily unavailable")
+		require.Empty(t, rr.Result().Header.Get("Server"))
+		require.Empty(t, rr.Result().Header.Get("X-Provider-Trace"))
+	}
 }
 
 func TestGatewayClientErrorsStreamIsIncremental(t *testing.T) {

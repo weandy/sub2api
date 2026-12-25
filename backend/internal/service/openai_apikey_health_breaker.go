@@ -33,7 +33,8 @@ func classifyOpenAIAPIKeyHealthFailure(account *Account, err error) (int, []byte
 	if errors.As(err, &failoverErr) {
 		// These failures already have dedicated recovery/state handling or are not
 		// attributable to the selected account.
-		if failoverErr.RequestScopedTransient ||
+		if failoverErr.Reason.isolatesRelayAttempt() || isolatedRelayReason(account, failoverErr.StatusCode, failoverErr.ResponseBody) != "" ||
+			failoverErr.RequestScopedTransient ||
 			failoverErr.Scope == GatewayFailureScopeRequest ||
 			failoverErr.Scope == GatewayFailureScopeProvider {
 			return failoverErr.StatusCode, failoverErr.ResponseBody, false
@@ -64,12 +65,16 @@ func (s *RateLimitService) ObserveOpenAIAPIKeyHealthFailure(ctx context.Context,
 	if s == nil || s.openAIAPIKeyHealth == nil || s.settingService == nil || s.accountRepo == nil || account == nil || !account.IsOpenAIApiKey() {
 		return false
 	}
+	var failure *UpstreamFailoverError
+	errors.As(upstreamErr, &failure)
+	failure.recordHealth("skipped")
 	statusCode, responseBody, eligible := classifyOpenAIAPIKeyHealthFailure(account, upstreamErr)
 	if !eligible || (!account.IsPoolMode() && !isOpenAIRelayOperational400(statusCode, responseBody)) {
 		return false
 	}
 	settings, err := s.settingService.GetOpenAIAPIKeyHealthBreakerSettings(ctx)
 	if err != nil {
+		failure.recordHealth("write_failed")
 		logger.L().Warn("openai.apikey_health_breaker_settings_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		return false
 	}
@@ -79,9 +84,11 @@ func (s *RateLimitService) ObserveOpenAIAPIKeyHealthFailure(ctx context.Context,
 
 	count, tripped, err := s.openAIAPIKeyHealth.RecordOpenAIAPIKeyHealthFailure(ctx, account.ID, settings.WindowMinutes, settings.FailureThreshold)
 	if err != nil {
+		failure.recordHealth("write_failed")
 		logger.L().Warn("openai.apikey_health_breaker_record_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		return false
 	}
+	failure.recordHealth("counted")
 	if !tripped {
 		return false
 	}
@@ -108,6 +115,7 @@ func (s *RateLimitService) ObserveOpenAIAPIKeyHealthFailure(ctx context.Context,
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	if err := s.accountRepo.SetTempUnschedulable(persistCtx, account.ID, until, reason); err != nil {
+		failure.recordHealth("write_failed")
 		logger.L().Warn("openai.apikey_health_breaker_persist_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		return false
 	}
@@ -122,6 +130,7 @@ func (s *RateLimitService) ObserveOpenAIAPIKeyHealthFailure(ctx context.Context,
 			logger.L().Warn("openai.apikey_health_breaker_cache_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		}
 	}
+	failure.recordHealth("tripped")
 	logger.L().Warn("openai.apikey_health_breaker_tripped",
 		zap.Int64("account_id", account.ID),
 		zap.Int64("failure_count", count),

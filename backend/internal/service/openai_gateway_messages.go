@@ -976,7 +976,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 	}()
 	defer close(done)
 
-	var parser openAICompatSSEFrameParser
+	parser := openAICompatSSEFrameParser{request: c, account: account}
 	for {
 		select {
 		case ev, ok := <-events:
@@ -1024,7 +1024,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 				return nil, usage, acc, prior, "", nil, &openAICompatBufferedReadError{cause: ev.err}
 			}
 
-			if isOpenAICompatDoneSentinelLine(ev.line) {
+			if parser.pending == nil && isOpenAICompatDoneSentinelLine(ev.line) {
 				return nil, usage, acc, prior, "", nil, nil
 			}
 			frame, ok := parser.AddLine(ev.line)
@@ -1399,10 +1399,10 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 
 	// ── No keepalive: fast synchronous path (no goroutine overhead) ──
 	if streamInterval <= 0 && keepaliveInterval <= 0 {
-		var parser openAICompatSSEFrameParser
+		parser := openAICompatSSEFrameParser{request: c, account: account}
 		for scanner.Scan() {
 			line := scanner.Text()
-			if isOpenAICompatDoneSentinelLine(line) {
+			if parser.pending == nil && isOpenAICompatDoneSentinelLine(line) {
 				return missingTerminalErr()
 			}
 			frame, ok := parser.AddLine(line)
@@ -1475,7 +1475,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 		keepaliveCh = keepaliveTicker.C
 	}
 	lastDataAt := time.Now()
-	var parser openAICompatSSEFrameParser
+	parser := openAICompatSSEFrameParser{request: c, account: account}
 
 	for {
 		select {
@@ -1502,7 +1502,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			}
 			lastDataAt = time.Now()
 			line := ev.line
-			if isOpenAICompatDoneSentinelLine(line) {
+			if parser.pending == nil && isOpenAICompatDoneSentinelLine(line) {
 				return missingTerminalErr()
 			}
 			frame, ok := parser.AddLine(line)

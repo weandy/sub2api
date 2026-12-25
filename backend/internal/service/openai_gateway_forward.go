@@ -807,11 +807,17 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if decodeErr != nil {
 			return nil, decodeErr
 		}
+		if purchase != nil {
+			purchase.toolTransform = "checked"
+		}
 		if input, ok := decoded["input"].([]any); ok && sanitizeOpenAIResponsesOrphanToolOutputs(
 			decoded,
 			input,
 			strings.TrimSpace(firstNonEmptyString(decoded["previous_response_id"])) != "",
 		) {
+			if purchase != nil {
+				purchase.toolTransform = "rewritten"
+			}
 			markDecodedModified()
 		}
 	}
@@ -1028,7 +1034,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				wsLastFailureReason,
 				&agentTaskRecoveryTried,
 			)
-			if wsErr == nil || !purchase.canReplay() {
+			if wsErr == nil || s.recordIsolatedOpenAIUpgrade(c, account, wsErr) || !purchase.canReplay() {
 				break
 			}
 			if c != nil && c.Writer != nil && c.Writer.Written() {

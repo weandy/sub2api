@@ -178,6 +178,65 @@
         </div>
       </div>
 
+      <section v-if="snapshots.length" class="rounded-xl bg-gray-50 p-5 dark:bg-dark-900" data-testid="ops-snapshots">
+        <h3 class="text-sm font-bold text-gray-900 dark:text-white">{{ t(attemptKey + '.snapshots') }}</h3>
+        <details v-for="(ev, index) in snapshots" :key="index" class="mt-3 text-xs text-gray-700 dark:text-gray-200">
+          <summary class="cursor-pointer break-words font-medium">
+            {{ ev.attempt ? t(attemptKey + '.attempt', { turn: ev.attempt.turn, number: ev.attempt.number }) : ev.stage }}
+            · {{ ev.account_name }} #{{ ev.account_id }} · {{ ev.upstream_status_code }}
+            <span v-if="ev.error_snapshot.truncated" class="ml-2 text-amber-600">{{ t(attemptKey + '.truncated') }}</span>
+          </summary>
+          <p v-if="ev.error_snapshot.omitted" class="mt-2">{{ t(attemptKey + '.omitted') }}</p>
+          <pre v-if="ev.error_snapshot.headers || ev.error_snapshot.body" class="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-white p-3 dark:bg-dark-800">{{ JSON.stringify({ headers: ev.error_snapshot.headers, body: ev.error_snapshot.body }, null, 2) }}</pre>
+        </details>
+      </section>
+
+      <section v-if="attempts.length" class="rounded-xl bg-gray-50 p-5 dark:bg-dark-900" data-testid="ops-attempts">
+        <h3 class="text-sm font-bold text-gray-900 dark:text-white">{{ t(attemptKey + '.title') }}</h3>
+        <p v-if="attempts[0].dropped_earlier_attempts" class="mt-2 text-xs text-amber-600">
+          {{ t(attemptKey + '.dropped', { count: attempts[0].dropped_earlier_attempts }) }}
+        </p>
+        <div class="mt-2 divide-y divide-gray-200 dark:divide-dark-700">
+          <div v-for="ev in attempts" :key="`${ev.attempt.turn}-${ev.attempt.number}`" class="space-y-1 break-words py-3 text-xs text-gray-600 dark:text-gray-300">
+            <div class="flex flex-wrap gap-x-3 gap-y-1 font-medium text-gray-900 dark:text-white">
+              <span>{{ t(attemptKey + '.attempt', { turn: ev.attempt.turn, number: ev.attempt.number }) }}</span>
+              <span>{{ ev.account_name }} #{{ ev.account_id }}</span>
+              <span>{{ ev.attempt.model }}</span>
+              <span>{{ ev.upstream_status_code }} {{ attemptLabel(ev.reason) }}</span>
+            </div>
+            <div class="flex flex-wrap gap-x-3 gap-y-1">
+              <span>{{ attemptLabel(ev.attempt.execution) }}</span>
+              <span>{{ attemptLabel(ev.attempt.action) }}</span>
+              <span>{{ t(attemptKey + '.health') }} · {{ attemptLabel(ev.attempt.health) }}</span>
+              <span v-if="ev.attempt.rule === 'operator'">{{ attemptLabel('operator') }}</span>
+              <span v-if="ev.attempt.retry_after_ms">
+                {{ t(attemptKey + '.wait', { seconds: ev.attempt.retry_after_ms / 1000 }) }} ({{ ev.attempt.retry_after_source }})
+              </span>
+            </div>
+            <p v-if="ev.attempt.outcome" class="font-medium">
+              {{ t(attemptKey + '.final', { count: ev.attempt.sends, account: ev.attempt.final_account_id }) }} · {{ attemptLabel(ev.attempt.outcome) }}
+            </p>
+            <div v-if="ev.shape_status" class="space-y-1 pt-2">
+              <span class="font-medium">{{ t(attemptKey + '.shape') }}</span>
+              <template v-if="ev.structure && ev.shape_status === 'ok'">
+                <span> · {{ ev.structure.size }}</span>
+                <p>{{ t(attemptKey + '.counts', {
+                  items: ev.structure.input_item_count, tools: ev.structure.tool_count, calls: ev.structure.tool_call_count,
+                  outputs: ev.structure.tool_output_count, unmatched: ev.structure.unmatched_tool_output_count,
+                  duplicates: ev.structure.duplicate_call_id_count
+                }) }}</p>
+                <p>
+                  {{ t(attemptKey + '.history', { reasoning: ev.structure.reasoning_count, encrypted: ev.structure.encrypted_reasoning_count }) }}
+                  <span v-if="ev.structure.has_compaction"> · {{ attemptLabel('compact') }}</span>
+                  <span v-if="ev.structure.has_previous_response_id"> · {{ attemptLabel('previous') }}</span>
+                </p>
+              </template>
+              <span v-else> · {{ attemptLabel(ev.shape_status) }}</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <div class="rounded-xl bg-gray-50 p-6 dark:bg-dark-900">
         <h3 class="text-sm font-black uppercase tracking-wider text-gray-900 dark:text-white">{{ t('admin.ops.errorDetail.diagnosticPayloads') }}</h3>
         <div v-if="!diagnosticPayloadSections.length" class="mt-4 text-sm text-gray-500 dark:text-gray-400">{{ t('common.noData') }}</div>
@@ -281,7 +340,7 @@ import { useAppStore } from '@/stores'
 import { opsAPI, type OpsErrorDetail } from '@/api/admin/ops'
 import { formatDateTime } from '@/utils/format'
 import { useClipboard } from '@/composables/useClipboard'
-import { extractReportedHeaderGroups, resolveUpstreamPayload } from '../utils/errorDetailResponse'
+import { extractAttempts, extractErrorSnapshots, extractReportedHeaderGroups, resolveUpstreamPayload } from '../utils/errorDetailResponse'
 
 interface Props {
   show: boolean
@@ -298,7 +357,7 @@ interface Emits {
 const props = defineProps<Props>()
 const emit = defineEmits<Emits>()
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const appStore = useAppStore()
 
 const loading = ref(false)
@@ -335,6 +394,16 @@ const diagnosticPayloadSections = computed(() => {
 })
 
 const { copyToClipboard } = useClipboard()
+
+const snapshots = computed(() => extractErrorSnapshots(detail.value?.upstream_errors))
+const attempts = computed(() => extractAttempts(detail.value?.upstream_errors))
+const attemptKey = 'admin.ops.errorDetail.attempts'
+
+function attemptLabel(value?: string) {
+  if (!value) return '—'
+  const key = `${attemptKey}.${value}`
+  return te(key) ? t(key) : value
+}
 
 const reportedHeaderGroups = computed(() => extractReportedHeaderGroups(detail.value?.upstream_errors))
 

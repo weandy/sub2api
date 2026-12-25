@@ -505,8 +505,7 @@ export default {
       },
       detail: {
         title: '错误请求详情',
-        responseBody: '上游响应内容',
-        upstreamStatus: '上游状态码',
+        responseBody: '错误响应',
         loadFailed: '加载详情失败，请稍后重试',
       },
     },

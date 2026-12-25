@@ -394,9 +394,12 @@ func (s *OpenAIGatewayService) scanCCStream(
 		if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
 			observer.ObserveOpenAI([]byte(payload), "")
 		}
-		if GatewayResponseIsError([]byte(payload)) && !openAIStreamClientOutputStarted(c, false) {
-			if failoverErr := s.openAIErrorBodyFailover(c, resp, account, []byte(payload)); failoverErr != nil {
-				return failoverErr
+		if GatewayResponseIsError([]byte(payload)) {
+			s.captureOpsFrame(c, account, []byte(payload), requestID, "")
+			if !openAIStreamClientOutputStarted(c, false) {
+				if failoverErr := s.openAIErrorBodyFailover(c, resp, account, []byte(payload)); failoverErr != nil {
+					return failoverErr
+				}
 			}
 		}
 		MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(payload), requestID)

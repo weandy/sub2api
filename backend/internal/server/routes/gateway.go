@@ -773,6 +773,7 @@ func compositeTargetPlatformMiddleware(
 			if upstreamModel := strings.TrimSpace(decision.UpstreamModel); upstreamModel != "" && upstreamModel != model && gjson.ValidBytes(body) {
 				if _, modelPath := requestmodel.JSONModelPathForRoute(routePath, body); modelPath != "" {
 					diag.ObserveShape(body, true)
+					diag.MarkShapeRewrite()
 					rewriteStart := diag.Start()
 					body = service.RewriteCompositeRequestModel(body, modelPath, upstreamModel)
 					diag.Add("body_rewrite", rewriteStart)

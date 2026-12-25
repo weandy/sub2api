@@ -1299,7 +1299,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 
 	// No keepalive: fast synchronous path
 	if streamInterval <= 0 && keepaliveInterval <= 0 {
-		var parser openAICompatSSEFrameParser
+		parser := openAICompatSSEFrameParser{request: c, account: account}
 		for scanner.Scan() {
 			line := scanner.Text()
 			frame, ok := parser.AddLine(line)
@@ -1377,7 +1377,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		keepaliveCh = keepaliveTicker.C
 	}
 	lastDataAt := time.Now()
-	var parser openAICompatSSEFrameParser
+	parser := openAICompatSSEFrameParser{request: c, account: account}
 
 	for {
 		select {

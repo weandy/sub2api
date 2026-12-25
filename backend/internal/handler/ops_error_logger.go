@@ -1340,7 +1340,21 @@ func keepOpsRecoveredTurn(c *gin.Context) {
 	}
 	kept, _ := c.Value(opsRecoveredTurnsKey).([]*service.OpsUpstreamErrorEvent)
 	kept = append(kept, events...)
-	c.Set(opsRecoveredTurnsKey, kept[max(len(kept)-maxOpsRecoveredTurnEvents, 0):])
+	if drop := len(kept) - maxOpsRecoveredTurnEvents; drop > 0 {
+		total := drop
+		for _, event := range kept[:drop] {
+			if event != nil {
+				total += event.DroppedTurnEvents
+			}
+		}
+		kept = kept[drop:]
+		if kept[0] != nil {
+			first := *kept[0]
+			first.DroppedTurnEvents += total
+			kept[0] = &first
+		}
+	}
+	c.Set(opsRecoveredTurnsKey, kept)
 	clearOpsUpstreamContext(c)
 }
 

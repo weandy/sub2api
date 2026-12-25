@@ -30,6 +30,8 @@ const (
 type openAIPurchaseKey struct{}
 
 type openAIPurchase struct {
+	attempt                    *OpsOpenAIAttempt
+	toolTransform              string
 	state                      openAICommitment
 	status                     int
 	c                          *gin.Context
@@ -114,6 +116,13 @@ func (s *OpenAIGatewayService) startOpenAIHTTPPurchase(req *http.Request, p *ope
 			return err
 		}
 	}
+	if p.attempt != nil && p.attempt.snapshot != nil {
+		p.attempt.Execution = string(p.state)
+	}
+	p.attempt = beginOpsOpenAIAttempt(p.c, p.account, p.sent)
+	if p.attempt != nil {
+		p.attempt.ToolTransform = p.toolTransform
+	}
 	p.status = 0
 	p.requestID = ""
 	p.state = openAIUnknown
@@ -132,6 +141,9 @@ func (s *OpenAIGatewayService) observeOpenAIHTTPPurchase(p *openAIPurchase, resp
 	}
 	p.status = resp.StatusCode
 	p.requestID = resp.Header.Get("X-Request-Id")
+	if p.attempt != nil && s.opsSnapshotLimit() > 0 {
+		p.attempt.responseHeaders = opsSnapshotHeaders(p.account, resp.Header)
+	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		p.state = openAIAccepted
 		return
@@ -140,13 +152,22 @@ func (s *OpenAIGatewayService) observeOpenAIHTTPPurchase(p *openAIPurchase, resp
 		return
 	}
 	body, _, complete := s.readOpenAIUpstreamErrorWithCompleteness(resp)
+	if p.attempt != nil {
+		p.attempt.classifyRelay(p.account, resp.StatusCode, resp.Header, body)
+		p.attempt.snapshotStatus = resp.StatusCode
+		p.attempt.snapshot = s.opsErrorSnapshot(p.c, p.account, p.attempt.responseHeaders, body, complete)
+	}
 	if bodyHasSSEFraming(body) {
 		p.state = openAIAccepted
+		uncertain := err != nil
 		forEachOpenAISSEFrame(string(body), func(event string, data []byte) {
 			p.meter.observe(data, event)
+			if p.account != nil && p.account.isOpenAIRelay() && (p.status == 400 || p.status == 503) && string(data) != "[DONE]" {
+				uncertain = uncertain || uncertainRelayOutcome(data) || isolatedStreamStatus(p.account, data) != 0
+			}
 		})
 		// Some relays put the refusing stream behind an error status.
-		if complete && !p.meter.ran() && resp.StatusCode != http.StatusGatewayTimeout && resp.StatusCode != 524 &&
+		if complete && !uncertain && !p.meter.ran() && resp.StatusCode != http.StatusGatewayTimeout && resp.StatusCode != 524 &&
 			openAIRejectionReason(p.account, resp.StatusCode, body) != "" {
 			p.state = openAIRejected
 		}
@@ -154,12 +175,14 @@ func (s *OpenAIGatewayService) observeOpenAIHTTPPurchase(p *openAIPurchase, resp
 	}
 	if len(body) > 0 {
 		p.meter.observe(body, "")
-		if usage, ok := openAIUsageFromGJSON(gjson.GetBytes(body, "error.usage")); ok && !openAIUsageHasTokens(&p.meter.usage) {
-			p.meter.usage = usage
-		}
 	}
-	if openAIUsageHasTokens(&p.meter.usage) || p.meter.visibleBytes() > 0 || openAIHasAcceptanceEvidence(body) {
+	if p.meter.ran() || openAIHasAcceptanceEvidence(body) {
 		p.state = openAIAccepted
+		return
+	}
+	// Rewinding an error body can make a truncated reply look complete.
+	// Preserve this first read's verdict before the status-only fallback.
+	if p.account != nil && p.account.isOpenAIRelay() && (p.status == 400 || p.status == 503) && uncertainRelayOutcome(body) {
 		return
 	}
 	if err != nil || !complete {
@@ -178,7 +201,19 @@ func (s *OpenAIGatewayService) observeOpenAIHTTPPurchase(p *openAIPurchase, resp
 
 func openAIHasAcceptanceEvidence(body []byte) bool {
 	root := gjson.ParseBytes(body)
-	for _, obj := range []gjson.Result{root, root.Get("data"), root.Get("response"), root.Get("error"), root.Get("error.response"), root.Get("data.response")} {
+	for _, path := range openAIResponseEnvelopes {
+		obj := root
+		if path != "" {
+			obj = root.Get(path)
+			if !obj.IsObject() {
+				continue
+			}
+		}
+		for _, field := range []string{"output", "choices", "tool_calls"} {
+			if obj.Get(field+".#").Int() > 0 {
+				return true
+			}
+		}
 		id := obj.Get("id").String()
 		if (strings.HasPrefix(id, "resp_") || obj.Get("response.id").Exists()) || obj.Get("usage").Exists() || obj.Get("incomplete_details").Exists() ||
 			obj.Get("status").String() == "in_progress" || strings.HasPrefix(obj.Get("type").String(), "response.") {
@@ -323,14 +358,21 @@ func (r *OpenAIForwardResult) HasBillableUsage() bool {
 		r.SearchCount > 0 || r.WebSearchCalls > 0 || r.AudioUsage != nil)
 }
 
-func (s *OpenAIGatewayService) finishOpenAIPurchase(ctx context.Context, p *openAIPurchase, result *OpenAIForwardResult, err error) (*OpenAIForwardResult, error) {
+func (s *OpenAIGatewayService) finishOpenAIPurchase(ctx context.Context, p *openAIPurchase, result *OpenAIForwardResult, err error) (final *OpenAIForwardResult, finalErr error) {
+	if p != nil && p.attempt != nil {
+		var failure *UpstreamFailoverError
+		if errors.As(err, &failure) {
+			failure.attempt = p.attempt
+		}
+		defer func() { p.finishOpsAttempt(failure, final, finalErr) }()
+	}
 	if p.canReplay() {
 		return result, err
 	}
 	// A stream can still open with a refusal. It is then no different from the
 	// same error returned as an HTTP status.
 	var rejected *UpstreamFailoverError
-	if (p.ws || p.status >= 200 && p.status < 300) && errors.As(err, &rejected) && isOpenAIRejectionReason(rejected.Reason) && !p.ran() {
+	if !sawProvisionalRelayError(p.c) && (p.ws || p.status >= 200 && p.status < 300) && errors.As(err, &rejected) && isOpenAIRejectionReason(rejected.Reason) && !p.ran() {
 		p.state = openAIRejected
 		return nil, err
 	}
@@ -481,7 +523,7 @@ func newOpenAIWSPurchase(c *gin.Context, account *Account, requested, sent strin
 	if c != nil {
 		c.Set(openAICompactionInputContextKey, OpenAIInputCarriesCompaction(payload))
 	}
-	return &openAIPurchase{state: openAIUnknown, ws: true, c: c, account: account, requested: requested, sent: sent, tokenBilled: true, inputTokens: estimateOpenAIInputTokensConservative(payload)}
+	return &openAIPurchase{attempt: beginOpsOpenAIAttempt(c, account, sent), state: openAIUnknown, ws: true, c: c, account: account, requested: requested, sent: sent, tokenBilled: true, inputTokens: estimateOpenAIInputTokensConservative(payload)}
 }
 
 func isOpenAIUpstreamTerminalFailure(p *openAIPurchase, result *OpenAIForwardResult) bool {

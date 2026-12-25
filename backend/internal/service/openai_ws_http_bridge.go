@@ -672,6 +672,10 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if account.Platform != PlatformGrok && (shouldFailover || shouldCooldownOpenAITransientUpstreamError(resp.StatusCode, respBody)) {
 			s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, actualModel)
 		}
+		if IsolatedOpenAIAttempt(c) {
+			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{Platform: account.Platform, AccountID: account.ID, AccountName: account.Name,
+				ProxyID: opsUpstreamProxyID(account), ProxyName: opsUpstreamProxyName(account), Kind: "http_error", UpstreamStatusCode: resp.StatusCode, UpstreamRequestID: resp.Header.Get("X-Request-Id"), Message: upstreamMsg})
+		}
 		setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, "")
 		public := publicOpenAIError(respBody, resp.StatusCode)
 		clientError := buildOpenAIWSHTTPBridgeErrorEvent(resp.StatusCode, public.Message)
@@ -769,6 +773,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if !bareErrorPending {
 			return nil
 		}
+		s.recordIsolatedOpenAIFrame(c, account, bareErrorPayload, responseID)
 		if !failureAccountSideEffectsApplied {
 			failureAccountSideEffectsApplied = s.handleOpenAIWSFailureAccountSideEffects(ctx, account, mappedModel, resp.Header, bareErrorPayload)
 		}
@@ -776,7 +781,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if clientDisconnected {
 			return nil
 		}
-		clientMessage := buildOpenAIWSHTTPBridgeFailedEvent(responseID, originalModel, createdAtStamper.Value(), bareErrorPayload, bareErrorMessage)
+		clientMessage := buildOpenAIWSHTTPBridgeFailedEvent(newOpenAIFailureID(), originalModel, createdAtStamper.Value(), bareErrorPayload, bareErrorMessage)
 		messages := append(pendingClientMessages, clientMessage)
 		pendingClientMessages = nil
 		pendingClientMessageBytes = 0
@@ -793,8 +798,12 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		markOpenAIWSClientVisibleFailure(c, "response.failed", clientMessage)
 		return nil
 	}
+	var relayBudget relayPendingBudget
 	for scanner.Scan() {
 		line := scanner.Text()
+		if bareErrorPending && sawProvisionalRelayError(c) && relayBudget.exhausted(line) {
+			break
+		}
 		if eventType, ok := extractOpenAISSEEventLine(line); ok {
 			pendingSSEEventType = eventType
 			continue
@@ -877,7 +886,10 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			if errMessage == "" {
 				errMessage = "upstream error event"
 			}
-			statusCode := openAIStreamFailureStatus(upstreamMessage, errMessage)
+			if eventType == "error" && isolatedStreamStatus(account, upstreamMessage) != 0 {
+				markProvisionalRelayError(c)
+			}
+			statusCode := openAIStreamAccountStatus(account, upstreamMessage, errMessage)
 			shouldFailover := openAIStreamEventShouldFailover(c, account, eventType, upstreamMessage, errMessage)
 			movable := turn == 1 || statusCode == http.StatusTooManyRequests || openAIStreamRejectionReason(c, account, upstreamMessage) != ""
 			if eventType == "error" {
@@ -912,6 +924,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 					return nil, newOpenAIUpstreamFailoverError(statusCode, resp.Header, upstreamMessage, errMessage, false)
 				}
 				return nil, s.newOpenAIStreamFailoverErrorWithModel(c, account, true, resp.Header.Get("x-request-id"), upstreamMessage, errMessage, mappedModel, resp.Header)
+			}
+			if eventType == "response.failed" {
+				s.recordIsolatedOpenAIFrame(c, account, upstreamMessage, responseID)
 			}
 			if account.Platform != PlatformGrok && !failureAccountSideEffectsApplied {
 				if eventType == "response.failed" || (!officialOpenAIResponses && shouldFailover && !requestScopedCapacity) {

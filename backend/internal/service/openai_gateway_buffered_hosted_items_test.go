@@ -334,7 +334,11 @@ func TestBufferedCompat_FailedTerminalKeepsErrorPayload(t *testing.T) {
 		events, _ := c.Get(OpsUpstreamErrorsKey)
 		recorded, _ := events.([]*OpsUpstreamErrorEvent)
 		require.NotEmpty(t, recorded)
-		return recorded[0].Detail
+		require.Empty(t, recorded[0].Detail)
+		entry := &OpsInsertErrorLogInput{UpstreamErrors: recorded}
+		require.NoError(t, sanitizeOpsUpstreamErrors(entry))
+		require.NotNil(t, entry.UpstreamErrorsJSON)
+		return gjson.Get(*entry.UpstreamErrorsJSON, "0.error_snapshot.body").Raw
 	}
 
 	for path, requestBody := range map[string]string{
@@ -343,7 +347,9 @@ func TestBufferedCompat_FailedTerminalKeepsErrorPayload(t *testing.T) {
 	} {
 		t.Run(path, func(t *testing.T) {
 			want := recordedPayload(t, path, requestBody, plain)
-			require.Contains(t, want, `"output":[]`)
+			require.Contains(t, want, `"message":"Rate limit reached"`)
+			require.NotContains(t, want, `"output"`)
+			require.NotContains(t, want, `"resp_err"`)
 			require.Equal(t, want, recordedPayload(t, path, requestBody, withHosted))
 		})
 	}

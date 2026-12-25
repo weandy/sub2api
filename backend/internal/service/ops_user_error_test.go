@@ -93,8 +93,8 @@ func TestToUserErrorRequest_RedactsSensitiveFields(t *testing.T) {
 	if out.StatusCode != 429 || out.InboundEndpoint != "/v1/chat/completions" || out.Platform != "openai" {
 		t.Errorf("basic fields wrong: %+v", out)
 	}
-	if out.Message != "rate limit exceeded" {
-		t.Errorf("want message=%q, got %q", "rate limit exceeded", out.Message)
+	if out.Message != openAIRateLimitError.Message {
+		t.Errorf("unexpected public message %q", out.Message)
 	}
 	if out.KeyName != "my-key" {
 		t.Errorf("want key_name=my-key, got %q", out.KeyName)
@@ -140,14 +140,8 @@ func TestToUserErrorRequestDetail_WhitelistAndRedacts(t *testing.T) {
 	if out.ID != 999 {
 		t.Errorf("want ID=999, got %d", out.ID)
 	}
-	if out.Message != "upstream error" {
-		t.Errorf("want message=%q, got %q", "upstream error", out.Message)
-	}
-	if out.ErrorBody != src.ErrorBody {
-		t.Errorf("ErrorBody mismatch")
-	}
-	if out.UpstreamStatusCode == nil || *out.UpstreamStatusCode != 503 {
-		t.Errorf("UpstreamStatusCode mismatch")
+	if out.Message != openAIServiceErrorMessage || strings.Contains(out.ErrorBody, "upstream failed") {
+		t.Errorf("unexpected public error: %+v", out)
 	}
 
 	// client_ip / user_agent / group_name / stream 经产品决策开放（与用量明细口径对齐）
@@ -170,7 +164,7 @@ func TestToUserErrorRequestDetail_WhitelistAndRedacts(t *testing.T) {
 		t.Fatalf("json.Marshal failed: %v", err)
 	}
 	raw := string(b)
-	for _, forbidden := range []string{"user_email", "upstream_endpoint"} {
+	for _, forbidden := range []string{"user_email", "upstream_endpoint", "upstream_status_code", "upstream failed", "upstream error"} {
 		if strings.Contains(raw, forbidden) {
 			t.Errorf("sensitive field %q leaked in JSON output: %s", forbidden, raw)
 		}

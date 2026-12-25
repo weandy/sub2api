@@ -154,17 +154,16 @@ func isOpenAIContextRejection(status int, body []byte) bool {
 }
 
 func openAIErrorHasUsage(body []byte) bool {
-	for _, path := range []string{"usage", "error.usage", "response.usage", "response.error.usage"} {
-		if usage, ok := openAIUsageFromGJSON(gjson.GetBytes(body, path)); ok && openAIUsageHasTokens(&usage) {
-			return true
-		}
-	}
-	return false
+	usage, ok := extractOpenAIUsageFromJSONBytes(body)
+	return ok && openAIUsageHasTokens(&usage)
 }
 
 // openAIStreamRejectionReason classifies a failure event of the current
 // attempt. Output or usage seen earlier proves that the turn did run.
 func openAIStreamRejectionReason(c *gin.Context, account *Account, payload []byte) GatewayFailureReason {
+	if sawProvisionalRelayError(c) || isolatedStreamStatus(account, payload) != 0 {
+		return ""
+	}
 	if observer := upstreamResponseModelObserverFromContext(c); observer != nil && observer.meter.ran() {
 		return ""
 	}
@@ -187,6 +186,10 @@ func openAIRejectsCompactionHistory(c *gin.Context, account *Account, status int
 // openAIStreamEventShouldFailover adds the proven rejections to the generic
 // classification of an "error" or "response.failed" event.
 func openAIStreamEventShouldFailover(c *gin.Context, account *Account, eventType string, payload []byte, message string) bool {
+	// Wait for an authoritative terminal (possibly carrying paid usage).
+	if sawProvisionalRelayError(c) || isolatedStreamStatus(account, payload) != 0 {
+		return false
+	}
 	if openAIStreamRejectionReason(c, account, payload) != "" {
 		return true
 	}

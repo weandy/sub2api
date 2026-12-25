@@ -14,6 +14,51 @@ export interface OpsRequestOptions {
 }
 
 export type OpsUpstreamErrorEvent = {
+  error_snapshot?: {
+    headers?: Record<string, string>
+    body?: Record<string, unknown>
+    truncated?: boolean
+    omitted?: boolean
+  }
+  stage?: string
+  reason?: string
+  scope?: string
+  dropped_turn_events?: number
+  dropped_earlier_attempts?: number
+  attempt?: {
+    turn: number
+    number: number
+    model?: string
+    execution?: string
+    health?: string
+    rule?: string
+    retry_after_ms?: number
+    retry_after_source?: string
+    action?: string
+    outcome?: string
+    final_account_id?: number
+    sends?: number
+    output_observed?: boolean
+    tool_transform?: 'checked' | 'rewritten'
+  }
+  shape_status?: string
+  structure?: {
+    size: string
+    input_item_count: number
+    tool_count: number
+    tool_call_count: number
+    tool_output_count: number
+    unmatched_tool_output_count: number
+    duplicate_call_id_count: number
+    reasoning_count: number
+    encrypted_reasoning_count: number
+    has_compaction: boolean
+    has_previous_response_id: boolean
+    tool_output_size: string
+    encrypted_size: string
+    request_shape_hash: string
+    session_hash?: string
+  }
   at_unix_ms?: number
   platform?: string
   account_id?: number

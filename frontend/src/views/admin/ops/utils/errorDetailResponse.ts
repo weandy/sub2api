@@ -90,6 +90,51 @@ export function resolvePrimaryResponseBody(
   return errorBody
 }
 
+type AttemptEvent = OpsUpstreamErrorEvent & { attempt: NonNullable<OpsUpstreamErrorEvent['attempt']> }
+
+// An attempt can emit several Ops events. Retain the last snapshot of each
+// send, preserving the original order and keeping WS turns independent.
+export function extractAttempts(raw?: string | null): AttemptEvent[] {
+  if (!raw) return []
+  try {
+    const events = JSON.parse(raw)
+    if (!Array.isArray(events)) return []
+    const attempts = new Map<string, AttemptEvent>()
+    let dropped = 0
+    for (const event of events) {
+      dropped += Number(event?.dropped_earlier_attempts || 0) + Number(event?.dropped_turn_events || 0)
+      const attempt = event?.attempt
+      if (!Number.isSafeInteger(attempt?.number) || attempt.number <= 0 ||
+          !Number.isSafeInteger(attempt.turn) || attempt.turn <= 0) continue
+      attempts.set(`${attempt.turn}-${attempt.number}`, event)
+    }
+    const rows = Array.from(attempts.values())
+    if (rows.length && dropped > 0) rows[0].dropped_earlier_attempts = dropped
+    return rows
+  } catch {
+    return []
+  }
+}
+
+// Upgrade errors occur before the first inference send, so they have no
+// attempt number. Keep them separate even when the same account is retried.
+export function extractErrorSnapshots(raw?: string | null) {
+  const rows = new Map<string, OpsUpstreamErrorEvent & { error_snapshot: NonNullable<OpsUpstreamErrorEvent['error_snapshot']> }>()
+  if (!raw) return []
+  try {
+    const events = JSON.parse(raw)
+    if (!Array.isArray(events)) return []
+    for (const [index, event] of events.entries()) {
+      if (!event?.error_snapshot || typeof event.error_snapshot !== 'object') continue
+      const key = event.attempt ? `${event.attempt.turn}-${event.attempt.number}` : `upgrade-${index}`
+      rows.set(key, event)
+    }
+  } catch {
+    return []
+  }
+  return Array.from(rows.values())
+}
+
 export interface ReportedHeaderGroup {
   /** 稳定 key：账号 + 请求头内容 */
   key: string

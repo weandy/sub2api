@@ -2308,7 +2308,6 @@ export interface UserErrorRequest {
 
 export interface UserErrorRequestDetail extends UserErrorRequest {
   error_body: string
-  upstream_status_code?: number
 }
 
 export interface UserErrorListParams {

@@ -1161,7 +1161,8 @@ func TestProxyOpenAIWSHTTPBridgeTurnBareErrorEOFSynthesizesFailed(t *testing.T) 
 	require.Len(t, writes, 2)
 	require.Equal(t, "response.failed", gjson.GetBytes(writes[1], "type").String())
 	require.Equal(t, "failed", gjson.GetBytes(writes[1], "response.status").String())
-	require.Equal(t, "resp_eof", gjson.GetBytes(writes[1], "response.id").String())
+	require.NotContains(t, string(writes[1]), "resp_eof")
+	require.True(t, strings.HasPrefix(gjson.GetBytes(writes[1], "response.id").String(), "resp_"))
 }
 
 func TestProxyOpenAIWSHTTPBridgeTurnBareErrorFollowedByCompletedUsesCompleted(t *testing.T) {

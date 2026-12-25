@@ -288,8 +288,8 @@ func (s *OpenAIGatewayService) handleNativeAnthropicBufferedResponse(
 		observer = beginUpstreamResponseModelObservation(c)
 	}
 	observer.ObserveAnthropic(body)
-	if openAIResponseIsError(body) {
-		setOpsUpstreamError(c, http.StatusBadGateway, extractOpenAISSEErrorMessage(body), "")
+	if GatewayResponseIsError(body) {
+		s.recordOpenAIStreamUpstreamError(c, account, false, resp.Header.Get("X-Request-Id"), "http_error", body, extractOpenAISSEErrorMessage(body))
 		writeAnthropicError(c, http.StatusBadGateway, "api_error", openAIServiceErrorMessage)
 		return nil, errors.New("error in HTTP 200 messages response")
 	}
@@ -360,11 +360,8 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 
-	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
-	if contentType == "" {
-		contentType = "text/event-stream"
-	}
-	c.Header("Content-Type", contentType)
+	// This adapter emits SSE, even when the upstream mislabeled the stream.
+	c.Header("Content-Type", "text/event-stream")
 	if c.Writer.Header().Get("Cache-Control") == "" {
 		c.Header("Cache-Control", "no-cache")
 	}
@@ -470,6 +467,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 		keepaliveTimer.Reset(keepaliveInterval)
 	}
 	inPartialEvent := false
+	failureEvent := false
 
 	for {
 		select {
@@ -507,11 +505,17 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					fmt.Errorf("stream read error: %w", ev.err)
 			}
 
-			line := ev.line
+			line := publicOpenAISSELine(ev.line)
+			if event, ok := extractOpenAISSEEventLine(line); ok {
+				failureEvent = event == "error" || event == "response.failed"
+			} else if line == "" {
+				failureEvent = false
+			}
 			if data, ok := extractAnthropicSSEDataLine(line); ok {
 				trimmed := strings.TrimSpace(data)
 				observer.ObserveAnthropic([]byte(trimmed))
-				if openAIResponseIsError([]byte(trimmed)) {
+				if failureEvent || GatewayResponseIsError([]byte(trimmed)) {
+					sawTerminalEvent = true
 					s.recordOpenAIStreamUpstreamError(c, account, false, resp.Header.Get("x-request-id"), "http_error", []byte(trimmed), extractOpenAISSEErrorMessage([]byte(trimmed)))
 					line = `data: {"type":"error","error":{"type":"api_error","message":"Service temporarily unavailable"}}`
 				} else if originalModel != "" && gjson.Get(trimmed, "message.model").Exists() {

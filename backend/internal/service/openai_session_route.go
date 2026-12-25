@@ -84,10 +84,11 @@ type openAISessionRoute struct {
 	selecting bool // reuse the first binding read until the selection ends
 	read      bool
 
-	failed    map[int64]int // accounts that failed this request -> priority
-	skipped   map[int64]int // accounts skipped for a temporary reason -> priority
-	spillover bool          // the selected account serves this request only
-	returned  bool          // this request already tried to move back
+	preserveBinding bool          // a request-local rejection must not move a shared preference
+	failed          map[int64]int // accounts that failed this request -> priority
+	skipped         map[int64]int // accounts skipped for a temporary reason -> priority
+	spillover       bool          // the selected account serves this request only
+	returned        bool          // this request already tried to move back
 }
 
 // WithOpenAIModelStickySession installs the routing state for one session and
@@ -98,10 +99,17 @@ func WithOpenAIModelStickySession(ctx context.Context, platform, sessionHash, mo
 		return ctx
 	}
 	modelHash := fmt.Sprintf("%016x", xxhash.Sum64String(model))
-	if route := openAISessionRouteFromContext(ctx); route != nil && route.sessionHash == sessionHash && route.modelHash == modelHash {
-		return ctx
+	next := &openAISessionRoute{sessionHash: sessionHash, modelHash: modelHash}
+	if route := openAISessionRouteFor(ctx, sessionHash); route != nil {
+		if route.modelHash == modelHash {
+			return ctx
+		}
+		// A model change on a pinned replacement is not a fresh selection.
+		route.mu.Lock()
+		next.preserveBinding = route.preserveBinding
+		route.mu.Unlock()
 	}
-	return context.WithValue(ctx, openAIModelStickyKey{}, &openAISessionRoute{sessionHash: sessionHash, modelHash: modelHash})
+	return context.WithValue(ctx, openAIModelStickyKey{}, next)
 }
 
 func openAISessionRouteFromContext(ctx context.Context) *openAISessionRoute {
@@ -266,6 +274,9 @@ func (s *OpenAIGatewayService) NoteOpenAISessionFailover(ctx context.Context, gr
 	if route.failed == nil {
 		route.failed = make(map[int64]int)
 	}
+	if failure != nil && failure.Reason.isolatesRelayAttempt() {
+		route.preserveBinding = true
+	}
 	route.failed[account.ID] = account.Priority
 	route.mu.Unlock()
 	if failure.IsOpenAIHistoryRejected() || failure.IsOpenAIContextExceeded() {
@@ -289,6 +300,16 @@ func (s *OpenAIGatewayService) ConfirmOpenAISessionRoute(ctx context.Context, gr
 		return nil
 	}
 	group := derefGroupID(groupID)
+	route.mu.Lock()
+	if route.preserveBinding {
+		route.failed, route.skipped, route.spillover, route.returned = nil, nil, false, false
+		// A WS connection can keep using this replacement in later turns.
+		// The original selection is not authority to replace a shared binding.
+		route.loaded, route.read, route.selecting = false, false, false
+		route.mu.Unlock()
+		return nil
+	}
+	route.mu.Unlock()
 	s.openaiSessionRoutes.warm(route.cooldownKey(group), account.ID)
 
 	// A websocket turn may reach here without a selection of its own. Its read

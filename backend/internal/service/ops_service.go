@@ -404,6 +404,19 @@ func SanitizeOpsErrorBodyForQueue(raw string) (string, bool) {
 // SanitizeOpsUpstreamErrorsForQueue bounds and serializes attempt-level data
 // before the entry can consume asynchronous queue capacity.
 func SanitizeOpsUpstreamErrorsForQueue(entry *OpsInsertErrorLogInput) error {
+	if entry == nil {
+		return nil
+	}
+	entry.ErrorMessage = strings.Clone(truncateString(entry.ErrorMessage, 2048))
+	if entry.UpstreamErrorDetail != nil {
+		value, _ := SanitizeOpsErrorBodyForQueue(*entry.UpstreamErrorDetail)
+		value = strings.Clone(value)
+		entry.UpstreamErrorDetail = &value
+	}
+	if entry.UpstreamErrorMessage != nil {
+		value := strings.Clone(truncateString(sanitizeUpstreamErrorMessage(*entry.UpstreamErrorMessage), 2048))
+		entry.UpstreamErrorMessage = &value
+	}
 	return sanitizeOpsUpstreamErrors(entry)
 }
 
@@ -588,9 +601,13 @@ func sanitizeOpsUpstreamErrors(entry *OpsInsertErrorLogInput) error {
 		normalizeOpsUpstreamProxyAttribution(&out)
 		// Only boundOpsUpstreamErrors may stamp this; never trust caller input.
 		out.DroppedEarlierAttempts = 0
+		out.freezeAttempt()
 		keepBody := i >= firstEventWithBody
 		urlMaxLen, messageMaxLen := 2048, 2048
 		if !keepBody {
+			if out.Snapshot != nil {
+				out.Snapshot = &OpsErrorSnapshot{Omitted: true, Truncated: true}
+			}
 			urlMaxLen, messageMaxLen = opsUpstreamErrorsOlderURLMaxLen, opsUpstreamErrorsOlderMessageMaxLen
 		}
 
@@ -659,7 +676,7 @@ func boundOpsUpstreamErrors(events []*OpsUpstreamErrorEvent) ([]*OpsUpstreamErro
 		return events, 0
 	}
 	keepFrom := len(events)
-	budget := opsUpstreamErrorsQueueMaxBytes
+	budget := opsUpstreamErrorsQueueMaxBytes - 96 // array brackets and both drop counters
 	for i := len(events) - 1; i >= 0; i-- {
 		if len(events)-i > opsUpstreamErrorsMaxEvents {
 			break
@@ -679,6 +696,9 @@ func boundOpsUpstreamErrors(events []*OpsUpstreamErrorEvent) ([]*OpsUpstreamErro
 	dropped := keepFrom
 	if dropped > 0 {
 		kept[0].DroppedEarlierAttempts = dropped
+		for _, event := range events[:keepFrom] {
+			kept[0].DroppedTurnEvents += event.DroppedTurnEvents
+		}
 	}
 	return kept, dropped
 }
@@ -725,11 +745,13 @@ func (s *OpsService) ListUserErrorRequests(ctx context.Context, userID int64, fi
 	// "user_id = 自己 AND api_key_id = X" 双重约束保证——传入他人 key 只会得到空集，无泄露。
 	filter.View = "all"
 	filter.ExcludeCountTokens = true
+	filter.UserFacing = true
 	filter.ModelFuzzy = true // 用户端模型过滤走 ILIKE 模糊；管理端不设此字段，保持精确
 	// 防御：用户端不接受这些 admin-only / 特殊维度
 	filter.UsageInsights = false
 	filter.BalanceMode = ""
 	filter.UserQuery = ""
+	filter.Query = ""
 	filter.Owner = ""
 	filter.Source = ""
 	// 清空 Phase 是防御:用户端一律改走 category→ErrorPhasesAny/ErrorTypesAny
@@ -797,7 +819,7 @@ func (s *OpsService) GetUserErrorRequestDetail(ctx context.Context, userID, id i
 	}
 	// 归属只能由通过鉴权时写入的 user_id 确定。
 	ownedDirectly := detail.UserID != nil && *detail.UserID == userID
-	if !ownedDirectly {
+	if !ownedDirectly || (detail.clientStatus() < 400 && detail.Type != "cyber_policy") {
 		return nil, infraerrors.NotFound("OPS_ERROR_NOT_FOUND", "ops error log not found")
 	}
 	return ToUserErrorRequestDetail(detail), nil

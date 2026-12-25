@@ -39,7 +39,8 @@ func TestFilterHeadersDisabledUsesDefaultAllowlist(t *testing.T) {
 }
 
 func TestOpenAIPublicHeaders(t *testing.T) {
-	keys := []string{"X-Request-ID", "X-RateLimit-Limit-Tokens", "X-OneAPI-ID", "X-NewAPI-Channel", "X-Codex-Turn-State", "Retry-After"}
+	keys := []string{"X-Request-ID", "X-RateLimit-Limit-Tokens", "X-OneAPI-ID", "X-NewAPI-Channel", "X-Codex-Turn-State", "Retry-After",
+		"Server", "X-Provider-Name", "X-Upstream-Id", "X-Vendor-Trace", "X-Channel-Name", "Set-Cookie", "Authorization", "Via", "OpenAI-Organization", "Anthropic-Organization-Id"}
 	src := make(http.Header)
 	for _, key := range keys {
 		src.Add(key, "private")

@@ -500,8 +500,7 @@ export default {
       },
       detail: {
         title: 'Error Request Detail',
-        responseBody: 'Response Body',
-        upstreamStatus: 'Upstream Status',
+        responseBody: 'Error Response',
         loadFailed: 'Failed to load detail, please try again',
       },
     },

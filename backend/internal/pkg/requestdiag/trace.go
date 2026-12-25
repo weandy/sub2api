@@ -15,6 +15,7 @@ type traceKey struct{}
 type Trace struct {
 	start       time.Time
 	sampleShape bool
+	shapeSeen   bool
 	largeRate   float64
 	draw        float64
 	decoded     int
@@ -26,25 +27,27 @@ type Trace struct {
 }
 
 type Report struct {
-	Workload    *Workload         `json:"workload,omitempty"`
-	Quality     Quality           `json:"quality"`
-	Encoding    string            `json:"encoding"`
-	Declared    string            `json:"declared_size,omitempty"`
-	Wire        string            `json:"wire_size,omitempty"`
-	Decoded     string            `json:"decoded_size,omitempty"`
-	BodyError   string            `json:"body_error,omitempty"`
-	Progress    *BodyProgress     `json:"body_progress,omitempty"`
-	Stream      *bool             `json:"stream,omitempty"`
-	AuditSize   string            `json:"audit_size,omitempty"`
-	Durations   map[string]int64  `json:"durations_ms"`
-	Offsets     map[string]int64  `json:"offsets_ms"`
-	Attempts    []Attempt         `json:"attempts,omitempty"`
-	Sends       int               `json:"sends"`
-	ShapeStatus string            `json:"shape_status,omitempty"`
-	ShapeRate   float64           `json:"shape_rate,omitempty"`
-	Shape       map[string]Bucket `json:"shape,omitempty"`
-	Canceled    bool              `json:"canceled,omitempty"`
-	LogRate     float64           `json:"log_rate"`
+	Workload     *Workload         `json:"workload,omitempty"`
+	Quality      Quality           `json:"quality"`
+	Encoding     string            `json:"encoding"`
+	Declared     string            `json:"declared_size,omitempty"`
+	Wire         string            `json:"wire_size,omitempty"`
+	Decoded      string            `json:"decoded_size,omitempty"`
+	BodyError    string            `json:"body_error,omitempty"`
+	Progress     *BodyProgress     `json:"body_progress,omitempty"`
+	Stream       *bool             `json:"stream,omitempty"`
+	AuditSize    string            `json:"audit_size,omitempty"`
+	Durations    map[string]int64  `json:"durations_ms"`
+	Offsets      map[string]int64  `json:"offsets_ms"`
+	Attempts     []Attempt         `json:"attempts,omitempty"`
+	Sends        int               `json:"sends"`
+	Structure    *Structure        `json:"structure,omitempty"`
+	ShapeTrigger string            `json:"shape_trigger,omitempty"`
+	ShapeStatus  string            `json:"shape_status,omitempty"`
+	ShapeRate    float64           `json:"shape_rate,omitempty"`
+	Shape        map[string]Bucket `json:"shape,omitempty"`
+	Canceled     bool              `json:"canceled,omitempty"`
+	LogRate      float64           `json:"log_rate"`
 }
 
 func Begin(ctx context.Context, encoding string, sampleShape bool, largeRate float64) (context.Context, *Trace) {
@@ -303,7 +306,7 @@ func (d *Trace) Finish(status int, canceled bool) (Report, bool) {
 	if size > 10_000_000 || r.BodyError != "" || (r.Progress != nil && !r.Progress.Complete) {
 		r.LogRate = 1
 	}
-	if status >= 400 || canceled || r.Sends > 1 || q.Disconnect != "" || q.Gaps5s > 0 || q.MaxWriteMS >= 1000 {
+	if r.ShapeTrigger == "failure" || status >= 400 || canceled || r.Sends > 1 || q.Disconnect != "" || q.Gaps5s > 0 || q.MaxWriteMS >= 1000 {
 		r.LogRate = 1
 	}
 	switch q.Terminal {

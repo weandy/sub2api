@@ -1210,7 +1210,8 @@ type GatewayConfig struct {
 	// 是否记录上游错误响应体摘要（避免输出请求内容）
 	LogUpstreamErrorBody bool `mapstructure:"log_upstream_error_body"`
 	// 上游错误响应体记录最大字节数（超过会截断）
-	LogUpstreamErrorBodyMaxBytes int `mapstructure:"log_upstream_error_body_max_bytes"`
+	LogUpstreamErrorBodyMaxBytes     int `mapstructure:"log_upstream_error_body_max_bytes"`
+	OpsUpstreamErrorSnapshotMaxBytes int `mapstructure:"ops_upstream_error_snapshot_max_bytes"`
 	// RetryAfterMaxSeconds 限制下发给客户端的 Retry-After 秒数（默认 300）：
 	// 上游或账号池给出的恢复时间可能长达数小时，客户端按原值冷却会长时间挂起。
 	RetryAfterMaxSeconds int `mapstructure:"retry_after_max_seconds"`
@@ -2595,6 +2596,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_high_effort_first_output_timeout_seconds", 0)
 	viper.SetDefault("gateway.log_upstream_error_body", true)
 	viper.SetDefault("gateway.log_upstream_error_body_max_bytes", 2048)
+	viper.SetDefault("gateway.ops_upstream_error_snapshot_max_bytes", 8192)
 	viper.SetDefault("gateway.retry_after_max_seconds", 300)
 	viper.SetDefault("gateway.inject_beta_for_apikey", false)
 	viper.SetDefault("gateway.failover_on_400", false)

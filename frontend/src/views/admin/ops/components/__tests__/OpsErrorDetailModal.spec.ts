@@ -28,7 +28,7 @@ vi.mock('vue-i18n', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-i18n')>()
   return {
     ...actual,
-    useI18n: () => ({ t: (key: string) => key })
+    useI18n: () => ({ t: (key: string) => key, te: () => true })
   }
 })
 
@@ -81,6 +81,54 @@ describe('OpsErrorDetailModal', () => {
     expect(wrapper.findAll('pre')).toHaveLength(2)
     expect(wrapper.text()).not.toContain('admin.ops.errorDetail.payloads.upstream_detail')
     expect(wrapper.find('[data-testid="error-detail-reported-headers"]').exists()).toBe(false)
+  })
+
+  it('renders a recovered attempt and its inbound summary once', async () => {
+    const attempt = { turn: 2, number: 5, model: 'mapped', action: 'switch', health: 'skipped',
+      retry_after_ms: 60000, retry_after_source: 'error.retry_after', sends: 6, final_account_id: 3, outcome: 'success' }
+    mocks.getRequestErrorDetail.mockResolvedValue({
+      id: 1,
+      upstream_errors: JSON.stringify([null, { account_id: 9 }, { attempt }, {
+        account_id: 2, attempt, reason: 'route_circuit_open', shape_status: 'ok',
+        structure: { size: '16-256KB', has_compaction: true }
+      }])
+    })
+    const wrapper = shallowMount(OpsErrorDetailModal, {
+      props: { show: true, errorId: 1, errorType: 'request' },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, Icon: true } }
+    })
+    await flushPromises()
+    const text = wrapper.get('[data-testid="ops-attempts"]').text()
+    expect(text.match(/mapped/g)).toHaveLength(1)
+    expect(text).toContain('route_circuit_open')
+    expect(text).toContain('error.retry_after')
+    expect(text).toContain('16-256KB')
+    expect(text).toContain('attempts.success')
+  })
+
+  it('keeps upgrade diagnostics and escapes redacted error snapshots per attempt', async () => {
+    const attempt = { turn: 1, number: 1 }
+    const error_snapshot = { body: { error: { message: '<img src=x>DF' } }, headers: { 'Retry-After': '60' }, truncated: true }
+    mocks.getRequestErrorDetail.mockResolvedValue({
+      id: 1,
+      upstream_errors: JSON.stringify([
+        { stage: 'ws_upgrade', error_snapshot: { omitted: true } },
+        { attempt, error_snapshot }, { attempt, error_snapshot }
+      ])
+    })
+    const wrapper = shallowMount(OpsErrorDetailModal, {
+      props: { show: true, errorId: 1, errorType: 'request' },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, Icon: true } }
+    })
+    await flushPromises()
+    const snapshots = wrapper.get('[data-testid="ops-snapshots"]')
+    expect(snapshots.findAll('details')).toHaveLength(2)
+    expect(snapshots.text()).toContain('ws_upgrade')
+    expect(snapshots.text()).toContain('attempts.omitted')
+    expect(snapshots.text()).toContain('attempts.truncated')
+    expect(snapshots.text()).toContain('Retry-After')
+    expect(snapshots.text()).toContain('<img src=x>DF')
+    expect(snapshots.find('img').exists()).toBe(false)
   })
 
   it('shows the identity headers that were reported upstream and copies them', async () => {

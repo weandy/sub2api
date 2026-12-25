@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestdiag"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -278,6 +279,8 @@ func BeginOpsStreamTurn(c *gin.Context, turn int) {
 		return
 	}
 	c.Set(OpsStreamTurnKey, turn)
+	c.Set(opsOpenAIAttemptKey, (*OpsOpenAIAttempt)(nil))
+	c.Set(opsIsolatedUpgradeKey, false)
 	// Rule and attempt state is turn-scoped on a long-lived WS connection.
 	c.Set(OpsSkipPassthroughKey, false)
 	c.Set(OpsUpstreamErrorsKey, []*OpsUpstreamErrorEvent{})
@@ -324,9 +327,17 @@ func markOpsStreamError(c *gin.Context, streamErr OpsStreamError) {
 	if c == nil {
 		return
 	}
+	if !streamErr.RequestScoped {
+		currentOpsOpenAIAttempt(c).ensureSnapshotEvent(c)
+	}
 	streamErr.ErrType = strings.TrimSpace(streamErr.ErrType)
 	streamErr.Code = strings.TrimSpace(streamErr.Code)
 	streamErr.Message = strings.TrimSpace(streamErr.Message)
+	if safe := currentOpsOpenAIAttempt(c).safeRelayMessage(); safe != "" {
+		streamErr.ErrType = "upstream_error"
+		streamErr.Code = safe
+		streamErr.Message = safe
+	}
 	if !streamErr.RequestScoped {
 		streamErr.SkipMonitoring = currentOpsFailureSkipMonitoring(c)
 	}
@@ -466,6 +477,11 @@ func setOpsUpstreamError(c *gin.Context, upstreamStatusCode int, upstreamMessage
 	if upstreamStatusCode > 0 {
 		c.Set(OpsUpstreamStatusCodeKey, upstreamStatusCode)
 	}
+	if safe := currentOpsOpenAIAttempt(c).safeRelayMessage(); safe != "" {
+		c.Set(OpsUpstreamErrorMessageKey, safe)
+		c.Set(OpsUpstreamErrorDetailKey, "")
+		return
+	}
 	if msg := strings.TrimSpace(upstreamMessage); msg != "" {
 		c.Set(OpsUpstreamErrorMessageKey, msg)
 	}
@@ -499,6 +515,12 @@ type OpsUpstreamErrorEvent struct {
 	// DroppedEarlierAttempts is set on the oldest retained event when queue
 	// bounds forced earlier attempts of the same request to be discarded.
 	DroppedEarlierAttempts int `json:"dropped_earlier_attempts,omitempty"`
+
+	DroppedTurnEvents int                    `json:"dropped_turn_events,omitempty"`
+	Snapshot          *OpsErrorSnapshot      `json:"error_snapshot,omitempty"`
+	Attempt           *OpsOpenAIAttempt      `json:"attempt,omitempty"`
+	ShapeStatus       string                 `json:"shape_status,omitempty"`
+	Structure         *requestdiag.Structure `json:"structure,omitempty"`
 
 	// Outcome
 	UpstreamStatusCode int    `json:"upstream_status_code,omitempty"`
@@ -551,6 +573,16 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 		ev.AtUnixMs = time.Now().UnixMilli()
 	}
 	ev.Platform = strings.TrimSpace(ev.Platform)
+	// Match operator keywords before the event is reduced to its public summary.
+	checkSkipMonitoringForUpstreamEvent(c, &ev)
+	if a := currentOpsOpenAIAttempt(c); a != nil && ev.AccountID == a.accountID && ev.Platform == PlatformOpenAI && ev.Stage == "" {
+		ev.Attempt = a
+		if safe := a.safeRelayMessage(); safe != "" {
+			ev.Message = safe
+			ev.Detail = ""
+			ev.UpstreamResponseBody = ""
+		}
+	}
 	normalizeOpsUpstreamProxyAttribution(&ev)
 	ev.UpstreamRequestID = strings.TrimSpace(ev.UpstreamRequestID)
 	ev.UpstreamResponseBody = strings.TrimSpace(ev.UpstreamResponseBody)
@@ -578,8 +610,6 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 	evCopy := ev
 	existing = append(existing, &evCopy)
 	c.Set(OpsUpstreamErrorsKey, existing)
-
-	checkSkipMonitoringForUpstreamEvent(c, &evCopy)
 }
 
 // opsUpstreamProxyAttribution derives both attribution fields from one

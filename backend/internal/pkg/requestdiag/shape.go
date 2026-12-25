@@ -87,18 +87,52 @@ var scanSlot = make(chan struct{}, 1)
 func (d *Trace) ObserveShape(body []byte, original bool) {
 	// A composite route can validate and rewrite the model before the handler.
 	// Only the first validated document is eligible, even after a skipped scan.
-	if d == nil || !d.sampleShape || d.report.ShapeStatus != "" {
+	if d == nil || !d.sampleShape {
 		return
 	}
+	if d.shapeSeen {
+		return
+	}
+	d.shapeSeen = true
 	rate := shapeRate(d.decoded, d.largeRate)
 	d.report.ShapeRate = rate
-	if d.draw >= rate {
-		return
-	}
 	if !original || len(body) != d.decoded {
 		d.report.ShapeStatus = "changed"
 		return
 	}
+	if d.draw >= rate {
+		d.report.ShapeStatus = "unsampled"
+		return
+	}
+	d.report.ShapeTrigger = "sample"
+	d.collectShape(body)
+}
+
+// MarkShapeRewrite is called only at the composite model rewrite site.
+func (d *Trace) MarkShapeRewrite() {
+	if d != nil && d.report.ShapeStatus == "unsampled" {
+		d.report.ShapeStatus = "changed"
+	}
+}
+
+// Retry only an unsampled original, never a rewritten body or failed scan.
+func (d *Trace) FailureShape(body []byte, original bool) (string, *Structure) {
+	if d == nil || !d.sampleShape {
+		return "disabled", nil
+	}
+	if d.report.ShapeStatus == "unsampled" {
+		d.report.ShapeTrigger = "failure"
+		d.report.ShapeRate = 1
+		if !original || len(body) != d.decoded {
+			d.report.ShapeStatus = "changed"
+		} else {
+			d.collectShape(body)
+		}
+	}
+	return d.report.ShapeStatus, d.report.Structure
+}
+
+func (d *Trace) collectShape(body []byte) {
 	if len(body) > 64<<20 {
 		d.report.ShapeStatus = "size"
 		return
@@ -116,13 +150,16 @@ func (d *Trace) ObserveShape(body []byte, original bool) {
 		if recover() != nil {
 			d.report.ShapeStatus = "invalid"
 			d.report.Shape = nil
+			d.report.Structure = nil
 		}
 	}()
-	counts, status := scanShape(body, start.Add(25*time.Millisecond))
+	summary := &Structure{Size: sizeBucket(len(body))}
+	counts, status := inspectShape(body, start.Add(25*time.Millisecond), summary)
 	d.report.ShapeStatus = status
 	if status != "ok" {
 		return
 	}
+	d.report.Structure = summary
 	d.report.Shape = make(map[string]Bucket, categories)
 	for i, v := range counts {
 		if v.bytes > 0 || v.count > 0 {
@@ -142,14 +179,22 @@ func (t *totals) add(kind, n int) {
 // The gateway has already validated JSON. Walk only known containers and skip
 // every opaque value by span, including escaped tool output and inline media.
 type scanner struct {
-	b              []byte
-	pos, nextCheck int
-	deadline       time.Time
-	status         string
+	b                           []byte
+	pos, nextCheck              int
+	deadline                    time.Time
+	status                      string
+	summary                     *Structure
+	pairs                       map[string]pairCounts
+	order                       []byte
+	encryptedBytes, outputBytes int
 }
 
 func scanShape(b []byte, deadline time.Time) (totals, string) {
-	s := scanner{b: b, deadline: deadline}
+	return inspectShape(b, deadline, nil)
+}
+
+func inspectShape(b []byte, deadline time.Time, summary *Structure) (totals, string) {
+	s := scanner{b: b, deadline: deadline, summary: summary}
 	var t totals
 	s.space()
 	if s.peek() != '{' {
@@ -161,6 +206,11 @@ func scanShape(b []byte, deadline time.Time) (totals, string) {
 		s.take(':')
 		start := s.pos
 		switch string(key) {
+		case "previous_response_id":
+			if summary != nil {
+				summary.HasPreviousResponseID = s.nonemptyString()
+			}
+			s.skip()
 		case "instructions":
 			s.skip()
 			t.add(instructions, s.pos-start)
@@ -172,11 +222,22 @@ func scanShape(b []byte, deadline time.Time) (totals, string) {
 						begin := s.pos
 						s.skip()
 						t.add(schema, s.pos-begin)
+						if summary != nil {
+							summary.Tools++
+							if summary.Tools > 16384 {
+								s.fail("item_limit")
+							}
+						}
 					} else {
 						s.item(&t, true)
 					}
 				}
+			} else if string(key) == "input" && s.peek() == '{' {
+				s.item(&t, true)
 			} else if string(key) == "input" && s.peek() == '"' {
+				if summary != nil {
+					summary.InputItems++
+				}
 				s.skip()
 				t.add(text, s.pos-start)
 			} else {
@@ -206,11 +267,25 @@ func scanShape(b []byte, deadline time.Time) (totals, string) {
 		return totals{}, "invalid"
 	}
 	t[other].bytes = remaining
+	if summary != nil {
+		s.finishStructure()
+		s.checkDeadline()
+		if s.status != "" {
+			return totals{}, s.status
+		}
+	}
 	return t, "ok"
 }
 
 func (s *scanner) item(t *totals, allowMessage bool) {
 	start := s.pos
+	if allowMessage && s.summary != nil {
+		s.summary.InputItems++
+		if s.summary.InputItems > 16384 {
+			s.fail("item_limit")
+			return
+		}
+	}
 	if s.peek() != '{' {
 		kind := other
 		if s.peek() == '"' {
@@ -221,7 +296,9 @@ func (s *scanner) item(t *totals, allowMessage bool) {
 		return
 	}
 	s.pos++
-	var typ, role []byte
+	var typ, role, callID, itemID []byte
+	var named bool
+	var encrypted, output int
 	var content totals
 	var inline, hasContent bool
 	for s.more('}') {
@@ -230,6 +307,35 @@ func (s *scanner) item(t *totals, allowMessage bool) {
 		switch string(key) {
 		case "type":
 			typ = s.label()
+		case "call_id", "id":
+			if !allowMessage || s.summary == nil {
+				s.skip()
+				continue
+			}
+			begin := s.pos
+			id := bytes.TrimSpace(s.label())
+			if s.pos-begin > 128 {
+				s.fail("id_limit")
+			}
+			if string(key) == "call_id" {
+				callID = id
+			} else {
+				itemID = id
+			}
+		case "name":
+			named = s.nonemptyString()
+			s.skip()
+		case "encrypted_content":
+			begin := s.pos
+			present := s.nonemptyString()
+			s.skip()
+			if present {
+				encrypted = s.pos - begin
+			}
+		case "output":
+			begin := s.pos
+			s.skip()
+			output = s.pos - begin
 		case "role":
 			role = s.label()
 		case "content":
@@ -257,6 +363,9 @@ func (s *scanner) item(t *totals, allowMessage bool) {
 		default:
 			s.skip()
 		}
+	}
+	if allowMessage && s.summary != nil {
+		s.observeItem(string(typ), callID, itemID, named, encrypted, output)
 	}
 	// Resolve the item after its closing brace. type and role can follow content.
 	kind := other
@@ -287,9 +396,9 @@ func (s *scanner) item(t *totals, allowMessage bool) {
 		}
 	case "item_reference":
 		kind = reference
-	case "function_call", "custom_tool_call", "computer_call", "web_search_call", "file_search_call", "local_shell_call", "mcp_call":
+	case "tool_call", "mcp_tool_call", "tool_search_call", "function_call", "custom_tool_call", "computer_call", "web_search_call", "file_search_call", "local_shell_call", "mcp_call":
 		kind = call
-	case "function_call_output", "custom_tool_call_output", "computer_call_output", "local_shell_call_output", "tool_result":
+	case "mcp_tool_call_output", "tool_search_output", "function_call_output", "custom_tool_call_output", "computer_call_output", "local_shell_call_output", "tool_result":
 		kind = result
 	case "reasoning", "compaction":
 		kind = reasoning

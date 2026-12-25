@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -114,6 +115,24 @@ func TestNativeAnthropicPassthroughThinkingEnabledFallback(t *testing.T) {
 	require.NotNil(t, result)
 	require.NotNil(t, result.ReasoningEffort)
 	require.Equal(t, "high", *result.ReasoningEffort)
+}
+
+func TestOpsSnapshotNativeMessagesMislabeled(t *testing.T) {
+	for _, raw := range []string{
+		"event: error\ndata: {\"message\":\"private-vendor\",\"provider\":\"DF\"}\n\n",
+		`{"data":{"error":{"message":"private-vendor"}}}`,
+	} {
+		body := []byte(`{"model":"k3","max_tokens":32,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+		resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(raw))}
+		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: &httpUpstreamRecorder{resp: resp}}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(string(body)))
+		_, _ = svc.ForwardAsAnthropic(context.Background(), c, nativeAnthropicTestAccount(), body, "", "")
+		require.Equal(t, "text/event-stream", rec.Result().Header.Get("Content-Type"))
+		require.Contains(t, rec.Body.String(), "Service temporarily unavailable")
+		require.NotContains(t, rec.Body.String(), "private-vendor")
+	}
 }
 
 func TestNativeAnthropicPassthroughStreamRecordsEffort(t *testing.T) {

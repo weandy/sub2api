@@ -620,6 +620,16 @@ readLoop:
 			message = normalized
 		}
 
+		if gjson.GetBytes(message, "type").String() == "error" {
+			message = resolveRelayWSError(c, account, message, func(timeout time.Duration) ([]byte, error) {
+				if len(pendingJSONDocuments) > 0 {
+					next := pendingJSONDocuments[0]
+					pendingJSONDocuments = pendingJSONDocuments[1:]
+					return next, nil
+				}
+				return lease.ReadMessageWithContextTimeout(upstreamReadCtx, timeout)
+			})
+		}
 		eventType, eventResponseID, responseField := parseOpenAIWSEventEnvelope(message)
 		if eventType == "" {
 			continue
@@ -676,6 +686,7 @@ readLoop:
 
 		switch eventType {
 		case "error", "response.failed":
+			s.recordIsolatedOpenAIFrame(c, account, message, responseID)
 			if !markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage) {
 				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
 			}

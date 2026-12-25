@@ -845,6 +845,9 @@ type UpstreamFailoverError struct {
 	ForceCacheBilling        bool          // Antigravity 粘性会话切换时设为 true
 	RetryableOnSameAccount   bool          // 临时性错误（如 Google 间歇性 400、空响应），应在同一账号上重试 N 次再切换
 	SameAccountRetryDelay    time.Duration // 同账号重试的最小间隔；零值使用 handler 默认值
+	attempt                  *OpsOpenAIAttempt
+	operatorRule             bool
+	RetryAfterSource         string        // bounded provenance for route diagnostics
 	UpstreamRetryAfter       time.Duration // 上游原始 Retry-After 建议时长（未截断），用于决策与可观测日志
 	SameAccountRetryDeadline time.Time     // 同账号重试截止时间；零值表示仅受 retryLimit 限制
 	SameAccountRetryMax      int           // 可选的错误级同账号重试上限，低于 handler 默认预算时优先采用
@@ -888,7 +891,7 @@ func (e *UpstreamFailoverError) IsCredentialFailure() bool {
 // credential failures and local request incompatibility from being misattributed
 // to account health. Legacy and inference failures retain their existing behavior.
 func (e *UpstreamFailoverError) ShouldReportAccountScheduleFailure() bool {
-	if e == nil || e.Stage == GatewayFailureStageRequestCompatibility || e.Reason == openCodeCapacityReason ||
+	if e == nil || e.Reason.isolatesRelayAttempt() || e.Stage == GatewayFailureStageRequestCompatibility || e.Reason == openCodeCapacityReason ||
 		e.IsOpenAIHistoryRejected() || e.IsOpenAIContextExceeded() {
 		return false
 	}

@@ -104,6 +104,16 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 	if isOpenCodeCapacityRefused(account, statusCode, responseBody) {
 		return false
 	}
+	// Run an explicit rule exactly once, including for default pool accounts.
+	// The rate limiter also supports callers outside this fast path.
+	if isolatedRelayReason(account, statusCode, responseBody) != "" {
+		if s == nil || s.rateLimitService == nil {
+			return false
+		}
+		stateCtx, cancel := openAIAccountStateContext(ctx)
+		defer cancel()
+		return s.rateLimitService.HandleUpstreamError(stateCtx, account, statusCode, headers, responseBody, canonicalModel...)
+	}
 	// Capacity shedding describes this request, not account health. Keep the
 	// account schedulable while the request-local retry budget handles recovery.
 	relayFailure := account != nil && account.isOpenAIRelay() && isOpenAIRelayOperational400(statusCode, responseBody)

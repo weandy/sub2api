@@ -1037,6 +1037,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			canonicalModel := canonicalOpenAIAccountSchedulingModel(account, ingressSessionOriginalModel)
 			s.handleOpenAIWSDialTransientFailure(ctx, account, canonicalModel, acquireErr)
+			s.recordIsolatedOpenAIUpgrade(c, account, acquireErr)
 			dialStatus, dialClass, dialCloseStatus, dialCloseReason, dialRespServer, dialRespVia, dialRespCFRay, dialRespReqID := summarizeOpenAIWSDialError(acquireErr)
 			logOpenAIWSModeInfo(
 				"ingress_ws_upstream_acquire_fail account_id=%d turn=%d reason=%s dial_status=%d dial_class=%s dial_close_status=%s dial_close_reason=%s dial_resp_server=%s dial_resp_via=%s dial_resp_cf_ray=%s dial_resp_x_request_id=%s cause=%s preferred_conn_id=%s force_preferred_conn=%v ws_host=%s ws_path=%s proxy_enabled=%v",
@@ -1210,6 +1211,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				upstreamMessage = normalized
 			}
 
+			upstreamMessage = resolveRelayWSError(c, account, upstreamMessage, func(timeout time.Duration) ([]byte, error) {
+				return lease.ReadMessageWithContextTimeout(ctx, timeout)
+			})
 			eventType, eventResponseID, _ := parseOpenAIWSEventEnvelope(upstreamMessage)
 			purchase.state = openAIAccepted
 			responseModelObserver.ObserveOpenAI(upstreamMessage, eventType)
@@ -1228,6 +1232,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			switch eventType {
 			case "error", "response.failed":
+				s.recordIsolatedOpenAIFrame(c, account, upstreamMessage, responseID)
 				if !markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage) {
 					MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, upstreamMessage, "")
 				}
@@ -1303,7 +1308,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				// and keep the socket open without a subsequent response.failed. End the
 				// turn right after relaying the error so slots release and the client can
 				// immediately retry with full input on the same socket.
-				if fallbackReason == openAIWSIngressStagePreviousResponseNotFound {
+				if fallbackReason == openAIWSIngressStagePreviousResponseNotFound || isolatedStreamStatus(account, upstreamMessage) != 0 {
 					terminateOnRelayedError = true
 				}
 			}
@@ -1440,6 +1445,12 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					result.ImageInputSize = imageInputSize
 					result.ImageOutputSizes = imageCounter.Sizes()
 					result.BillingModel = imageBillingModel
+				}
+				if terminateOnRelayedError && isolatedStreamStatus(account, upstreamMessage) != 0 {
+					// A delayed response.failed still belongs to this purchase.
+					// Return through the broken-lease path after forwarding the
+					// error so no subsequent turn can consume it.
+					return result, errOpenAIPurchaseInterrupted
 				}
 				return result, nil
 			}

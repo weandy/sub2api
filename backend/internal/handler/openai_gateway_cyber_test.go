@@ -224,13 +224,15 @@ func TestBuildCyberPolicyOpsErrorEntry_StatusCode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mark := &service.CyberPolicyMark{
-				Code:           "cyber_policy",
-				Message:        "blocked",
+				Code:    "cyber_policy",
+				Message: "private-vendor", Body: `{"input":"hidden-user"}`,
 				UpstreamStatus: tc.upstreamStatus,
 			}
 			entry := buildCyberPolicyOpsErrorEntry(cyberPolicyOpsErrorMeta{
 				RequestID: "req-1", Model: "gpt-5", RequestPath: "/openai/v1/responses",
 			}, mark)
+			require.NotContains(t, entry.ErrorMessage, "private-vendor")
+			require.NotContains(t, entry.ErrorBody, "hidden-user")
 			require.Equal(t, tc.upstreamStatus, entry.StatusCode)
 			require.Equal(t, "cyber_policy", entry.ErrorType)
 			require.Equal(t, "request", entry.ErrorPhase)

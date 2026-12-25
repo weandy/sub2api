@@ -337,6 +337,13 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 	ctx = withTempUnschedulableModel(ctx, requestedModel)
 	// Team 联动熔断必须先于池模式/自定义错误码/临时不可调度的各类早退；
 	// 同请求内与 fastpath 调用点的重复触发由方法内去重吸收。
+	if isolatedRelayReason(account, statusCode, responseBody) != "" {
+		if !account.ShouldHandleErrorCode(statusCode) || !account.IsTempUnschedulableEnabled() {
+			return false
+		}
+		ruleBody := relayRuleBody(responseBody)
+		return s.tryTempUnschedulable(ctx, account, statusCode, ruleBody, requestedModel...)
+	}
 	s.maybeHandleOpenAITeamLinkedError(ctx, account, statusCode, responseBody)
 	customErrorCodesEnabled := account.IsCustomErrorCodesEnabled()
 

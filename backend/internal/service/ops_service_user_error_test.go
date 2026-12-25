@@ -51,6 +51,9 @@ func TestListUserErrorRequests_ForcesScopeAndRedacts(t *testing.T) {
 		t.Fatalf("UserID not forced: %+v", stub.gotFilter.UserID)
 	}
 	// 强制 View=all（含业务限流/余额）
+	if !stub.gotFilter.UserFacing {
+		t.Fatal("user queries must use the downstream status")
+	}
 	if stub.gotFilter.View != "all" {
 		t.Fatalf("View not forced to all: %q", stub.gotFilter.View)
 	}
@@ -125,14 +128,13 @@ func TestGetUserErrorRequestDetail_OwnershipEnforced(t *testing.T) {
 	if got2.ID != 42 {
 		t.Errorf("want ID=42, got %d", got2.ID)
 	}
-	if got2.ErrorBody != `{"error":"upstream"}` {
-		t.Errorf("want ErrorBody=%q, got %q", `{"error":"upstream"}`, got2.ErrorBody)
+	if got2.Message != openAIServiceErrorMessage || got2.ErrorBody == detail.ErrorBody {
+		t.Fatalf("expected public error, got %+v", got2)
 	}
-	if got2.UpstreamStatusCode == nil || *got2.UpstreamStatusCode != 503 {
-		t.Errorf("want UpstreamStatusCode=503, got %v", got2.UpstreamStatusCode)
-	}
-	if got2.Message != "upstream failed" {
-		t.Errorf("want Message=%q, got %q", "upstream failed", got2.Message)
+	clientStatus := 200
+	detail.DownstreamStatusCode = &clientStatus
+	if _, err := svc.GetUserErrorRequestDetail(context.Background(), ownerUID, 42); !infraerrors.IsNotFound(err) {
+		t.Fatal("recovered upstream attempts must be admin-only")
 	}
 }
 

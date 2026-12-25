@@ -185,6 +185,37 @@ var (
 	sessionRouteContext     = &UpstreamFailoverError{StatusCode: http.StatusBadRequest, Reason: OpenAIContextExceededReason}
 )
 
+func TestRelayIsolationPinnedReplacementDoesNotRebindNextTurn(t *testing.T) {
+	forEachSessionRouteScheduler(t, []int{1, 2}, func(h *sessionRouteHarness) {
+		h.request(nil)
+		ctx := h.route(sessionRouteTestSession, sessionRouteTestModel)
+		tried := h.serve(ctx, sessionRouteTestSession, sessionRouteTestModel, map[int64]*UpstreamFailoverError{1: {StatusCode: 400, Reason: OpenAIRelayUnknown400Reason}})
+		require.Equal(h.t, []int64{1, 2}, tried)
+		h.confirm(ctx, &h.accounts[1])
+		other := WithOpenAIModelStickySession(ctx, PlatformOpenAI, sessionRouteTestSession, sessionRouteOtherModel)
+		h.confirm(other, &h.accounts[1])
+		require.Zero(h.t, h.binding(sessionRouteOtherModel))
+		require.Equal(h.t, int64(1), h.binding(sessionRouteTestModel))
+		require.Zero(h.t, h.hold(sessionRouteTestModel))
+	})
+}
+
+func TestRelayIsolationPreservesSharedRoute(t *testing.T) {
+	forEachSessionRouteScheduler(t, []int{1, 2, 3}, func(h *sessionRouteHarness) {
+		require.Equal(h.t, []int64{1}, h.request(nil))
+		for i := 0; i < 3; i++ {
+			tried := h.request(map[int64]*UpstreamFailoverError{
+				1: {StatusCode: 400, Reason: OpenAIRelayUnknown400Reason},
+				2: {StatusCode: 503, Reason: OpenAIRouteCircuitOpenReason},
+			})
+			require.Equal(h.t, []int64{1, 2, 3}, tried)
+			require.Equal(h.t, int64(1), h.binding(sessionRouteTestModel))
+			require.Zero(h.t, h.hold(sessionRouteTestModel))
+			require.Equal(h.t, []int64{1}, h.request(nil))
+		}
+	})
+}
+
 func TestOpenAISessionRoute_ModelsKeepSeparateBindings(t *testing.T) {
 	forEachSessionRouteScheduler(t, []int{1, 2, 3}, func(h *sessionRouteHarness) {
 		delete(h.accounts[0].Credentials["model_mapping"].(map[string]any), sessionRouteOtherModel)

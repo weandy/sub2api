@@ -38,6 +38,20 @@ func TestBuildOpsErrorLogsWhere_UserScopedFilters(t *testing.T) {
 	}
 }
 
+func TestOpsSnapshotUserStatusAndSort(t *testing.T) {
+	filter := &service.OpsErrorLogFilter{UserFacing: true, StatusCodes: []int{502}, SortBy: "status_code"}
+	where, _ := buildOpsErrorLogsWhere(filter)
+	for _, sql := range []string{where, opsErrorLogsOrderBy(filter)} {
+		if strings.Contains(sql, "upstream_status_code") || !strings.Contains(sql, "COALESCE(e.status_code, 0)") {
+			t.Fatal(sql)
+		}
+	}
+	filter.SortBy = "model"
+	if order := opsErrorLogsOrderBy(filter); strings.Contains(order, "e.model") {
+		t.Fatal(order)
+	}
+}
+
 func TestBuildOpsErrorLogsWhere_ModelFuzzy(t *testing.T) {
 	// 默认（ModelFuzzy=false）保持精确匹配
 	exact := &service.OpsErrorLogFilter{Model: "claude"}
@@ -49,7 +63,7 @@ func TestBuildOpsErrorLogsWhere_ModelFuzzy(t *testing.T) {
 	// ModelFuzzy=true → ILIKE
 	fuzzy := &service.OpsErrorLogFilter{Model: "claude", ModelFuzzy: true}
 	whereFuzzy, args := buildOpsErrorLogsWhere(fuzzy)
-	if !strings.Contains(whereFuzzy, "COALESCE(e.requested_model, e.model, '') ILIKE $") {
+	if !strings.Contains(whereFuzzy, "COALESCE(e.requested_model, '') ILIKE $") {
 		t.Fatalf("ModelFuzzy should use ILIKE, got: %s", whereFuzzy)
 	}
 	if len(args) != 1 || args[0] != "%claude%" {

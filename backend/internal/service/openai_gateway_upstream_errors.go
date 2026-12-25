@@ -54,7 +54,7 @@ func logOpenAIInstructionsRequiredDebug(
 		zap.Int64("account_id", accountID),
 		zap.String("account_name", accountName),
 		zap.Int("upstream_status_code", upstreamStatusCode),
-		zap.String("upstream_error_message", msg),
+		zap.String("upstream_error_message", "Instructions are required"),
 		zap.String("request_user_agent", userAgent),
 		zap.Bool("codex_official_client_match", openai.IsCodexOfficialClientByHeaders(userAgent, originator)),
 	}
@@ -419,6 +419,19 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 	shouldDisable bool,
 	retryableOnSameAccount bool,
 ) *UpstreamFailoverError {
+	if reason := isolatedRelayReason(account, statusCode, responseBody); reason != "" {
+		failure := &UpstreamFailoverError{
+			StatusCode: statusCode, ResponseBody: responseBody, ResponseHeaders: responseHeaders.Clone(),
+			Scope: GatewayFailureScopeRequest, Reason: reason, NextAccountAction: NextAccountRetry, operatorRule: shouldDisable,
+		}
+		if reason == OpenAIRouteCircuitOpenReason {
+			failure.UpstreamRetryAfter, failure.RetryAfterSource = relayRetryAfter(responseHeaders, responseBody)
+		}
+		if uncertainRelayOutcome(responseBody) || openAIErrorHasUsage(responseBody) || openAIHasAcceptanceEvidence(responseBody) {
+			failure.NextAccountAction = NextAccountStop
+		}
+		return failure
+	}
 	if account != nil && account.isOpenAIRelay() && isOpenAIRelayOperational400(statusCode, responseBody) {
 		return &UpstreamFailoverError{
 			StatusCode: statusCode, ResponseBody: responseBody, ResponseHeaders: responseHeaders.Clone(),
@@ -652,17 +665,6 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	}
 	setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, upstreamDetail)
 	logOpenAIInstructionsRequiredDebug(ctx, c, account, resp.StatusCode, upstreamMsg, requestBody, body)
-
-	if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
-		logger.LegacyPrintf("service.openai_gateway",
-			"OpenAI upstream error %d (account=%d platform=%s type=%s): %s",
-			resp.StatusCode,
-			account.ID,
-			account.Platform,
-			account.Type,
-			truncateForLog(body, s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes),
-		)
-	}
 
 	if isOpenAIRequestBodyTooLargeError(resp.StatusCode, upstreamMsg, body) {
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{

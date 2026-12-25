@@ -79,10 +79,15 @@ func CompileHeaderFilter(cfg config.ResponseHeaderConfig) *CompiledHeaderFilter 
 // AdditionalAllowed must never override this boundary.
 func upstreamOnlyHeader(key string) bool {
 	switch key {
-	case "x-request-id", "retry-after", "request-id", "x-client-request-id":
+	case "x-request-id", "retry-after", "request-id", "x-client-request-id",
+		"server", "via", "server-timing", "x-powered-by", "x-amzn-requestid", "cf-ray", "traceparent", "tracestate",
+		"authorization", "proxy-authorization", "www-authenticate", "x-api-key", "set-cookie", "cookie":
 		return true
 	}
-	return strings.HasPrefix(key, "x-ratelimit-") || strings.HasPrefix(key, "x-codex-") ||
+	return strings.HasPrefix(key, "x-upstream-") || strings.HasPrefix(key, "x-provider-") ||
+		strings.HasPrefix(key, "x-vendor-") || strings.HasPrefix(key, "x-channel-") ||
+		strings.HasPrefix(key, "openai-") || strings.HasPrefix(key, "anthropic-") ||
+		strings.HasPrefix(key, "x-ratelimit-") || strings.HasPrefix(key, "x-codex-") ||
 		strings.HasPrefix(key, "x-oneapi-") || strings.HasPrefix(key, "x-newapi-")
 }
 

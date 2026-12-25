@@ -362,6 +362,8 @@ func (l *openAIWSPassthroughTurnLifecycle) finishTerminalWrite(succeeded bool, o
 }
 
 type openAIWSPassthroughFirstOutputFrameConn struct {
+	request           *gin.Context
+	account           *Account
 	inner             openaiwsv2.FrameConn
 	resolveDeadline   func(payload []byte) openAIWSPassthroughFirstOutputDeadline
 	activeReadTimeout time.Duration
@@ -430,6 +432,14 @@ func (c *openAIWSPassthroughFirstOutputFrameConn) ReadFrame(ctx context.Context)
 		select {
 		case result := <-readResultCh:
 			if result.err == nil {
+				if result.msgType == coderws.MessageText && c.account != nil {
+					result.payload = resolveRelayWSError(c.request, c.account, result.payload, func(timeout time.Duration) ([]byte, error) {
+						ctx, cancel := context.WithTimeout(readCtx, timeout)
+						defer cancel()
+						_, payload, err := c.inner.ReadFrame(ctx)
+						return payload, err
+					})
+				}
 				c.observeUpstreamActivity(result.msgType, result.payload)
 			}
 			return result.msgType, result.payload, result.err
@@ -648,7 +658,7 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 		if normalized, changed := normalizeCompletedImageGenerationStatus(payload); changed {
 			payload = normalized
 		}
-		if clean, changed := sanitizeOpenAIResponseFailedEventForClient(payload, gjson.GetBytes(payload, "type").Str, true); changed {
+		if clean, changed := sanitizeOpenAIWSFrame(payload, gjson.GetBytes(payload, "type").Str); changed {
 			payload = clean
 		}
 		if c.restoreResponseModel != nil {
@@ -918,6 +928,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			truncateOpenAIWSLogValue(err.Error(), openAIWSLogValueMaxLen),
 		)
 		s.handleOpenAIWSDialTransientFailure(ctx, account, capturedSessionModel, dialErr)
+		s.recordIsolatedOpenAIUpgrade(c, account, dialErr)
 		if statusCode == http.StatusTooManyRequests {
 			s.persistOpenAIWSRateLimitSignal(ctx, account, handshakeHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(err.Error()), capturedSessionModel)
 			return s.newOpenAIWSRateLimitFailoverError(account, handshakeHeaders, nil, err.Error())
@@ -939,6 +950,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		return errors.New("openai ws passthrough upstream connection does not support frame relay")
 	}
 	relayUpstreamFrameConn := &openAIWSPassthroughFirstOutputFrameConn{
+		request:           c,
+		account:           account,
 		inner:             upstreamFrameConn,
 		activeReadTimeout: s.openAIWSPassthroughIdleTimeout(),
 		deadlineChanged:   make(chan struct{}, 1),
@@ -1342,6 +1355,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 				switch eventType {
 				case "error", "response.failed":
+					s.recordIsolatedOpenAIFrame(c, account, payload, responseID)
 					if markOpenAIWSV2PassthroughCyberPolicy(c, payload) {
 						return nil
 					}

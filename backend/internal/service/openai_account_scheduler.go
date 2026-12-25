@@ -2780,6 +2780,13 @@ func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Accoun
 	if account == nil {
 		return false
 	}
+	if !success && len(observedErr) > 0 {
+		var failure *UpstreamFailoverError
+		if errors.As(observedErr[0], &failure) && (failure.Reason.isolatesRelayAttempt() ||
+			isolatedRelayReason(account, failure.StatusCode, failure.ResponseBody) != "") {
+			return false
+		}
+	}
 	accountID := account.ID
 	healthTripped := false
 	if s != nil && s.rateLimitService != nil {

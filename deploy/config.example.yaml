@@ -630,6 +630,9 @@ gateway:
   # Max bytes to log from upstream error body
   # 记录上游错误响应体的最大字节数
   log_upstream_error_body_max_bytes: 2048
+  # Ops only, per OpenAI attempt. Disabled when log_upstream_error_body is false.
+  # 管理后台每次尝试的脱敏上游错误快照上限（字节），关闭正文采集时同步关闭。
+  ops_upstream_error_snapshot_max_bytes: 8192
   # Cap for the downstream Retry-After header in seconds (default: 300)
   # 下发 Retry-After 的最大秒数，避免客户端按超长上游恢复时间长时间挂起（默认：300）
   retry_after_max_seconds: 300

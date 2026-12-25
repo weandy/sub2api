@@ -99,13 +99,13 @@ func parseUpstreamRetryAfterDelay(headers http.Header, body []byte) (time.Durati
 			continue
 		}
 		if value.milliseconds {
-			if millis, err := strconv.ParseFloat(raw, 64); err == nil && millis > 0 {
-				return time.Duration(millis * float64(time.Millisecond)), true
+			if delay, ok := positiveRetryDuration(raw, time.Millisecond); ok {
+				return delay, true
 			}
 			continue
 		}
-		if seconds, err := strconv.ParseFloat(raw, 64); err == nil && seconds > 0 {
-			return time.Duration(seconds * float64(time.Second)), true
+		if delay, ok := positiveRetryDuration(raw, time.Second); ok {
+			return delay, true
 		}
 		if resetAt, err := http.ParseTime(raw); err == nil {
 			if delay := time.Until(resetAt); delay > 0 {
@@ -114,6 +114,37 @@ func parseUpstreamRetryAfterDelay(headers http.Header, body []byte) (time.Durati
 		}
 	}
 	return 0, false
+}
+
+// Use the vendor-specific numeric fields only for a confirmed circuit. A
+// generic retry_after must not change OAuth, quota or downstream 429 behavior.
+func relayRetryAfter(headers http.Header, body []byte) (time.Duration, string) {
+	if delay, ok := parseUpstreamRetryAfterDelay(headers, nil); ok {
+		return delay, "header"
+	}
+	doc := openAIErrorDocument(body)
+	if delay, ok := parseUpstreamRetryAfterDelay(nil, doc); ok {
+		return delay, "body_header"
+	}
+	for _, path := range []string{"error.retry_after", "response.error.retry_after", "retry_after"} {
+		raw := strings.TrimSpace(gjson.GetBytes(doc, path).String())
+		if delay, ok := positiveRetryDuration(raw, time.Second); ok {
+			return delay, path
+		}
+	}
+	return 0, ""
+}
+
+func positiveRetryDuration(raw string, unit time.Duration) (time.Duration, bool) {
+	if len(raw) == 0 || len(raw) > 64 {
+		return 0, false
+	}
+	value, err := strconv.ParseFloat(raw, 64)
+	nanos := value * float64(unit)
+	if err != nil || !(nanos >= 1 && nanos < float64(math.MaxInt64)) {
+		return 0, false
+	}
+	return time.Duration(nanos), true
 }
 
 // ceilRetryAfterSeconds converts a recovery duration into whole seconds,

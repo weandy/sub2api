@@ -108,6 +108,8 @@ func TestRequestDiagSamplingLimits(t *testing.T) {
 	if r, kept := d.Finish(200, false); !kept || r.LogRate != 1 || r.Shape != nil {
 		t.Fatal("large timing must survive an unsampled shape")
 	}
+	_, d = Begin(context.Background(), "identity", true, 0.25)
+	d.Decoded(len(body))
 	d.draw = 0
 	scanSlot <- struct{}{}
 	d.ObserveShape(body, true)

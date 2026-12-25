@@ -662,8 +662,14 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 	}
 	observer.ObserveOpenAI(respBody, strings.TrimSpace(gjson.GetBytes(respBody, "type").String()))
 	MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, requestID)
-	if openAIResponseIsError(respBody) {
+	if !gjson.ValidBytes(respBody) {
+		return nil, s.rejectOpenAIErrorBody(c, resp, account, respBody)
+	}
+	if GatewayResponseIsError(respBody) {
 		return nil, s.failOverOrRejectOpenAIErrorBody(c, resp, account, respBody)
+	}
+	if !gjson.GetBytes(respBody, "choices").IsArray() && !gjson.GetBytes(respBody, "output").IsArray() {
+		return nil, s.rejectOpenAIErrorBody(c, resp, account, respBody)
 	}
 	respBody = restoreOpenAIResponsesInstructionsEchoInResponse(c, respBody)
 

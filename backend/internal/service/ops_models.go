@@ -79,6 +79,7 @@ type OpsErrorLog struct {
 
 type OpsErrorLogDetail struct {
 	OpsErrorLog
+	DownstreamStatusCode *int `json:"-"`
 
 	ErrorBody string `json:"error_body"`
 
@@ -103,6 +104,7 @@ type OpsErrorLogDetail struct {
 }
 
 type OpsErrorLogFilter struct {
+	UserFacing    bool   // Use the client-visible status and requested model for filtering, sorting and display.
 	UsageInsights bool   `json:"-"`
 	BalanceMode   string `json:"-"`
 
