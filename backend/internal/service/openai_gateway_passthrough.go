@@ -2677,7 +2677,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	if bodyHasSSEFraming(body) {
 		observeOpenAISSEBody(observer, string(body))
 	} else {
-		observer.ObserveOpenAI(body, strings.TrimSpace(gjson.GetBytes(body, "type").String()))
+		observer.observeOpenAIJSON(body)
 		if openAIResponseIsError(body) {
 			return nil, s.failOverOrRejectOpenAIErrorBody(c, resp, account, body)
 		}

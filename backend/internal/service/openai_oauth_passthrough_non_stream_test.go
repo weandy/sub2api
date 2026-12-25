@@ -166,6 +166,22 @@ func TestOpenAIGatewayService_OAuthStreamFalseWithoutUpstreamContentTypeReturnsJ
 	}
 }
 
+func TestRequestDiagTruncatedCompletionWithProgressiveUsage(t *testing.T) {
+	const progressive = "event: response.in_progress\n" +
+		`data: {"type":"response.in_progress","response":{"usage":{"input_tokens":5,"output_tokens":2}}}` + "\n\n"
+	for _, passthrough := range []bool{true, false} {
+		for _, last := range []string{"{", `{"response":{"status":"completed"}`, "{}"} {
+			body := progressive + "event: response.completed\ndata: " + last + "\n\n"
+			_, _, result := runOpenAIOAuthNonStreamRegression(t, passthrough,
+				`{"model":"gpt-5.4","instructions":"x","input":"hi","stream":false}`, body)
+			require.False(t, result.diagnosticComplete)
+			if last == "{" {
+				require.Equal(t, 5, result.Usage.InputTokens)
+			}
+		}
+	}
+}
+
 func TestRequestDiagNativeNonStreamStatus(t *testing.T) {
 	for _, passthrough := range []bool{true, false} {
 		for _, status := range []string{"completed", "cancelled", "incomplete", ""} {

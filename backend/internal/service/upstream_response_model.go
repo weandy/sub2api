@@ -71,6 +71,17 @@ func normalizeObservedUpstreamResponseModel(model string) string {
 	return model
 }
 
+// A native JSON HTTP 200 requires a positive completion status. Do not
+// infer success from a status on an intermediate, untyped SSE frame.
+func (o *upstreamResponseModelObserver) observeOpenAIJSON(body []byte) {
+	o.ObserveOpenAI(body, strings.TrimSpace(gjson.GetBytes(body, "type").String()))
+	if gjson.ValidBytes(body) && gjson.GetBytes(body, "status").String() == "completed" {
+		o.diagnosticComplete = true
+	} else {
+		o.diagnosticRejected = true
+	}
+}
+
 func (o *upstreamResponseModelObserver) ObserveOpenAI(payload []byte, eventType string) {
 	if o == nil {
 		return
@@ -78,23 +89,16 @@ func (o *upstreamResponseModelObserver) ObserveOpenAI(payload []byte, eventType 
 	o.meter.observe(payload, eventType)
 	model := firstValidTrimmedGJSONString(payload, "response.model", "model")
 	terminal := isUpstreamResponseModelTerminalEvent(eventType)
-	if terminal || eventType == "error" || eventType == "" {
-		// A non-streaming HTTP 200 can carry an incomplete result. Keep
-		// diagnostic eligibility independent of billing and scheduling.
-		status := gjson.GetBytes(payload, "response.status")
-		if !status.Exists() {
-			status = gjson.GetBytes(payload, "status")
-		}
+	if terminal || eventType == "error" {
+		// A truncated SSE frame can still have an event name and usage
+		// from earlier frames. Require a valid terminal response object.
 		switch strings.TrimSpace(eventType) {
 		case "response.completed", "response.done":
-			o.diagnosticComplete = true
-			if status.Exists() && status.String() != "completed" {
-				o.diagnosticRejected = true
-			}
-		case "":
-			if status.String() == "completed" {
+			status := gjson.GetBytes(payload, "response.status")
+			if gjson.ValidBytes(payload) && gjson.GetBytes(payload, "response").IsObject() &&
+				(!status.Exists() || status.String() == "completed") {
 				o.diagnosticComplete = true
-			} else if status.Exists() {
+			} else {
 				o.diagnosticRejected = true
 			}
 		default:
