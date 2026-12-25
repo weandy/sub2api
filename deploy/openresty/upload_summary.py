@@ -42,8 +42,27 @@ def once(index, key, value):
         index[key] = None if key in index else value
 
 
+def ingress_id(event):
+    value = event.get("ingress_id")
+    if isinstance(value, str) and re.fullmatch("[0-9a-f]{32}", value):
+        return value
+
+
+def resolve_join(event, by_ingress):
+    # On a pre-header disconnect only the independent proxy ID survives.
+    # Reject ambiguous pairs even when the response header looks valid.
+    key = event.get("join_id")
+    ingress = ingress_id(event)
+    if ingress not in by_ingress:
+        return key
+    linked = by_ingress[ingress]
+    return linked if linked and (not key or linked == key) else None
+
+
 def summarize(app_events, edge_events):
     edges, accounts, reports = {}, {}, {}
+    by_ingress, seen = {}, Counter()
+    pending = []
     ingress = Counter(requests=0, declared_large=0, declared_large_non_200=0, declared_large_no_join_id=0)
     for event in edge_events:
         ingress["requests"] += 1
@@ -55,7 +74,10 @@ def summarize(app_events, edge_events):
                 ingress["declared_large_no_join_id"] += 1
         node = event.get("edge") or ""
         label = node if re.fullmatch("[A-Z]{3}", node) else "unmarked"
-        once(edges, event.get("join_id"), (label, event.get("status")))
+        proxy = ingress_id(event)
+        if proxy:
+            seen[proxy] += 1
+        pending.append((dict(join_id=event.get("join_id"), ingress_id=proxy), label, event.get("status")))
 
     totals = Counter(large_started=0, incomplete=0, complete_non_200=0, account_matched=0, gap_ge_5s=0)
     for seconds in THRESHOLDS:
@@ -68,6 +90,7 @@ def summarize(app_events, edge_events):
         diag = event.get("diagnostics")
         if not isinstance(diag, dict):
             continue
+        once(by_ingress, ingress_id(event), event.get("join_id"))
         progress = diag.get("body_progress")
         if not progress:
             if diag.get("declared_size") in LARGE:
@@ -79,6 +102,10 @@ def summarize(app_events, edge_events):
             totals["large_missing_id"] += 1
             continue
         once(reports, event["join_id"], (event["status"], diag["durations_ms"]["body_read"], progress))
+
+    for event, label, status in pending:
+        if seen[ingress_id(event)] <= 1:
+            once(edges, resolve_join(event, by_ingress), (label, status))
 
     durations = []
     nodes = defaultdict(Counter)

@@ -1,7 +1,9 @@
 package service
 
 import (
+	"context"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestdiag"
 	"github.com/tidwall/gjson"
@@ -12,6 +14,11 @@ import (
 type sseDiagnostics struct {
 	trace                                *requestdiag.Trace
 	pending, frame, semantic, text, tool bool
+	contentLine, queued, flushed         bool
+	first, last                          time.Time
+	maxGap                               time.Duration
+	gaps, heartbeats                     int
+	state                                string
 }
 
 func (s *sseDiagnostics) finishFrame() {
@@ -22,7 +29,8 @@ func (s *sseDiagnostics) finishFrame() {
 }
 
 func (s *sseDiagnostics) observe(kind, data string) {
-	if s.trace == nil || (s.frame && s.text && s.tool) {
+	s.contentLine = false
+	if s.trace == nil {
 		return
 	}
 	data = strings.TrimSpace(data)
@@ -30,6 +38,24 @@ func (s *sseDiagnostics) observe(kind, data string) {
 		return
 	}
 	s.pending = true
+	switch kind {
+	case "keepalive":
+		s.heartbeats++
+	case "response.reasoning_text.delta", "response.reasoning_summary_text.delta", "response.reasoning_text.done", "response.reasoning_summary_text.done":
+		if openAIStreamDataStartsVisibleOutput(data, kind) {
+			s.trace.Mark("first_reasoning")
+		}
+	case "response.failed", "error":
+		s.state = "failed"
+	case "response.incomplete":
+		s.state = "incomplete"
+	case "response.completed", "response.done":
+		s.state = "completed"
+	}
+	if data == "[DONE]" && s.state == "" {
+		s.state = "done"
+	}
+	hadText, hadTool := s.text, s.tool
 	if !s.semantic && openAIStreamDataStartsSemanticTTFT(data, kind) {
 		s.trace.Mark("first_semantic")
 		s.semantic = true
@@ -38,6 +64,9 @@ func (s *sseDiagnostics) observe(kind, data string) {
 	case "response.output_item.added", "response.output_item.done":
 		s.observeItem(gjson.Get(data, "item"))
 	case "response.completed", "response.done":
+		if s.text && s.tool {
+			break
+		}
 		gjson.Get(data, "response.output").ForEach(func(_, item gjson.Result) bool {
 			s.observeItem(item)
 			return !s.text || !s.tool
@@ -69,6 +98,72 @@ func (s *sseDiagnostics) observe(kind, data string) {
 			s.trace.Mark("first_tool")
 		}
 	}
+	content := (!hadText && s.text) || (!hadTool && s.tool)
+	if !content && (kind == "response.output_text.delta" || kind == "response.function_call_arguments.delta" || kind == "response.custom_tool_call_input.delta") {
+		content = gjson.Get(data, "delta").String() != ""
+	}
+	if content {
+		s.content(time.Now())
+	}
+}
+
+// Measure actual content progress; metadata, heartbeats and repeated done
+// payloads cannot end a silence interval.
+func (s *sseDiagnostics) content(now time.Time) {
+	s.contentLine = true
+	if s.first.IsZero() {
+		s.first = now
+		s.trace.Mark("first_visible_output")
+	} else {
+		gap := now.Sub(s.last)
+		if gap > s.maxGap {
+			s.maxGap = gap
+		}
+		if gap >= 5*time.Second {
+			s.gaps++
+		}
+	}
+	s.last = now
+}
+
+func (s *sseDiagnostics) wroteContentLine() {
+	if s.contentLine {
+		s.queued = true
+	}
+	s.contentLine = false
+}
+
+func (s *sseDiagnostics) flushedOutput() {
+	if s.queued && !s.flushed {
+		s.trace.Mark("first_content_flush")
+		s.flushed = true
+	}
+}
+
+func (s *sseDiagnostics) finish(ctx context.Context, disconnected bool, tokens int, streamErr error) {
+	if s.trace == nil {
+		return
+	}
+	state := s.state
+	switch {
+	case state == "failed" || state == "incomplete":
+	case ctx.Err() != nil && state != "completed" && state != "done":
+		state = "canceled"
+	case state == "timeout":
+	case streamErr != nil && state != "eof":
+		state = "error"
+	case state == "":
+		state = "eof"
+	}
+	var rate *float64
+	// Total reported output (including reasoning) over the active stream.
+	if (state == "completed" || state == "done") && tokens > 0 && !s.first.IsZero() {
+		if elapsed := time.Since(s.first); elapsed >= 100*time.Millisecond {
+			value := float64(tokens) / elapsed.Seconds()
+			rate = &value
+		}
+	}
+	s.trace.StreamResult(state, s.last, s.maxGap, s.gaps, s.heartbeats, rate, disconnected)
 }
 
 // Some upstreams deliver a complete output item without any delta events.

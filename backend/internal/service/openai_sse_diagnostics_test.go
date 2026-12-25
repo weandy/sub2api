@@ -36,9 +36,10 @@ func TestRequestDiagSSE(t *testing.T) {
 			require.NoError(t, err)
 		}
 		report, _ := trace.Finish(200, false)
-		for _, event := range []string{"first_frame", "first_semantic", "first_text", "first_tool"} {
+		for _, event := range []string{"first_frame", "first_semantic", "first_text", "first_tool", "first_visible_output", "first_content_flush"} {
 			require.Contains(t, report.Offsets, event)
 		}
+		require.Equal(t, "completed", report.Quality.Terminal)
 		require.Contains(t, rec.Body.String(), "hello")
 		require.True(t, rec.Flushed)
 	}
@@ -60,4 +61,31 @@ func TestRequestDiagNoTextForMetadataOrReasoning(t *testing.T) {
 	observer.observe("response.completed", `{"response":{"output":[{"content":[{"type":"output_text","text":"ok"}]},{"type":"function_call"}]}}`)
 	require.True(t, observer.text)
 	require.True(t, observer.tool)
+}
+
+func TestRequestDiagLifecycle(t *testing.T) {
+	ctx, trace := requestdiag.Begin(context.Background(), "identity", false, 0)
+	d := sseDiagnostics{trace: trace}
+	d.observe("response.reasoning_text.delta", `{"delta":"a"}`)
+	d.flushedOutput()
+	before, _ := trace.Finish(200, false)
+	require.Contains(t, before.Offsets, "first_reasoning")
+	require.NotContains(t, before.Offsets, "first_content_flush")
+	d.observe("response.output_text.delta", `{"delta":"x"}`)
+	d.wroteContentLine()
+	d.flushedOutput()
+	d.last = time.Now().Add(-6 * time.Second)
+	d.observe("keepalive", "{}")
+	d.observe("response.output_text.delta", `{"delta":"y"}`)
+	d.observe("response.incomplete", "{}")
+	d.finish(ctx, true, 0, nil)
+	report, keep := trace.Finish(200, false)
+	require.True(t, keep)
+	require.Equal(t, "incomplete", report.Quality.Terminal)
+	require.Equal(t, "first_content_flush", report.Quality.Disconnect)
+	require.Equal(t, 1, report.Quality.Gaps5s)
+	require.Equal(t, 1, report.Quality.UpstreamKeepalives)
+	require.GreaterOrEqual(t, report.Quality.MaxGapMS, int64(6000))
+	require.Contains(t, report.Compact(), "first_content_flush")
+	require.NotContains(t, report.Compact(), "wait_header")
 }

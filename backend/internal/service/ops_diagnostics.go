@@ -361,6 +361,9 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 	result.Data, err = projectDiagnostics(rows, view, result.Data, restricted)
 	if err == nil && !result.Outside && (view == "users" || view == "edges" || view == "overview") {
 		err = addUploadProfiles(ctx, conn, &result, view, targetTag)
+		if err == nil && view == "overview" {
+			err = addLifecycle(ctx, conn, &result, restricted)
+		}
 	}
 	return &result, err
 }
@@ -480,23 +483,7 @@ func projectDiagnostics(rows *sql.Rows, view string, sizes any, restricted bool)
 		return map[string]any{"large": totals, "hours": hours, "sizes": sizes, "unmatched_app": unmatched,
 			"user_matched": tagged, "users": distribution.MatchedUsers, "slow_users": distribution.Long.Users}, nil
 	case "stages", "users", "upstreams":
-		distribution := map[string]map[string]int64{}
-		for name, v := range stages {
-			n := len(v)
-			if restricted && n < 5 {
-				continue
-			}
-			slices.Sort(v)
-			p50, p95 := v[(n-1)/2], v[(95*n-1)/100]
-			if restricted {
-				if name == "sends" || name == "body_stall_1s_count" || name == "body_stall_5s_count" || name == "body_stall_10s_count" {
-					continue
-				}
-				distribution[name] = map[string]int64{"n": int64(n), "p50": p50 / 100 * 100, "p95": p95 / 100 * 100}
-			} else {
-				distribution[name] = map[string]int64{"n": int64(n), "p50": p50, "p95": p95, "max": v[n-1]}
-			}
-		}
+		distribution := stageDistribution(stages, restricted)
 		if view == "stages" {
 			return distribution, nil
 		}
@@ -506,4 +493,25 @@ func projectDiagnostics(rows *sql.Rows, view string, sizes any, restricted bool)
 		return map[string]any{"large": totals, "stages": distribution}, nil
 	}
 	return nil, errors.New("unknown diagnostic view")
+}
+
+func stageDistribution(stages map[string][]int64, restricted bool) map[string]map[string]int64 {
+	distribution := map[string]map[string]int64{}
+	for name, v := range stages {
+		n := len(v)
+		if restricted && n < 5 {
+			continue
+		}
+		slices.Sort(v)
+		p50, p95 := v[(n-1)/2], v[(95*n-1)/100]
+		if restricted {
+			if name == "sends" || name == "body_stall_1s_count" || name == "body_stall_5s_count" || name == "body_stall_10s_count" {
+				continue
+			}
+			distribution[name] = map[string]int64{"n": int64(n), "p50": p50 / 100 * 100, "p95": p95 / 100 * 100}
+		} else {
+			distribution[name] = map[string]int64{"n": int64(n), "p50": p50, "p95": p95, "max": v[n-1]}
+		}
+	}
+	return distribution
 }

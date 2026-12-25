@@ -2,7 +2,10 @@ package middleware
 
 import (
 	"net/http"
+	"net/netip"
+	"regexp"
 	"sync"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
@@ -12,9 +15,25 @@ import (
 	"go.uber.org/zap"
 )
 
+const ingressHeader = "X-Sub2api-Diag-Id"
+
+var ingressPattern = regexp.MustCompile("^[0-9a-f]{32}$")
+
+// Accept only the configured direct peer, never a forwarded IP or client ID.
+func takeIngressID(r *http.Request, trusted netip.Addr) string {
+	values := r.Header.Values(ingressHeader)
+	r.Header.Del(ingressHeader)
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil || !trusted.IsValid() || peer.Addr().Unmap() != trusted.Unmap() || len(values) != 1 || !ingressPattern.MatchString(values[0]) {
+		return ""
+	}
+	return values[0]
+}
+
 // RequestDiagnostics runs before any body reader. The outer RequestLogger
 // assigns the correlation ID itself, independently of all client headers.
-func RequestDiagnostics(shape bool, largeRate float64) gin.HandlerFunc {
+func RequestDiagnostics(shape bool, largeRate float64, peer string) gin.HandlerFunc {
+	trusted, _ := netip.ParseAddr(peer)
 	return func(c *gin.Context) {
 		if c.Request.Method != http.MethodPost {
 			c.Next()
@@ -26,6 +45,7 @@ func RequestDiagnostics(shape bool, largeRate float64) gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		ingress := takeIngressID(c.Request, trusted)
 		encoding := httputil.RequestContentEncodingCategory(c.GetHeader("Content-Encoding"))
 		ctx, diag := requestdiag.Begin(c.Request.Context(), encoding, shape, largeRate)
 		diag.DeclareLength(c.Request.ContentLength)
@@ -33,37 +53,51 @@ func RequestDiagnostics(shape bool, largeRate float64) gin.HandlerFunc {
 		original := c.Writer
 		c.Writer = &diagnosticWriter{ResponseWriter: original, diag: diag}
 		defer func() { c.Writer = original }()
-		c.Next()
-		report, keep := diag.Finish(original.Status(), ctx.Err() != nil)
-		// Retain one timing per successful upload independently of slow-event
-		// sampling. A zero millisecond read has no measurable speed.
-		id, _ := ctx.Value(ctxkey.RequestID).(string)
-		if !keep {
-			p := report.Progress
-			ms, timed := report.Durations["body_read"]
-			if original.Status() == http.StatusOK && timed && p != nil && p.Complete && p.ReceivedBytes > 0 {
+		finished := false
+		defer func() {
+			status := original.Status()
+			if !finished && !original.Written() {
+				status = http.StatusInternalServerError
+			}
+			report, keep := diag.Finish(status, ctx.Err() != nil)
+			if !finished {
+				keep = true
+			}
+			// Retain one timing per successful upload independently of slow-event
+			// sampling. A zero millisecond read has no measurable speed.
+			id, _ := ctx.Value(ctxkey.RequestID).(string)
+			if !keep {
+				p := report.Progress
+				ms, timed := report.Durations["body_read"]
 				fields := []zap.Field{
 					zap.Bool(logger.OpsSystemLogSkipField, true),
 					zap.String("join_id", id),
-					zap.Int("status", http.StatusOK),
-					zap.Int64("upload_ms", ms),
+					zap.String("ingress_id", ingress),
+					zap.Int("status", status),
+					zap.Any("lifecycle", report.Compact()),
 				}
-				if ms > 0 {
-					fields = append(fields, zap.Int64("upload_kBps", p.ReceivedBytes/ms))
+				if status == http.StatusOK && timed && p != nil && p.Complete && p.ReceivedBytes > 0 {
+					fields = append(fields, zap.Int64("upload_ms", ms))
+					if ms > 0 {
+						fields = append(fields, zap.Int64("upload_kBps", p.ReceivedBytes/ms))
+					}
 				}
 				logger.L().Info("gateway.responses_upload", fields...)
+				return
 			}
-			return
-		}
-		// The scoped logger also has client-provided fields. Use the base logger.
-		finalAccount, _ := c.Request.Context().Value(ctxkey.AccountID).(int64)
-		logger.L().Info("gateway.responses_diagnostics",
-			zap.Bool("single_send_account_verified", report.SingleSendMatches(finalAccount)),
-			zap.Bool(logger.OpsSystemLogSkipField, true),
-			zap.String("join_id", id),
-			zap.Int("status", original.Status()),
-			zap.Int("http_major", c.Request.ProtoMajor),
-			zap.Any("diagnostics", report))
+			// The scoped logger also has client-provided fields. Use the base logger.
+			finalAccount, _ := c.Request.Context().Value(ctxkey.AccountID).(int64)
+			logger.L().Info("gateway.responses_diagnostics",
+				zap.Bool("single_send_account_verified", report.SingleSendMatches(finalAccount)),
+				zap.Bool(logger.OpsSystemLogSkipField, true),
+				zap.String("join_id", id),
+				zap.String("ingress_id", ingress),
+				zap.Int("status", status),
+				zap.Int("http_major", c.Request.ProtoMajor),
+				zap.Any("diagnostics", report))
+		}()
+		c.Next()
+		finished = true
 	}
 }
 
@@ -75,13 +109,17 @@ type diagnosticWriter struct {
 
 func (w *diagnosticWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (w *diagnosticWriter) Write(b []byte) (int, error) {
+	start := time.Now()
 	n, err := w.ResponseWriter.Write(b)
+	w.diag.Downstream(start, n == len(b) && (string(b) == ":\n\n" || string(b) == ": keepalive\n\n"), err != nil)
 	w.record(n)
 	return n, err
 }
 
 func (w *diagnosticWriter) WriteString(s string) (int, error) {
+	start := time.Now()
 	n, err := w.ResponseWriter.WriteString(s)
+	w.diag.Downstream(start, n == len(s) && (s == ":\n\n" || s == ": keepalive\n\n"), err != nil)
 	w.record(n)
 	return n, err
 }
@@ -93,6 +131,8 @@ func (w *diagnosticWriter) record(n int) {
 }
 
 func (w *diagnosticWriter) Flush() {
+	start := time.Now()
 	w.ResponseWriter.Flush()
+	w.diag.Downstream(start, false, false)
 	w.flushed.Do(func() { w.diag.Mark("first_flush") })
 }

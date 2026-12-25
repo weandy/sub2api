@@ -269,3 +269,29 @@ func TestOpsDiagnosticsUploadDistribution(t *testing.T) {
 	require.Equal(t, 2, cohort.Top1)
 	require.Equal(t, 4, cohort.Top3)
 }
+
+func TestOpsDiagnosticsLifecycle(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", ":memory:")
+	require.NoError(t, err)
+	defer db.Close()
+	conn, err := db.Conn(ctx)
+	require.NoError(t, err)
+	defer conn.Close()
+	_, err = conn.ExecContext(ctx, `CREATE TABLE lifecycle(at,status,app_status,data);
+    INSERT INTO lifecycle VALUES (10,499,200,'{"terminal_state":"eof","total":9900,"disconnect_stage":"body_eof"}'),
+    (15,200,200,'{"terminal_state":"completed","first_content_flush":0,"total":104}'),
+    (20,200,200,'{"terminal_state":"untrusted","total":9999}');`)
+	require.NoError(t, err)
+	data := map[string]any{}
+	result := DiagnosticsResult{Start: 10, End: 20, Data: data}
+	require.NoError(t, addLifecycle(ctx, conn, &result, true))
+	require.Empty(t, data)
+	require.NoError(t, addLifecycle(ctx, conn, &result, false))
+	summary := data["lifecycle"].(map[string]any)
+	require.Equal(t, 2, summary["matched"])
+	require.Equal(t, map[string]int{"completed": 1, "eof": 1}, summary["terminal_states"])
+	stages := summary["http_200_stages"].(map[string]map[string]int64)
+	require.Equal(t, int64(104), stages["total"]["max"])
+	require.Equal(t, int64(1), stages["first_content_flush"]["n"])
+}

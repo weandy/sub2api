@@ -13,7 +13,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from upload_summary import LARGE, ROUTES, once, records
+from upload_summary import LARGE, ROUTES, ingress_id, once, records, resolve_join
 
 SIZES = {"unknown", "0", "0-1MB", "1-5MB", "5-10MB", *LARGE}
 CATEGORIES = ("instructions", "text", "inline_image", "inline_file", "reference",
@@ -22,6 +22,8 @@ SHAPE_SIZES = {"0", "0-1KB", "1-16KB", "16-256KB", "256KB-1MB", *SIZES}
 SCHEMA = """
 CREATE TABLE metadata (start INTEGER, until INTEGER, salt BLOB, parse_errors INTEGER);
 CREATE TABLE traffic (at INTEGER, size TEXT, requests INTEGER, PRIMARY KEY(at,size));
+CREATE TABLE lifecycle (at INTEGER, event_tag BLOB PRIMARY KEY, status INTEGER, app_status INTEGER, data TEXT);
+CREATE INDEX lifecycle_by_time ON lifecycle(at);
 CREATE TABLE uploads (at INTEGER, edge TEXT, size TEXT, user_tag BLOB, event_tag BLOB PRIMARY KEY,
                       read_ms INTEGER, kbps INTEGER);
 CREATE INDEX uploads_by_time ON uploads(at);
@@ -103,10 +105,51 @@ def metrics(diag):
     return json.dumps(out, separators=(",", ":"), allow_nan=False)
 
 
+OFFSETS = ("body_eof", "forward", "first_frame", "first_flush", "first_text", "first_tool",
+           "first_reasoning", "first_visible_output", "first_content_flush", "last_content")
+QUALITY = ("keepalive_count", "upstream_keepalive_count", "max_content_gap_ms", "content_gap_5s_count",
+           "downstream_write_ms", "max_downstream_write_ms")
+TERMINALS = {"unknown", "non_stream", "completed", "done", "failed", "incomplete", "error", "timeout", "eof", "canceled"}
+DISCONNECTS = {"entry", "read_begin", "body_eof", "forward", "first_frame", "first_visible_output", "first_content_flush"}
+
+
+def lifecycle(event):
+    # Only new full records carry quality. Legacy slow samples must not bias
+    # the all-request population, even during an incremental upgrade.
+    diag = event.get("diagnostics") or {}
+    summary = event.get("lifecycle") or {}
+    quality = diag.get("quality") or summary.get("quality")
+    if not isinstance(quality, dict) or quality.get("terminal_state") not in TERMINALS:
+        return None
+    offsets = diag.get("offsets_ms", summary)
+    out = {key: offsets.get(key) for key in OFFSETS}
+    out["total"] = diag.get("durations_ms", summary).get("total")
+    out["sends"] = diag.get("sends", summary.get("sends"))
+    out["body_read"] = diag.get("durations_ms", {}).get("body_read", event.get("upload_ms"))
+    if out["sends"] == 1:
+        if not diag:
+            out.update({key: summary.get(key) for key in ("send", "header", "write", "wait_header")})
+        elif len(diag.get("attempts", [])) == 1:
+            a = diag["attempts"][0]
+            out.update(send=a.get("start_ms"), write=a.get("write_ms"), wait_header=a.get("wait_header_ms"))
+            if a.get("status") and type(out["send"]) is int and type(a.get("elapsed_ms")) is int:
+                out["header"] = out["send"] + a["elapsed_ms"]
+    out.update({k: quality.get(k) for k in QUALITY})
+    out = {k: v for k, v in out.items() if type(v) is int and 0 <= v < 2**63}
+    out["terminal_state"] = quality["terminal_state"]
+    if quality.get("disconnect_stage") in DISCONNECTS:
+        out["disconnect_stage"] = quality["disconnect_stage"]
+    rate = quality.get("output_tokens_per_second")
+    if type(rate) in (int, float) and 0 < rate < 2**63:
+        out["output_tokens_per_second"] = round(rate, 2)
+    return json.dumps(out, separators=(",", ":"), allow_nan=False)
+
+
 def build(db, app_events, edge_events, salt, cutoff):
     db.execute("CREATE TEMP TABLE IF NOT EXISTS linked (at INTEGER, token BLOB, PRIMARY KEY(at,token))")
     users, accounts, diagnostics, timings = {}, {}, {}, {}
-    app_counts = Counter()
+    app_counts, proxy_counts = Counter(), Counter()
+    by_ingress, summaries, app_proxy = {}, {}, {}
     orphans = []
     first_compact = None
     for event in app_events:
@@ -118,7 +161,13 @@ def build(db, app_events, edge_events, salt, cutoff):
                 once(accounts, key, tag(salt, "account", event.get("account_id")))
         diag = event.get("diagnostics")
         key = event.get("join_id")
-        if key and (isinstance(diag, dict) or "upload_ms" in event):
+        if key and (isinstance(diag, dict) or "upload_ms" in event or "lifecycle" in event):
+            proxy = ingress_id(event)
+            once(by_ingress, proxy, key)
+            app_proxy[key] = proxy
+            summary = lifecycle(event)
+            if summary:
+                summaries[key] = (event.get("status"), summary)
             app_counts[key] += 1
             timings[key] = upload_timing(event)
             if "upload_ms" in event and "_at" in event and event["_at"] >= cutoff:
@@ -138,7 +187,12 @@ def build(db, app_events, edge_events, salt, cutoff):
     traffic, joins = Counter(), Counter()
     pending = []
     for event in edge_events:
-        key = event.get("join_id")
+        proxy = ingress_id(event)
+        if proxy:
+            proxy_counts[proxy] += 1
+        key = resolve_join(event, by_ingress)
+        if proxy and app_proxy.get(key) and app_proxy[key] != proxy:
+            key = None
         size = event.get("content_length")
         if size not in SIZES:
             size = "unknown"
@@ -148,16 +202,22 @@ def build(db, app_events, edge_events, salt, cutoff):
             traffic[at, size] += 1
         if key:
             joins[key] += 1
-        if size in LARGE or key in diagnostics or (status == 200 and key and at >= cutoff):
+        if size in LARGE or key in diagnostics or (key and at >= cutoff):
             node = event.get("edge") or ""
-            pending.append((key, at, node if re.fullmatch("[A-Z]{3}", node) else "", status, size))
+            identity = event.get("join_id") or ("proxy:" + proxy if proxy else None)
+            pending.append((key, proxy, identity, at, node if re.fullmatch("[A-Z]{3}", node) else "", status, size))
 
     db.executemany("INSERT INTO traffic VALUES (?,?,?)",
                    ((at, size, n) for (at, size), n in traffic.items()))
-    for key, at, edge, status, size in pending:
-        token = hmac.digest(salt, ("ingress:" + key).encode(), hashlib.sha256) if key else None
+    for key, proxy, identity, at, edge, status, size in pending:
+        if proxy and proxy_counts[proxy] != 1:
+            key = None
+        token = hmac.digest(salt, ("ingress:" + identity).encode(), hashlib.sha256) if identity else None
         user = users.get(key)
         eligible = at >= cutoff and key and joins[key] == 1 and app_counts[key] <= 1
+        if eligible and key in summaries:
+            app_status, summary = summaries[key]
+            db.execute("INSERT INTO lifecycle VALUES (?,?,?,?,?)", (at, token, status, app_status, summary))
         if eligible and key not in users:
             # A long stream can outlive the audit lookback. Reuse a verified
             # identity only on the same ingress, never on conflicting audits.
@@ -208,6 +268,10 @@ def has_uploads(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='uploads'").fetchone() is not None
 
 
+def has_lifecycle(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lifecycle'").fetchone() is not None
+
+
 def verify_overlap(db, output, cutoff):
     if not output.exists():
         return
@@ -225,6 +289,12 @@ def verify_overlap(db, output, cutoff):
                                      (token,)).fetchone()
                 if not current or any(x is not None and x != y for x, y in zip(prior, current)):
                     raise ValueError("incomplete upload log overlap")
+        if has_lifecycle(old):
+            for token, *prior in old.execute(
+                    "SELECT event_tag,at,status,app_status,data FROM lifecycle WHERE at>=?", (cutoff,)):
+                current = db.execute("SELECT at,status,app_status,data FROM lifecycle WHERE event_tag=?", (token,)).fetchone()
+                if not current or list(current) != prior:
+                    raise ValueError("incomplete lifecycle log overlap")
         # Check the multiset of actual observations. Extra rows in the same
         # second cannot compensate for a missing timing, identity or edge.
         available = large_columns(old)
@@ -279,6 +349,10 @@ def carry_history(db, output, start, end, *, rebuild=False):
             return since, since, salt
         cutoff = max(since, until - 3600)
         window = (since, cutoff)
+        if has_lifecycle(old):
+            db.executemany("INSERT INTO lifecycle VALUES (?,?,?,?,?)",
+                           old.execute("SELECT at,event_tag,status,app_status,data FROM lifecycle "
+                                       "WHERE at>=? AND at<?", window))
         db.executemany("INSERT INTO prior_large VALUES (?,?,?,?,?)",
                        old.execute("SELECT event_tag,at,edge,status,user_tag FROM large WHERE at>=? "
                                    "AND event_tag IS NOT NULL AND user_tag IS NOT NULL AND status IS NOT NULL",

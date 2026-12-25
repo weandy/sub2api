@@ -14,6 +14,52 @@ from diagnostics_db import SCHEMA, build, carry_history, main, metrics, records,
 
 
 class SnapshotTest(unittest.TestCase):
+    def test_pre_header_failure_and_compact_lifecycle(self):
+        proxy = "d" * 32
+        quality = dict(terminal_state="eof", disconnect_stage="read_begin", private="redact")
+        diag = dict(declared_size=">20MB", body_progress=dict(complete=False),
+                    durations_ms=dict(body_read=5100, total=5200), quality=quality)
+        app = [dict(join_id="application", ingress_id=proxy, diagnostics=diag, status=400, _at=120),
+               dict(join_id="compact", status=200, upload_ms=0, _at=133,
+                    lifecycle=dict(quality=dict(terminal_state="completed"), total=80, first_flush=0))]
+        edges = [dict(join_id="", ingress_id=proxy, status=499, content_length=">20MB", _at=121),
+                 dict(join_id="compact", status=200, content_length="0-1MB", _at=133)]
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path(root) / "old.sqlite"
+            with closing(sqlite3.connect(previous)) as db:
+                db.executescript(SCHEMA)
+                build(db, app, edges, b"salt", 0)
+                self.assertEqual(db.execute("SELECT status,count(data) FROM large").fetchall(), [(499, 1)])
+                rows = db.execute("SELECT status,app_status,data FROM lifecycle ORDER BY at").fetchall()
+                self.assertEqual(rows[0][:2], (499, 400))
+                self.assertEqual(json.loads(rows[0][2])["disconnect_stage"], "read_begin")
+                self.assertNotIn("redact", rows[0][2])
+                self.assertEqual(json.loads(rows[1][2])["first_flush"], 0)
+                db.execute("INSERT INTO metadata VALUES (0,3730,?,0)", (b"salt",))
+                db.commit()
+            with closing(sqlite3.connect(":memory:")) as db:
+                db.executescript(SCHEMA)
+                _, cutoff, salt = carry_history(db, previous, 0, 3830)
+                build(db, app, edges, salt, cutoff)
+                verify_overlap(db, previous, 0)
+                db.execute("DELETE FROM lifecycle WHERE at=133")
+                with self.assertRaisesRegex(ValueError, "incomplete lifecycle"):
+                    verify_overlap(db, previous, cutoff)
+
+    def test_no_guess_on_conflicting_or_duplicate_proxy_keys(self):
+        proxy = "e" * 32
+        diag = dict(declared_size=">20MB", quality=dict(terminal_state="eof"))
+        app = dict(join_id="application", ingress_id=proxy, diagnostics=diag, status=400, _at=100)
+        edge = dict(join_id="", ingress_id=proxy, content_length=">20MB", status=499, _at=101)
+        for events, edges in [([app, dict(app, join_id="other")], [edge]),
+                              ([app], [edge, edge]), ([app], [dict(edge, join_id="other")]),
+                              ([app], [dict(edge, ingress_id="bad")])]:
+            with closing(sqlite3.connect(":memory:")) as db:
+                db.executescript(SCHEMA)
+                build(db, events, edges, b"salt", 0)
+                self.assertEqual(db.execute("SELECT count(data) FROM large").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT count(*) FROM lifecycle").fetchone()[0], 0)
+
     def test_all_sizes_cover_compact_legacy_unmeasured_and_ambiguous_reads(self):
         keys = ["full", "compact", "zero", "legacy", "bad", "repeat", "repeat", "failed", "dup", "ambiguous"]
         edges = [dict(join_id=k, _at=120, status=499 if k == "failed" else 200,

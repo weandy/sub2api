@@ -21,9 +21,11 @@ type Trace struct {
 	declared    int64
 	mu          sync.Mutex
 	report      Report
+	writeTime   time.Duration
 }
 
 type Report struct {
+	Quality     Quality           `json:"quality"`
 	Encoding    string            `json:"encoding"`
 	Declared    string            `json:"declared_size,omitempty"`
 	Wire        string            `json:"wire_size,omitempty"`
@@ -239,6 +241,16 @@ func (d *Trace) Finish(status int, canceled bool) (Report, bool) {
 	defer d.mu.Unlock()
 	r := &d.report
 	r.Canceled = canceled
+	q := &r.Quality
+	if canceled || r.BodyError == "client_disconnect" {
+		d.disconnectLocked()
+	}
+	if q.Terminal == "" {
+		q.Terminal = "unknown"
+		if r.Stream != nil && !*r.Stream {
+			q.Terminal = "non_stream"
+		}
+	}
 	r.Durations["total"] = time.Since(d.start).Milliseconds()
 	r.LogRate = 0.01
 	size := max(d.declared, int64(d.decoded))
@@ -253,7 +265,11 @@ func (d *Trace) Finish(status int, canceled bool) (Report, bool) {
 	if size > 10_000_000 || r.BodyError != "" || (r.Progress != nil && !r.Progress.Complete) {
 		r.LogRate = 1
 	}
-	if status >= 500 || status == 408 || status == 499 || canceled || r.Sends > 1 {
+	if status >= 400 || canceled || r.Sends > 1 || q.Disconnect != "" || q.Gaps5s > 0 || q.MaxWriteMS >= 1000 {
+		r.LogRate = 1
+	}
+	switch q.Terminal {
+	case "failed", "incomplete", "eof", "error", "canceled", "timeout":
 		r.LogRate = 1
 	}
 	for stage, elapsed := range r.Durations {
@@ -262,7 +278,7 @@ func (d *Trace) Finish(status int, canceled bool) (Report, bool) {
 			r.LogRate = 1
 		}
 	}
-	for _, event := range []string{"forward", "first_frame", "first_semantic", "first_text", "first_tool", "first_write", "first_flush"} {
+	for _, event := range []string{"forward", "first_frame", "first_semantic", "first_text", "first_tool", "first_write", "first_flush", "first_visible_output", "first_content_flush"} {
 		if r.Offsets[event] >= 8000 {
 			r.LogRate = 1
 		}

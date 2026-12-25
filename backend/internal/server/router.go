@@ -64,7 +64,7 @@ func SetupRouter(
 	r.Use(middleware2.SessionBindingContext(cfg))
 	r.Use(middleware2.Logger())
 	if cfg.Gateway.RequestDiagnostics {
-		r.Use(middleware2.RequestDiagnostics(cfg.Gateway.RequestShapeSampling, cfg.Gateway.LargeRequestShapeRate))
+		r.Use(middleware2.RequestDiagnostics(cfg.Gateway.RequestShapeSampling, cfg.Gateway.LargeRequestShapeRate, cfg.Gateway.RequestDiagnosticsPeer))
 	}
 	r.Use(middleware2.CORS(cfg.CORS))
 	r.Use(middleware2.SecurityHeaders(cfg.Security.CSP, func() []string {

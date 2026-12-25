@@ -2188,7 +2188,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	startTime time.Time,
 	originalModel string,
 	mappedModel string,
-) (*openaiStreamingResultPassthrough, error) {
+) (result *openaiStreamingResultPassthrough, streamErr error) {
 	clientModel := openAIClientModel(c, originalModel)
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
@@ -2214,6 +2214,8 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	responseID := ""
 	ttftMode := s.openAITTFTMode(ctx)
 	clientDisconnected := false
+	diagnostics := sseDiagnostics{trace: requestdiag.From(ctx)}
+	defer func() { diagnostics.finish(ctx, clientDisconnected, usage.OutputTokens, streamErr) }()
 	sawDone := false
 	sawTerminalEvent := false
 	sawFailedEvent := false
@@ -2284,6 +2286,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			return
 		}
 		flusher.Flush()
+		diagnostics.flushedOutput()
 		flushPending = false
 	}
 	defer flushPendingOutput()
@@ -2347,7 +2350,6 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		}
 	}
 
-	diagnostics := sseDiagnostics{trace: requestdiag.From(ctx)}
 	for documentScanner.Scan() {
 		line := publicOpenAISSELine(documentScanner.Text())
 		if line == "" {
@@ -2566,6 +2568,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
 			} else {
 				clientOutputStarted = true
+				diagnostics.wroteContentLine()
 				flushPending = true
 				if line == "" {
 					flushPendingOutput()
@@ -2629,6 +2632,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
 		}
 		return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage)
+	}
+	if diagnostics.state == "" {
+		diagnostics.state = "eof"
 	}
 	if !clientDisconnected && !sawDone && !sawTerminalEvent && ctx.Err() == nil {
 		logger.FromContext(ctx).With(

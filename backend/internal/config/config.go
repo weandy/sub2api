@@ -1090,9 +1090,10 @@ type GatewayConfig struct {
 	// 请求体最大字节数，用于网关请求体大小限制
 	MaxBodySize int64 `mapstructure:"max_body_size"`
 	// RequestDiagnostics enables anonymous, sampled HTTP Responses diagnostics.
-	RequestDiagnostics    bool    `mapstructure:"request_diagnostics"`
-	RequestShapeSampling  bool    `mapstructure:"request_shape_sampling"`
-	LargeRequestShapeRate float64 `mapstructure:"large_request_shape_rate"`
+	RequestDiagnosticsPeer string  `mapstructure:"request_diagnostics_peer"`
+	RequestDiagnostics     bool    `mapstructure:"request_diagnostics"`
+	RequestShapeSampling   bool    `mapstructure:"request_shape_sampling"`
+	LargeRequestShapeRate  float64 `mapstructure:"large_request_shape_rate"`
 	// RequestBodyMemoryBudgetBytes bounds buffered ingress allocations per instance; 0 disables it.
 	// When unset in config and env it defaults to 1/4 of the memory limit (at least 1 GiB).
 	RequestBodyMemoryBudgetBytes int64 `mapstructure:"request_body_memory_budget_bytes"`
@@ -2698,6 +2699,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.antigravity_fallback_cooldown_minutes", 1)
 	viper.SetDefault("gateway.antigravity_extra_retries", 10)
 	viper.SetDefault("gateway.max_body_size", int64(256*1024*1024))
+	viper.SetDefault("gateway.request_diagnostics_peer", "")
 	viper.SetDefault("gateway.request_diagnostics", false)
 	viper.SetDefault("gateway.request_shape_sampling", false)
 	viper.SetDefault("gateway.large_request_shape_rate", 0.5)

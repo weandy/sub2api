@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -15,7 +16,7 @@ import (
 
 func TestRequestDiagnosticsIngress(t *testing.T) {
 	router := gin.New()
-	router.Use(RequestLogger(), RequestDiagnostics(true, 1), RequestBodyLimit(2<<20), RejectConflictingRequestFields())
+	router.Use(RequestLogger(), RequestDiagnostics(true, 1, ""), RequestBodyLimit(2<<20), RejectConflictingRequestFields())
 	var trace *requestdiag.Trace
 	router.POST("/v1/responses", func(c *gin.Context) {
 		trace = requestdiag.From(c.Request.Context())
@@ -67,7 +68,7 @@ func TestRequestDiagnosticsIngress(t *testing.T) {
 
 func TestRequestDiagnosticsScope(t *testing.T) {
 	router := gin.New()
-	router.Use(RequestDiagnostics(false, 0))
+	router.Use(RequestDiagnostics(false, 0, ""))
 	for _, path := range []string{"/v1/responses", "/responses", "/backend-api/codex/responses", "/v1/responses/compact", "/v1/chat/completions"} {
 		router.Any(path, func(c *gin.Context) {
 			if requestdiag.From(c.Request.Context()) != nil {
@@ -82,6 +83,31 @@ func TestRequestDiagnosticsScope(t *testing.T) {
 			if (rec.Code == http.StatusAccepted) != (method == "POST" && strings.HasSuffix(path, "/responses")) {
 				t.Fatalf("%s %s", method, path)
 			}
+		}
+	}
+}
+
+func TestRequestDiagTrustedIngress(t *testing.T) {
+	id := strings.Repeat("f", 32)
+	trusted := netip.MustParseAddr("192.0.2.1")
+	for _, tc := range []struct {
+		peer   string
+		values []string
+		want   string
+	}{
+		{"192.0.2.1:9000", []string{id}, id},
+		{"192.0.2.2:9000", []string{id}, ""},
+		{"192.0.2.1:9000", []string{id, id}, ""},
+		{"192.0.2.1:9000", []string{"invalid"}, ""},
+	} {
+		req := httptest.NewRequest("POST", "/responses", nil)
+		req.RemoteAddr = tc.peer
+		req.Header.Set("X-Forwarded-For", trusted.String())
+		for _, v := range tc.values {
+			req.Header.Add(ingressHeader, v)
+		}
+		if got := takeIngressID(req, trusted); got != tc.want || req.Header.Get(ingressHeader) != "" {
+			t.Fatalf("peer %s: %q", tc.peer, got)
 		}
 	}
 }
