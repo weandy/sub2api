@@ -84,7 +84,7 @@ proxy_set_header X-Sub2api-Diag-Id $sub2api_diag_ingress;
 
 ## 5. 运维看板快照
 
-在日志主机使用 Python 3.11+，将两个脚本放在同一目录。以单个 systemd 定时器每五分钟串行执行下列命令，按部署替换路径和启用时间。挂载整个数据目录以便应用看到原子替换后的文件。
+在日志主机使用 Python 3.11+，将同版本的 `diagnostics_db.py`、`upload_summary.py`、`listener_tcp.py` 三个文件一起部署到快照脚本目录。即使未启用独立采样服务，快照也要从第三个文件导入表定义。以单个 systemd 定时器每五分钟串行执行下列命令，按部署替换路径和启用时间。挂载整个数据目录以便应用看到原子替换后的文件。
 
 ```sh
 python3 -B -E -s diagnostics_db.py \
@@ -130,6 +130,8 @@ python3 -B -E -s diagnostics_db.py \
 - 上游负载复用转发结果和已有 HTTP 追踪，成功路径仅记录固定枚举和 Token 桶。入口、应用、上游均须为 200，要求唯一访问日志、发送账户核对、一次 HTTP 发送及一次连接、可测等头时间、正输入用量、完整终态且未检测到断开。剔除估算、切换重试、多轮、WS 与返回模型冲突。缓存读取比例以含缓存的总输入为分母，显式零与缺失分开。
 
 ## v2 入口与 TCP 观测
+
+先升级三个快照脚本并确认快照正常发布，再切换入口和应用。`network_version=v2` 单独标记网络观测格式，原有缓冲策略代次 `ingress_generation=v1` 保持与历史曲线兼容。回滚应用或入口时保留新版采集器及其定时任务，防止旧脚本发布时丢弃新增表。若已误用旧脚本，先恢复新版采集器，确认七天日志和监听器库覆盖后用 `--rebuild` 回填，并核对保留期及原有观测。
 
 需要 HTTP realip 模块和 Linux TCP_INFO。以 `$realip_remote_addr` 匹配 Cloudflare [IPv4](https://www.cloudflare.com/ips-v4) 和 [IPv6](https://www.cloudflare.com/ips-v6) 清单，只有命中才接受 CF-Ray 的节点提示。定期核对网段。在同一 geo 块中可将经过核实的其他代理专属网段标成 `proxy`。其余对端携带转发声明时归入 `unverified`，无声明归入 `direct`。后者仍可能经由 VPN 或透明代理。旧记录保留原始分组，缺少 v2 观测时不推断路径。
 

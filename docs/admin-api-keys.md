@@ -45,7 +45,7 @@
 
 完整管理员的 `overview.network` 按路径、节点、大小提供请求数、非 200 数、RTT、RTT 变化、连接复用和协议分布。`overview.listener_tcp` 只计窗口内完整分钟，按主机 443 端口对端网段分组。minutes、intervals、socket_intervals 分别为已采集分钟、有效采样间隔、可计算差值的连接间隔数。data_out、retrans_out、data_in、ooo_in 分别是发出数据段、发包重传、收到数据段、入站乱序包的累计增量。跨站点共享，仅作时间窗口对照。
 
-明细、用户和上游查询进入敏感读取审计。响应中的 `since`、`until` 为采集窗口的 Unix 秒，`start`、`end` 为实际统计区间，`outside` 表示无可用窗口。相对区间从快照截止时间回推。无快照时返回 503。用户和上游查询只覆盖唯一关联的记录。
+明细、用户和上游查询进入敏感读取审计。完整管理员用户查询中的 `network_since` 是首条 v2 观测时间，历史对照的 `previous_start` 同步纳入审计。响应中的 `since`、`until` 为采集窗口的 Unix 秒，`start`、`end` 为实际统计区间，`outside` 表示无可用窗口。相对区间从快照截止时间回推。无快照时返回 503。用户和上游查询只覆盖唯一关联的记录。
 
 `overview` 的 `large.upload` 及 `edges` 各节点的 `upload` 提供入站收包统计。受限密钥在对应范围内至少有 5 笔有效测速样本时才返回该对象。`samples` 为测速笔数，`bands` 按 0.5、1、2、5 MB/s 从低到高分五档，等于分界值时归入较高一档。`matched_users` 为已关联的去重用户数，`speed_users` 为有速度样本的去重用户数。
 

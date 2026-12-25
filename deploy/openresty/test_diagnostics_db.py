@@ -11,17 +11,58 @@ from pathlib import Path
 from unittest.mock import patch
 
 from diagnostics_db import SCHEMA, build, carry_history, import_listener, main, metrics, records, speed_band, tag, verify_overlap
-from listener_tcp import TABLE, deltas, peer_ranges, publish, sockets
+from listener_tcp import TABLE, check_support, deltas, peer_ranges, publish, sockets
 
 
 class SnapshotTest(unittest.TestCase):
+    def test_network_upgrade_and_rollback_preserve_curves(self):
+        template = Path(__file__).with_name("diagnostics-http.conf").read_text()
+        self.assertIn('"ingress_generation":"v1","network_version":"v2"', template)
+        diag = dict(declared_size="10-20MB", body_progress=dict(curve=dict(at_25_ms=1700)))
+        app = [dict(_at=100, join_id="a", status=200, diagnostics=diag)]
+        edge = dict(_at=100, join_id="a", status=200, ingress_generation="v1", protocol="HTTP/2.0")
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path(root) / "old.sqlite"
+            with closing(sqlite3.connect(previous)) as old:
+                old.executescript(SCHEMA)
+                build(old, app, [edge], b"salt", 0)
+                old.execute("DROP TABLE network")
+                old.execute("DROP TABLE listener_tcp")
+                old.execute("INSERT INTO metadata VALUES (0,110,?,0)", (b"salt",))
+                old.commit()
+            with closing(sqlite3.connect(":memory:")) as db:
+                db.executescript(SCHEMA)
+                _, cutoff, salt = carry_history(db, previous, 0, 200)
+                build(db, app, [dict(edge, network_version="v2", peer_path="direct")], salt, cutoff)
+                verify_overlap(db, previous, cutoff)
+                self.assertEqual(db.execute("SELECT path FROM network").fetchone(), ("direct",))
+                self.assertEqual(json.loads(db.execute("SELECT data FROM large").fetchone()[0])["transport"]["generation"], "v1")
+
+    def test_listener_partial_sample_and_missing_support(self):
+        line = ("0 0 192.0.2.1:443 198.51.100.1:1200 ino:1 sk:abc cgroup:/test <-> ts sack "
+                "cubic wscale:8,7 rto:200 rtt:1.2/0.6 mss:1400 segs_out:12 segs_in:5 data_segs_out:11 "
+                "data_segs_in:3 retrans:0/2 rcv_ooopack:1")
+        with patch("sys.stderr"), patch("builtins.print") as report:
+            self.assertEqual(sockets([line, "bad", line.replace("rtt:", "rcv_rtt:")], []),
+                             {"abc": ("other", (11, 2, 3, 1))})
+            report.assert_called_once()
+            with self.assertRaises(ValueError):
+                sockets([line, line], [])
+        with patch("socket.socket") as probe, patch("socket.TCP_INFO", 11, create=True), \
+                patch.object(Path, "read_bytes", return_value=b"sk:"):
+            probe.return_value.__enter__.return_value.getsockopt.return_value = bytes(248)
+            with self.assertRaises(RuntimeError):
+                check_support()
+        with patch.object(Path, "is_file", side_effect=PermissionError), patch("builtins.print"):
+            import_listener(None, Path("denied.sqlite"), 0, 180)
+
     def test_network_overlap_and_whitelist(self):
-        edge = dict(ingress_generation="v2", peer_path="direct", edge="HKG", protocol="HTTP/2.0",
+        edge = dict(ingress_generation="v1", network_version="v2", peer_path="direct", edge="HKG", protocol="HTTP/2.0",
                     peer_rtt="lt10", peer_rttvar="5-20", connection_use="reused", content_length="10-20MB",
                     status=200, _at=100, join_id="a")
         edges = [edge, dict(edge, _at=102, join_id="", ingress_id="1" * 32, status=499, peer_path="cloudflare",
                             peer_rttvar="sensitive", connection_use="sensitive"),
-                 dict(edge, join_id="b", ingress_generation="v1"), dict(edge, join_id="c", peer_path="sensitive"),
+                 dict(edge, join_id="b", network_version=None), dict(edge, join_id="c", peer_path="sensitive"),
                  dict(edge, join_id="d", protocol="HTTP/3.0"), dict(edge, join_id="e"), dict(edge, join_id="e")]
         with tempfile.TemporaryDirectory() as root:
             previous = Path(root) / "old.sqlite"
@@ -45,7 +86,8 @@ class SnapshotTest(unittest.TestCase):
                     verify_overlap(db, previous, cutoff)
 
     def test_listener_deltas_and_closed_minutes(self):
-        rules = peer_ranges(Path(__file__).with_name("diagnostics-http.conf").read_text() + "\n192.0.2.0/24 proxy;")
+        config = Path(__file__).with_name("diagnostics-http.conf").read_text()
+        rules = peer_ranges(config.replace("default direct;", "default direct;\n192.0.2.1 proxy;"))
         line = "0 0 [::]:443 [::ffff:192.0.2.1]:101 sk:abc rtt:1/2 data_segs_in:8 retrans:0/3"
         a = sockets([line], rules)
         b = sockets([line.replace("0/3", "1/5") + " rcv_ooopack:4", line.replace("abc", "def")], rules)

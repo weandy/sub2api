@@ -55,7 +55,8 @@ func TestOpsDiagnosticsNetwork(t *testing.T) {
 	}
 	ctx := context.Background()
 	data := read(ctx, "users").(map[string]any)
-	require.Equal(t, int64(0), data["previous_start"])
+	require.Equal(t, int64(15), data["network_since"])
+	require.Equal(t, int64(15), data["previous_start"])
 	profiles := data["network_profiles"].([]networkProfile)
 	require.Len(t, profiles, 3)
 	for _, p := range profiles {
@@ -92,6 +93,7 @@ func TestOpsDiagnosticsNetwork(t *testing.T) {
 	require.Nil(t, short[0].PreviousSpeed)
 	require.Nil(t, short[0].BelowOneSamples)
 	require.NotContains(t, safe, "previous_start")
+	require.NotContains(t, safe, "network_since")
 	require.Empty(t, read(both, "edges"))
 	require.NotContains(t, read(both, "overview"), "listener_tcp")
 }

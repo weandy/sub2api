@@ -121,9 +121,14 @@ func addNetworkProfiles(ctx context.Context, conn *sql.Conn, result *Diagnostics
 		FROM uploads u JOIN network n ON n.event_tag=u.event_tag AND n.at=u.at
 		WHERE u.at>=? AND u.at<?`
 	if targeted && !restricted {
+		var first sql.NullInt64
+		if err := conn.QueryRowContext(ctx, "SELECT min(at) FROM network WHERE at<?", result.End).Scan(&first); err != nil || !first.Valid {
+			return err
+		}
+		result.Data.(map[string]any)["network_since"] = first.Int64
 		start = result.Start - (result.End - result.Start)
-		if start < result.Since {
-			start = result.Since
+		if start < first.Int64 {
+			start = first.Int64
 		}
 	}
 	args := []any{start, result.End}
@@ -131,8 +136,10 @@ func addNetworkProfiles(ctx context.Context, conn *sql.Conn, result *Diagnostics
 		query += " AND u.user_tag=?"
 		args = append(args, target)
 	} else if targeted {
-		query += " AND (u.at>=? OR u.user_tag=?)"
-		args = append(args, result.Start, target)
+		query += ` AND (u.at>=? OR u.user_tag=?) AND (n.path,n.edge,n.size) IN (
+			SELECT h.path,h.edge,h.size FROM uploads t JOIN network h ON h.event_tag=t.event_tag AND h.at=t.at
+			WHERE t.user_tag=? AND t.at>=? AND t.at<?)`
+		args = append(args, result.Start, target, target, result.Start, result.End)
 	}
 	rows, err := conn.QueryContext(ctx, query, args...)
 	if err != nil {

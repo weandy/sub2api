@@ -64,6 +64,11 @@ func (h *OpsHandler) RequestDiagnostics(view string) gin.HandlerFunc {
 			return
 		}
 		scope["start"], scope["end"] = data.Start, data.End
+		if summary, ok := data.Data.(map[string]any); ok && view == "users" {
+			if previous, ok := summary["previous_start"].(int64); ok {
+				scope["previous_start"] = previous
+			}
+		}
 		response.Success(c, data)
 	}
 }

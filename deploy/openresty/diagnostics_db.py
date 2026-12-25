@@ -100,12 +100,12 @@ def transport(event):
     rtt = event.get("peer_rtt")
     return dict(protocol=protocol if protocol in ("HTTP/1.0", "HTTP/1.1", "HTTP/2.0", "HTTP/3.0") else "unknown",
                 peer_rtt=rtt if rtt in ("lt10", "10-50", "50-100", "100-200", "ge200") else "unknown",
-                generation=event["ingress_generation"] if event.get("ingress_generation") in ("v1", "v2") else "unknown")
+                generation="v1" if event.get("ingress_generation") == "v1" else "unknown")
 
 
 def network_fields(event):
     path = event.get("peer_path")
-    if event.get("ingress_generation") != "v2" or path not in ("cloudflare", "proxy", "direct", "unverified"):
+    if event.get("network_version") != "v2" or path not in ("cloudflare", "proxy", "direct", "unverified"):
         return None
     peer = transport(event)
     variation, reuse = event.get("peer_rttvar"), event.get("connection_use")
@@ -282,7 +282,7 @@ def build(db, app_events, edge_events, salt, cutoff):
         network = network_fields(event) if at >= cutoff else None
         if size in LARGE or key in diagnostics or (key and at >= cutoff) or network:
             node = event.get("edge") or ""
-            if event.get("ingress_generation") == "v2" and event.get("peer_path") != "cloudflare":
+            if event.get("network_version") == "v2" and event.get("peer_path") != "cloudflare":
                 node = ""
             identity = event.get("join_id") or ("proxy:" + proxy if proxy else None)
             identities[identity] += 1
@@ -371,14 +371,14 @@ def has_table(db, name):
 
 
 def import_listener(db, source, since, end):
-    if not source or not source.is_file():
-        return
     # Read only finalized minutes. Keep prior samples through sampler outages.
     try:
+        if not source or not source.is_file():
+            return
         with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as listener:
             listener.execute("PRAGMA trusted_schema=OFF")
             rows = listener.execute("SELECT * FROM listener_tcp WHERE at>=? AND at+60<=?", (since, end)).fetchall()
-    except sqlite3.DatabaseError:
+    except (OSError, sqlite3.DatabaseError):
         print("listener TCP samples unavailable")
         return
     for row in rows:
