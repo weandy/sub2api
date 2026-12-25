@@ -1,0 +1,105 @@
+package requestdiag
+
+import "strings"
+
+// Workload contains only constant labels, never the original model or usage.
+type Workload struct {
+	Model           string `json:"model"`
+	RequestedEffort string `json:"requested_effort"`
+	Effort          string `json:"effort"`
+	Tier            string `json:"tier"`
+	ObservedTier    string `json:"observed_tier"`
+	Input           string `json:"input"`
+	Output          string `json:"output"`
+	Read            string `json:"read"`
+	Creation        string `json:"creation"`
+	Ratio           string `json:"ratio"`
+	Stream          bool   `json:"stream"`
+}
+
+func label(value string, allowed ...string) string {
+	if value == "" {
+		return "unknown"
+	}
+	if len(value) <= 32 {
+		for _, s := range allowed {
+			if strings.EqualFold(value, s) {
+				return s
+			}
+		}
+	}
+	return "other"
+}
+
+func effort(v *string) string {
+	if v == nil {
+		return "unknown"
+	}
+	return label(*v, "none", "minimal", "low", "medium", "high", "xhigh", "max")
+}
+
+func tier(v *string) string {
+	if v == nil {
+		return "unknown"
+	}
+	return label(*v, "auto", "default", "flex", "priority", "scale")
+}
+
+func tokens(n int) string {
+	switch {
+	case n < 0:
+		return "unknown"
+	case n == 0:
+		return "0"
+	case n < 1000:
+		return "lt1k"
+	case n < 8000:
+		return "1-8k"
+	case n < 32000:
+		return "8-32k"
+	case n < 128000:
+		return "32-128k"
+	case n < 256000:
+		return "128-256k"
+	default:
+		return "ge256k"
+	}
+}
+
+func cacheRatio(input, read int) string {
+	if input <= 0 || read < 0 || read > input {
+		return "unknown"
+	}
+	ratio := float64(read) / float64(input)
+	switch {
+	case read == 0:
+		return "0"
+	case ratio < .5:
+		return "lt50"
+	case ratio < .9:
+		return "50-90"
+	default:
+		return "ge90"
+	}
+}
+
+// Negative counters mean unreported. Only unambiguous HTTP exchanges with
+// one completed write can be compared across upstream accounts.
+func (d *Trace) Workload(accountID int64, model string, requested, effective, sent *string, observed string, stream bool, input, output, read, creation int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.report.SingleSendMatches(accountID) {
+		return
+	}
+	a := d.report.Attempts[0]
+	if a.Status != 200 || a.Connections != 1 || a.WriteError || a.WaitHeaderMS == nil {
+		return
+	}
+	d.report.Workload = &Workload{
+		Model: label(model, "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol",
+			"gpt-6-sol", "gpt-6-luna", "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.5-pro",
+			"gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex", "gpt-5.3-codex-spark", "gpt-5.2", "gpt-5.2-codex", "codex-auto-review"),
+		RequestedEffort: effort(requested), Effort: effort(effective), Tier: tier(sent), ObservedTier: tier(&observed), Stream: stream,
+		Input: tokens(input), Output: tokens(output), Read: tokens(read), Creation: tokens(creation), Ratio: cacheRatio(input, read),
+	}
+}

@@ -14,6 +14,79 @@ from diagnostics_db import SCHEMA, build, carry_history, main, metrics, records,
 
 
 class SnapshotTest(unittest.TestCase):
+    def test_workload_scope_and_curve(self):
+        quality = dict(terminal_state="completed", output_tokens_per_second=83.7)
+        profile = dict(model="gpt-6.3-astra", requested_effort="private", effort="high", stream=True,
+                       input="32-128k", output="lt1k", ratio="ge90", read="private", creation="0")
+        curve = dict(at_512kb_ms=0, longest_slow_ms=33000, private=1234, tail_kbps=-1)
+        diag = dict(quality=quality, workload=profile, sends=1, declared_size="10-20MB",
+                    attempts=[dict(status=200, wait_header_ms=140, start_ms=60000, elapsed_ms=210)],
+                    offsets_ms=dict(first_visible_output=60500), body_progress=dict(curve=curve, complete=True))
+        summary = dict(quality=quality, workload=profile, sends=1, send=100, wait_header=0, first_visible_output=501)
+        access = dict(component="http.access", method="POST", path="/responses", account_id=17)
+        app, edges = [], []
+        for i, case in enumerate(("full", "compact", "duplicate", "unverified", "retry", "disconnect",
+                                  "edge_error", "app_error", "no_access", "invalid_state", "legacy")):
+            event = dict(join_id=case, status=200, _at=100+i, single_send_account_verified=True, lifecycle=summary)
+            if case == "full":
+                del event["lifecycle"]
+                event["diagnostics"] = diag
+            if case == "retry":
+                event["lifecycle"] = dict(summary, sends=2)
+            if case == "unverified":
+                event["single_send_account_verified"] = False
+            if case == "legacy":
+                event["lifecycle"] = dict(summary, workload=None)
+            if case == "disconnect":
+                event["lifecycle"] = dict(summary, quality=dict(quality, disconnect_stage="first_frame"))
+            if case == "invalid_state":
+                event["lifecycle"] = dict(summary, quality=dict(quality, terminal_state="incomplete"))
+            if case == "app_error":
+                event["status"] = 500
+            if case != "no_access":
+                app.append(dict(access, request_id=case))
+            if case == "duplicate":
+                app.append(dict(access, request_id=case))
+            app.append(event)
+            edges.append(dict(join_id=case, _at=100+i, status=499 if case == "edge_error" else 200,
+                              protocol="HTTP/2.0", peer_rtt="100-200", ingress_generation="v1"))
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path(root) / "old.sqlite"
+            with closing(sqlite3.connect(previous)) as db:
+                db.executescript(SCHEMA)
+                build(db, app, edges, b"salt", 0)
+                rows = db.execute("SELECT account_tag,wait_ms,visible_ms,is_large FROM workloads ORDER BY at").fetchall()
+                owner = tag(b"salt", "account", 17)
+                self.assertEqual(rows, [(owner, 140, 500, 1), (owner, 0, 401, 0)])
+                self.assertNotIn("private", str(db.execute("SELECT * FROM workloads").fetchall()))
+                data = json.loads(db.execute("SELECT data FROM large").fetchone()[0])
+                self.assertEqual(data["curve"], {"at_512kb_ms": 0, "longest_slow_ms": 33000})
+                self.assertEqual(data["transport"]["peer_rtt"], "100-200")
+                db.execute("INSERT INTO metadata VALUES (0,3701,?,0)", (b"salt",))
+                db.commit()
+            with closing(sqlite3.connect(":memory:")) as db:
+                db.executescript(SCHEMA)
+                _, cutoff, salt = carry_history(db, previous, 0, 4000)
+                self.assertEqual(cutoff, 101)
+                build(db, app, edges, salt, cutoff)
+                verify_overlap(db, previous, 0)
+                db.execute("DELETE FROM workloads WHERE at=101")
+                with self.assertRaisesRegex(ValueError, "incomplete workload"):
+                    verify_overlap(db, previous, cutoff)
+
+    def test_upgrade_without_workloads(self):
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path(root) / "old.sqlite"
+            with closing(sqlite3.connect(previous)) as old:
+                old.executescript(SCHEMA)
+                old.execute("DROP TABLE workloads")
+                old.execute("INSERT INTO metadata VALUES (0,5000,?,0)", (b"salt",))
+                old.commit()
+            with closing(sqlite3.connect(":memory:")) as db:
+                db.executescript(SCHEMA)
+                self.assertEqual(carry_history(db, previous, 0, 5200), (0, 1400, b"salt"))
+                verify_overlap(db, previous, 1400)
+
     def test_upgrade_legacy_untagged_disconnect_requires_unique_proxy_and_same_bucket(self):
         edge = dict(join_id="", ingress_id="f" * 32, content_length=">20MB", _at=150, status=499, edge="LAX")
         with tempfile.TemporaryDirectory() as root:

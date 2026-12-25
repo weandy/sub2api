@@ -1145,6 +1145,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				return
 			}
 			stampOpenAIRequestedReasoningEffort(res, c)
+			if diag != nil && err == nil && switchCount == 0 && len(sameAccountRetryCount) == 0 {
+				res.RecordDiagnosticWorkload(diag, account.ID)
+			}
 			userAgent := c.GetHeader("User-Agent")
 			clientIP := ip.GetClientIP(c)
 			requestPayloadHash := getRequestPayloadHash()

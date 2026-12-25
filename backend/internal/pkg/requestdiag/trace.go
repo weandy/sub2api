@@ -26,6 +26,7 @@ type Trace struct {
 }
 
 type Report struct {
+	Workload    *Workload         `json:"workload,omitempty"`
 	Quality     Quality           `json:"quality"`
 	Encoding    string            `json:"encoding"`
 	Declared    string            `json:"declared_size,omitempty"`
@@ -116,14 +117,15 @@ func (d *Trace) DeclareLength(length int64) {
 }
 
 type BodyProgress struct {
-	ReceivedBytes   int64    `json:"body_received_bytes"`
-	CompletionRatio *float64 `json:"body_completion_ratio,omitempty"`
-	Complete        bool     `json:"complete"`
-	MaxGapMS        int64    `json:"body_max_gap_ms"`
-	Stalls1s        int      `json:"body_stall_1s_count"`
-	Stalls5s        int      `json:"body_stall_5s_count"`
-	Stalls10s       int      `json:"body_stall_10s_count"`
-	TailWaitMS      int64    `json:"tail_wait_ms"`
+	Curve           map[string]int64 `json:"curve,omitempty"`
+	ReceivedBytes   int64            `json:"body_received_bytes"`
+	CompletionRatio *float64         `json:"body_completion_ratio,omitempty"`
+	Complete        bool             `json:"complete"`
+	MaxGapMS        int64            `json:"body_max_gap_ms"`
+	Stalls1s        int              `json:"body_stall_1s_count"`
+	Stalls5s        int              `json:"body_stall_5s_count"`
+	Stalls10s       int              `json:"body_stall_10s_count"`
+	TailWaitMS      int64            `json:"tail_wait_ms"`
 }
 
 var milestones = [...]struct {
@@ -140,6 +142,7 @@ var milestones = [...]struct {
 // Measure the original stream only. Wrapping PrereadBody would defeat its
 // zero-copy path. EOF precedes the contiguous allocation and decompression.
 type Reader struct {
+	curve    uploadCurve
 	Source   io.Reader
 	Trace    *Trace
 	start    time.Time
@@ -177,6 +180,7 @@ func (r *Reader) observe(n int, now time.Time) {
 		r.Trace.report.Offsets["first_data"] = now.Sub(r.Trace.start).Milliseconds()
 	} else {
 		gap := now.Sub(r.lastData)
+		r.curve.gap(gap)
 		p.MaxGapMS = max(p.MaxGapMS, gap.Milliseconds())
 		if gap >= time.Second {
 			p.Stalls1s++
@@ -190,6 +194,7 @@ func (r *Reader) observe(n int, now time.Time) {
 	}
 	r.lastData = now
 	p.ReceivedBytes += int64(n)
+	r.curve.observe(r.start, now, p.ReceivedBytes, r.Trace.declared)
 	for r.next < len(milestones) && p.ReceivedBytes >= milestones[r.next].bytes {
 		r.Trace.report.Durations[milestones[r.next].name] = now.Sub(r.start).Milliseconds()
 		r.next++
@@ -214,6 +219,12 @@ func (r *Reader) Finish() {
 		last = r.start
 	}
 	p.TailWaitMS = r.end.Sub(last).Milliseconds()
+	if max(d.declared, p.ReceivedBytes) > 10_000_000 {
+		p.Curve = r.curve.metrics(r.start, last, p.ReceivedBytes, p.Complete)
+		if first, ok := d.report.Offsets["first_data"]; ok {
+			p.Curve["first_data_ms"] = max(0, first-d.report.Offsets["read_begin"])
+		}
+	}
 	d.report.Progress = &p
 	d.report.Wire = sizeBucket(int(p.ReceivedBytes))
 	d.report.Durations["body_read"] = r.end.Sub(r.start).Milliseconds()

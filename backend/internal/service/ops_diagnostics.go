@@ -31,10 +31,12 @@ type DiagnosticsResult struct {
 }
 
 type uploadMetrics struct {
-	Complete *bool             `json:"complete"`
-	Ratio    *float64          `json:"body_completion_ratio"`
-	Shape    map[string]string `json:"shape"`
-	Values   map[string]int64  `json:"-"`
+	Curve     map[string]int64  `json:"curve"`
+	Transport uploadTransport   `json:"transport"`
+	Complete  *bool             `json:"complete"`
+	Ratio     *float64          `json:"body_completion_ratio"`
+	Shape     map[string]string `json:"shape"`
+	Values    map[string]int64  `json:"-"`
 }
 
 var diagnosticStages = []string{
@@ -365,6 +367,9 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 			err = addLifecycle(ctx, conn, &result, restricted)
 		}
 	}
+	if err == nil && !result.Outside && (view == "upstreams" || (view == "overview" && !restricted)) {
+		err = addWorkloads(ctx, conn, &result, targetTag, restricted)
+	}
 	return &result, err
 }
 
@@ -372,6 +377,7 @@ func projectDiagnostics(rows *sql.Rows, view string, sizes any, restricted bool)
 	var totals uploadTotals
 	var unmatched, tagged int
 	var distribution uploadDistribution
+	curves := map[uploadTransport]*curveGroup{}
 	nodes := map[string]*uploadTotals{}
 	hours := map[int64]*uploadTotals{}
 	stages := map[string][]int64{}
@@ -398,7 +404,15 @@ func projectDiagnostics(rows *sql.Rows, view string, sizes any, restricted bool)
 		totals.count(code, m)
 		switch view {
 		case "requests":
-			details = append(details, map[string]any{"at": at, "status": code, "complete": m.Complete, "ratio": m.Ratio, "metrics": m.Values})
+			detail := map[string]any{"at": at, "status": code, "complete": m.Complete, "ratio": m.Ratio, "metrics": m.Values}
+			if m.Curve != nil {
+				if m.Complete != nil {
+					m.Transport.Complete = *m.Complete
+				}
+				detail["curve"] = m.Curve
+				detail["transport"] = m.Transport
+			}
+			details = append(details, detail)
 		case "edges":
 			name := node.String
 			if name == "" {
@@ -432,6 +446,14 @@ func projectDiagnostics(rows *sql.Rows, view string, sizes any, restricted bool)
 				shapes[name][bucket]++
 			}
 		case "overview":
+			if m.Curve != nil && m.Complete != nil {
+				key := m.Transport
+				key.Complete = *m.Complete
+				if curves[key] == nil {
+					curves[key] = &curveGroup{Transport: key, values: map[string][]int64{}}
+				}
+				curves[key].observe(m)
+			}
 			hour := at - at%3600
 			if hours[hour] == nil {
 				hours[hour] = &uploadTotals{}
@@ -480,8 +502,12 @@ func projectDiagnostics(rows *sql.Rows, view string, sizes any, restricted bool)
 		return shapes, nil
 	case "overview":
 		totals.Upload = distribution.finish(restricted)
-		return map[string]any{"large": totals, "hours": hours, "sizes": sizes, "unmatched_app": unmatched,
-			"user_matched": tagged, "users": distribution.MatchedUsers, "slow_users": distribution.Long.Users}, nil
+		summary := map[string]any{"large": totals, "hours": hours, "sizes": sizes, "unmatched_app": unmatched,
+			"user_matched": tagged, "users": distribution.MatchedUsers, "slow_users": distribution.Long.Users}
+		if groups := curveSummary(curves, restricted); len(groups) > 0 {
+			summary["upload_curves"] = groups
+		}
+		return summary, nil
 	case "stages", "users", "upstreams":
 		distribution := stageDistribution(stages, restricted)
 		if view == "stages" {
@@ -508,7 +534,11 @@ func stageDistribution(stages map[string][]int64, restricted bool) map[string]ma
 			if name == "sends" || name == "body_stall_1s_count" || name == "body_stall_5s_count" || name == "body_stall_10s_count" {
 				continue
 			}
-			distribution[name] = map[string]int64{"n": int64(n), "p50": p50 / 100 * 100, "p95": p95 / 100 * 100}
+			step := int64(100)
+			if name == "output_tokens_per_s" {
+				step = 10
+			}
+			distribution[name] = map[string]int64{"n": int64(n), "p50": p50 / step * step, "p95": p95 / step * step}
 		} else {
 			distribution[name] = map[string]int64{"n": int64(n), "p50": p50, "p95": p95, "max": v[n-1]}
 		}

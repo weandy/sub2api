@@ -82,6 +82,9 @@ func (r Report) Compact() map[string]any {
 			out[name] = v
 		}
 	}
+	if r.Workload != nil {
+		out["workload"] = r.Workload
+	}
 	if r.Sends == 1 && len(r.Attempts) == 1 {
 		a := r.Attempts[0]
 		out["send"] = a.StartMS

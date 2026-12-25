@@ -1366,6 +1366,8 @@ func mergeOpenAIUsageNonZero(dst *OpenAIUsage, src OpenAIUsage) {
 		dst.CacheCreation30mInputTokens = src.CacheCreation30mInputTokens
 		dst.CacheCreation12hInputTokens = src.CacheCreation12hInputTokens
 	}
+	dst.diagnosticReadZero = dst.diagnosticReadZero || src.diagnosticReadZero
+	dst.diagnosticWriteZero = dst.diagnosticWriteZero || src.diagnosticWriteZero
 	if src.CacheReadInputTokens > 0 {
 		dst.CacheReadInputTokens = src.CacheReadInputTokens
 	}
@@ -1738,8 +1740,8 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 			inputTokens, outputTokens, value.Get("total_tokens").Int(), int64(reasoningTokens),
 		)
 	}
-	cacheReadTokens := openAICacheReadTokensFromUsage(value)
-	cacheCreationTokens := openAICacheCreationTokensFromUsage(value)
+	cacheReadTokens, readZero := openAICacheReadTokensFromUsage(value)
+	cacheCreationTokens, writeZero := openAICacheCreationTokensFromUsage(value)
 	cache30m, cache12h := openAICacheCreationTTLTokensFromUsage(value, cacheCreationTokens)
 	imageOutputTokens := value.Get("output_tokens_details.image_tokens").Int()
 	if imageOutputTokens == 0 {
@@ -1760,21 +1762,37 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 		CacheCreation30mInputTokens: cache30m,
 		CacheCreation12hInputTokens: cache12h,
 		CacheReadInputTokens:        cacheReadTokens,
+		diagnosticReadZero:          readZero,
+		diagnosticWriteZero:         writeZero,
 		ImageOutputTokens:           int(imageOutputTokens),
 	}, true
 }
 
-func openAICacheReadTokensFromUsage(value gjson.Result) int {
+// Preserve explicit zero separately from a missing cache counter. Keep the
+// same first-positive precedence used by billing for compatible providers.
+func cacheUsageWithZero(values ...gjson.Result) (int, bool) {
+	if n := firstPositiveGJSONInt(values...); n > 0 {
+		return n, false
+	}
+	for _, v := range values {
+		if v.Type == gjson.Number && v.Float() == 0 {
+			return 0, true
+		}
+	}
+	return 0, false
+}
+
+func openAICacheReadTokensFromUsage(value gjson.Result) (int, bool) {
 	for _, nested := range []gjson.Result{
 		value.Get("input_tokens_details.cached_tokens"),
 		value.Get("prompt_tokens_details.cached_tokens"),
 	} {
 		if nested.Exists() {
-			return max(int(nested.Int()), 0)
+			return max(int(nested.Int()), 0), nested.Type == gjson.Number && nested.Float() == 0
 		}
 	}
 
-	return firstPositiveGJSONInt(
+	return cacheUsageWithZero(
 		value.Get("cache_read_input_tokens"),
 		value.Get("cache_read_tokens"),
 		value.Get("cached_tokens"),
@@ -1782,7 +1800,7 @@ func openAICacheReadTokensFromUsage(value gjson.Result) int {
 	)
 }
 
-func openAICacheCreationTokensFromUsage(value gjson.Result) int {
+func openAICacheCreationTokensFromUsage(value gjson.Result) (int, bool) {
 	for _, nested := range []gjson.Result{
 		value.Get("input_tokens_details.cache_write_tokens"),
 		value.Get("prompt_tokens_details.cache_write_tokens"),
@@ -1790,11 +1808,11 @@ func openAICacheCreationTokensFromUsage(value gjson.Result) int {
 		value.Get("prompt_tokens_details.cache_creation_tokens"),
 	} {
 		if nested.Exists() {
-			return max(int(nested.Int()), 0)
+			return max(int(nested.Int()), 0), nested.Type == gjson.Number && nested.Float() == 0
 		}
 	}
 
-	return firstPositiveGJSONInt(
+	return cacheUsageWithZero(
 		value.Get("cache_write_tokens"),
 		value.Get("cache_creation_input_tokens"),
 		value.Get("cache_write_input_tokens"),

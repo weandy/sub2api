@@ -24,6 +24,12 @@ CREATE TABLE metadata (start INTEGER, until INTEGER, salt BLOB, parse_errors INT
 CREATE TABLE traffic (at INTEGER, size TEXT, requests INTEGER, PRIMARY KEY(at,size));
 CREATE TABLE lifecycle (at INTEGER, event_tag BLOB PRIMARY KEY, status INTEGER, app_status INTEGER, data TEXT);
 CREATE INDEX lifecycle_by_time ON lifecycle(at);
+CREATE TABLE workloads (at INTEGER, event_tag BLOB PRIMARY KEY, account_tag BLOB NOT NULL,
+                        model TEXT, requested_effort TEXT, effort TEXT, tier TEXT, observed_tier TEXT,
+                        input TEXT, output TEXT, read TEXT, creation TEXT, ratio TEXT, stream INTEGER,
+                        wait_ms INTEGER, visible_ms INTEGER, tokens_per_s INTEGER, is_large INTEGER);
+CREATE INDEX workloads_by_account ON workloads(account_tag,at);
+CREATE INDEX workloads_by_time ON workloads(at);
 CREATE TABLE uploads (at INTEGER, edge TEXT, size TEXT, user_tag BLOB, event_tag BLOB PRIMARY KEY,
                       read_ms INTEGER, kbps INTEGER);
 CREATE INDEX uploads_by_time ON uploads(at);
@@ -79,7 +85,21 @@ def upload_timing(event):
     return None, None
 
 
-def metrics(diag):
+CURVE = ("at_256kb_ms", "at_512kb_ms", "at_25_ms", "at_50_ms", "at_75_ms", "at_90_ms",
+         "first_half_kbps", "second_half_kbps", "tail_kbps", "measured_ms", "slow_ms",
+         "longest_slow_ms", "gap_lt50", "gap_50_100", "gap_100_250", "gap_250_1000",
+         "gap_ge1000", "first_data_ms")
+
+
+def transport(event):
+    protocol = event.get("protocol")
+    rtt = event.get("peer_rtt")
+    return dict(protocol=protocol if protocol in ("HTTP/1.0", "HTTP/1.1", "HTTP/2.0", "HTTP/3.0") else "unknown",
+                peer_rtt=rtt if rtt in ("lt10", "10-50", "50-100", "100-200", "ge200") else "unknown",
+                generation="v1" if event.get("ingress_generation") == "v1" else "unknown")
+
+
+def metrics(diag, peer=None):
     # Positive list only. Never copy dynamic keys, payloads or upstream errors.
     p = diag.get("body_progress", {})
     durations = diag.get("durations_ms", {})
@@ -99,6 +119,10 @@ def metrics(diag):
            (k == "complete" and type(v) is bool) or
            (k == "body_completion_ratio" and type(v) in (int, float) and 0 <= v <= 1) or
            (k not in ("complete", "body_completion_ratio") and type(v) is int and 0 <= v < 2**63)}
+    curve = p.get("curve")
+    if isinstance(curve, dict):
+        out["curve"] = {k: curve[k] for k in CURVE if type(curve.get(k)) is int and 0 <= curve[k] < 2**63}
+        out["transport"] = peer or transport({})
     if diag.get("shape_status") == "ok":
         shape = diag.get("shape", {})
         out["shape"] = {k: shape[k]["bytes"] for k in CATEGORIES
@@ -146,6 +170,43 @@ def lifecycle(event):
     return json.dumps(out, separators=(",", ":"), allow_nan=False)
 
 
+MODELS = ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol",
+          "gpt-6-sol", "gpt-6-luna", "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
+          "gpt-5.5", "gpt-5.5-pro", "gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex", "gpt-5.3-codex-spark",
+          "gpt-5.2", "gpt-5.2-codex", "codex-auto-review", "other")
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "other")
+TIERS = ("auto", "default", "flex", "priority", "scale", "other")
+TOKENS = ("0", "lt1k", "1-8k", "8-32k", "32-128k", "128-256k", "ge256k")
+RATIOS = ("0", "lt50", "50-90", "ge90")
+
+
+def workload(event, summary):
+    source = event.get("diagnostics") or event.get("lifecycle") or {}
+    profile = source.get("workload")
+    if (not isinstance(profile, dict) or event.get("status") != 200 or
+            event.get("single_send_account_verified") is not True or source.get("sends") != 1):
+        return None
+    timing = json.loads(summary)
+    stream = profile.get("stream")
+    if type(stream) is not bool or "disconnect_stage" in timing or "wait_header" not in timing:
+        return None
+    if timing["terminal_state"] not in (("completed", "done") if stream else ("non_stream",)):
+        return None
+    visible = timing.get("first_visible_output")
+    send = timing.get("send")
+    elapsed = visible - send if send is not None and visible is not None and visible >= send else None
+    rate = timing.get("output_tokens_per_second")
+
+    def bucket(key, choices):
+        value = profile.get(key)
+        return value if value in choices else "unknown"
+
+    return (bucket("model", MODELS), bucket("requested_effort", EFFORTS), bucket("effort", EFFORTS),
+            bucket("tier", TIERS), bucket("observed_tier", TIERS), bucket("input", TOKENS),
+            bucket("output", TOKENS), bucket("read", TOKENS), bucket("creation", TOKENS),
+            bucket("ratio", RATIOS), stream, timing["wait_header"], elapsed, int(rate) if rate else None)
+
+
 def build(db, app_events, edge_events, salt, cutoff):
     db.execute("CREATE TEMP TABLE IF NOT EXISTS linked (at INTEGER, token BLOB, PRIMARY KEY(at,token))")
     users, accounts, diagnostics, timings = {}, {}, {}, {}
@@ -168,7 +229,7 @@ def build(db, app_events, edge_events, salt, cutoff):
             once(app_proxy, key, proxy or "")
             summary = lifecycle(event)
             if summary:
-                summaries[key] = (event.get("status"), summary)
+                summaries[key] = (event.get("status"), summary, workload(event, summary))
             app_counts[key] += 1
             timings[key] = upload_timing(event)
             if "upload_ms" in event and "_at" in event and event["_at"] >= cutoff:
@@ -181,7 +242,7 @@ def build(db, app_events, edge_events, salt, cutoff):
                 continue
             verified = (event.get("single_send_account_verified") is True and
                         diag.get("sends") == 1 and len(diag.get("attempts", [])) == 1)
-            diagnostics[key] = (event["_at"], metrics(diag), verified, speed_band(diag))
+            diagnostics[key] = (event["_at"], diag, verified, speed_band(diag))
 
     if first_compact is not None:
         db.execute("UPDATE upload_window SET compact_since=coalesce(compact_since,?)", (first_compact,))
@@ -204,18 +265,22 @@ def build(db, app_events, edge_events, salt, cutoff):
         if size in LARGE or key in diagnostics or (key and at >= cutoff):
             node = event.get("edge") or ""
             identity = event.get("join_id") or ("proxy:" + proxy if proxy else None)
-            pending.append((key, proxy, identity, at, node if re.fullmatch("[A-Z]{3}", node) else "", status, size))
+            pending.append((key, proxy, identity, at, node if re.fullmatch("[A-Z]{3}", node) else "", status, size,
+                            transport(event) if key in diagnostics else None))
 
     db.executemany("INSERT INTO traffic VALUES (?,?,?)",
                    ((at, size, n) for (at, size), n in traffic.items()))
-    for key, proxy, identity, at, edge, status, size in pending:
+    for key, proxy, identity, at, edge, status, size, peer in pending:
         if proxy and proxy_counts[proxy] != 1:
             key = None
         token = hmac.digest(salt, ("ingress:" + identity).encode(), hashlib.sha256) if identity else None
         user = users.get(key)
         eligible = at >= cutoff and key and joins[key] == 1 and app_counts[key] <= 1
         if eligible and key in summaries:
-            app_status, summary = summaries[key]
+            app_status, summary, profile = summaries[key]
+            if profile and status == 200 and accounts.get(key):
+                db.execute("INSERT INTO workloads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           (at, token, accounts[key], *profile, size in LARGE or key in diagnostics))
             db.execute("INSERT INTO lifecycle VALUES (?,?,?,?,?)", (at, token, status, app_status, summary))
         if eligible and key not in users:
             # A long stream can outlive the audit lookback. Reuse a verified
@@ -246,7 +311,7 @@ def build(db, app_events, edge_events, salt, cutoff):
             db.execute("INSERT INTO proxy_ingress VALUES (?)", (token,))
         db.execute("INSERT INTO large VALUES (?,?,?,?,?,?,?,?)", (
             at, edge, status, user if matched else None,
-            accounts.get(key) if matched and matched[2] else None, matched[1] if matched else None, token,
+            accounts.get(key) if matched and matched[2] else None, metrics(matched[1], peer) if matched else None, token,
             matched[3] if matched and status == 200 else None))
     # Without a unique ingress match, count the observation separately. It may
     # describe an already-counted 499. Never assign it to an ingress by time.
@@ -273,6 +338,10 @@ def has_lifecycle(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lifecycle'").fetchone() is not None
 
 
+def has_workloads(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workloads'").fetchone() is not None
+
+
 def verify_overlap(db, output, cutoff):
     if not output.exists():
         return
@@ -296,6 +365,11 @@ def verify_overlap(db, output, cutoff):
                 current = db.execute("SELECT at,status,app_status,data FROM lifecycle WHERE event_tag=?", (token,)).fetchone()
                 if not current or list(current) != prior:
                     raise ValueError("incomplete lifecycle log overlap")
+        if has_workloads(old):
+            for prior in old.execute("SELECT * FROM workloads WHERE at>=?", (cutoff,)):
+                current = db.execute("SELECT * FROM workloads WHERE event_tag=?", (prior[1],)).fetchone()
+                if current != prior:
+                    raise ValueError("incomplete workload log overlap")
         # Check the multiset of actual observations. Extra rows in the same
         # second cannot compensate for a missing timing, identity or edge.
         available = large_columns(old)
@@ -364,6 +438,9 @@ def carry_history(db, output, start, end, *, rebuild=False):
             return since, since, salt
         cutoff = max(since, until - 3600)
         window = (since, cutoff)
+        if has_workloads(old):
+            db.executemany("INSERT INTO workloads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           old.execute("SELECT * FROM workloads WHERE at>=? AND at<?", window))
         if has_lifecycle(old):
             db.executemany("INSERT INTO lifecycle VALUES (?,?,?,?,?)",
                            old.execute("SELECT at,event_tag,status,app_status,data FROM lifecycle "

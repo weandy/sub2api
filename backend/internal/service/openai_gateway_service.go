@@ -21,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestdiag"
 	"github.com/Wei-Shaw/sub2api/internal/platform/liveattestation"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/cespare/xxhash/v2"
@@ -244,7 +245,8 @@ type OpenAIUsage struct {
 	BillingServiceTier    string `json:"-"`
 	HasBillingServiceTier bool   `json:"-"`
 
-	cacheCreationInputTokensPresent bool
+	cacheCreationInputTokensPresent         bool
+	diagnosticReadZero, diagnosticWriteZero bool
 }
 
 // OpenAIForwardResult represents the result of forwarding
@@ -339,6 +341,29 @@ func (r *OpenAIForwardResult) SucceededForScheduling() bool {
 	default:
 		return false
 	}
+}
+
+// RecordDiagnosticWorkload runs before asynchronous usage accounting.
+func (r *OpenAIForwardResult) RecordDiagnosticWorkload(d *requestdiag.Trace, accountID int64) {
+	if r.UsageEstimated || r.OpenAIWSMode || r.ClientDisconnect || len(r.TurnUsages) > 1 || r.UpstreamResponseModelConflict {
+		return
+	}
+	u := r.Usage
+	if u.InputTokens <= 0 || u.OutputTokens < 0 || u.CacheReadInputTokens > u.InputTokens {
+		return
+	}
+	read, creation := u.CacheReadInputTokens, u.billingUsageTokens().CacheCreationTokens
+	if read == 0 && !u.diagnosticReadZero {
+		read = -1
+	}
+	if creation == 0 && !u.diagnosticWriteZero {
+		creation = -1
+	}
+	model := r.UpstreamModel
+	if model == "" {
+		model = r.Model
+	}
+	d.Workload(accountID, model, r.RequestedReasoningEffort, r.ReasoningEffort, r.ServiceTier, r.UpstreamResponseServiceTier, r.Stream, u.InputTokens, u.OutputTokens, read, creation)
 }
 
 const openAIResponsesUpstreamEndpoint = "/v1/responses"
