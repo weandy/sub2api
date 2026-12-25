@@ -117,6 +117,8 @@ func (d *Trace) DeclareLength(length int64) {
 }
 
 type BodyProgress struct {
+	ReadStartMS     int64            `json:"read_start_unix_ms,omitempty"`
+	Stalls          []UploadStall    `json:"stalls,omitempty"`
 	Curve           map[string]int64 `json:"curve,omitempty"`
 	ReceivedBytes   int64            `json:"body_received_bytes"`
 	CompletionRatio *float64         `json:"body_completion_ratio,omitempty"`
@@ -142,6 +144,8 @@ var milestones = [...]struct {
 // Measure the original stream only. Wrapping PrereadBody would defeat its
 // zero-copy path. EOF precedes the contiguous allocation and decompression.
 type Reader struct {
+	segment  uploadPoint
+	timeline []UploadStall
 	curve    uploadCurve
 	Source   io.Reader
 	Trace    *Trace
@@ -177,12 +181,23 @@ func (r *Reader) Read(p []byte) (int, error) {
 func (r *Reader) observe(n int, now time.Time) {
 	p := &r.progress
 	if r.lastData.IsZero() {
+		r.segment = uploadPoint{now.Sub(r.start), int64(n)}
 		r.Trace.report.Offsets["first_data"] = now.Sub(r.Trace.start).Milliseconds()
 	} else {
 		gap := now.Sub(r.lastData)
 		r.curve.gap(gap)
 		p.MaxGapMS = max(p.MaxGapMS, gap.Milliseconds())
 		if gap >= time.Second {
+			if r.Trace.declared <= 0 || r.Trace.declared > 10_000_000 {
+				before := r.closeSegment()
+				if len(r.timeline) < 32 {
+					r.timeline = append(r.timeline, UploadStall{
+						OffsetMS: r.lastData.Sub(r.start).Milliseconds(), DurationMS: gap.Milliseconds(),
+						AtBytes: p.ReceivedBytes, BeforeKBps: before,
+					})
+				}
+				r.segment = uploadPoint{now.Sub(r.start), p.ReceivedBytes + int64(n)}
+			}
 			p.Stalls1s++
 		}
 		if gap >= 5*time.Second {
@@ -220,6 +235,9 @@ func (r *Reader) Finish() {
 	}
 	p.TailWaitMS = r.end.Sub(last).Milliseconds()
 	if max(d.declared, p.ReceivedBytes) > 10_000_000 {
+		r.closeSegment()
+		p.ReadStartMS = r.start.UnixMilli()
+		p.Stalls = r.timeline
 		p.Curve = r.curve.metrics(r.start, last, p.ReceivedBytes, p.Complete)
 		if first, ok := d.report.Offsets["first_data"]; ok {
 			p.Curve["first_data_ms"] = max(0, first-d.report.Offsets["read_begin"])

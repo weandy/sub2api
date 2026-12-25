@@ -9,6 +9,43 @@ import (
 	"time"
 )
 
+func TestRequestDiagStallTimeline(t *testing.T) {
+	for _, length := range []int64{-1, 10_000_000, 12_000_000} {
+		_, d := Begin(context.Background(), "identity", false, 0)
+		d.DeclareLength(length)
+		start := time.Now().Add(-time.Minute)
+		r := Reader{Trace: d, start: start}
+		r.observe(1_000_000, start.Add(time.Second))
+		r.observe(500_000, start.Add(1500*time.Millisecond))
+		chunk := 8_000_000
+		if length == 10_000_000 {
+			chunk = 7_000_000
+		}
+		r.observe(chunk, start.Add(6500*time.Millisecond))
+		r.observe(1_000_000, start.Add(7*time.Second))
+		for i := 1; i <= 33; i++ {
+			r.observe(1, start.Add(time.Duration(7+i)*time.Second))
+		}
+		r.observe(1, r.lastData.Add(time.Millisecond))
+		r.end = r.lastData.Add(3 * time.Second)
+		r.Finish()
+		p := d.report.Progress
+		if length == 10_000_000 {
+			if len(p.Stalls) != 0 || p.ReadStartMS != 0 {
+				t.Fatal("small body")
+			}
+			continue
+		}
+		if p.ReadStartMS != start.UnixMilli() || p.Stalls1s != 34 || len(p.Stalls) != 32 || p.Stalls[31].AfterKBps != nil {
+			t.Fatalf("unexpected timeline: %+v", p)
+		}
+		s := p.Stalls[0]
+		if s.OffsetMS != 1500 || s.DurationMS != 5000 || s.AtBytes != 1_500_000 || *s.BeforeKBps != 1000 || *s.AfterKBps != 2000 {
+			t.Fatalf("unexpected segment: %+v", s)
+		}
+	}
+}
+
 func TestRequestDiagCurve(t *testing.T) {
 	_, d := Begin(context.Background(), "identity", false, 0)
 	d.DeclareLength(12_000_000)

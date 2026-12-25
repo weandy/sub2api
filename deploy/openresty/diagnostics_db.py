@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from listener_tcp import PEERS, TABLE
+from upload_links import insert_link, link_tags, read_listener
 from upload_summary import LARGE, ROUTES, ingress_id, once, records, resolve_join
 
 SIZES = {"unknown", "0", "0-1MB", "1-5MB", "5-10MB", *LARGE}
@@ -24,6 +25,8 @@ SCHEMA = TABLE + """;
 CREATE TABLE network (at INTEGER, event_tag BLOB PRIMARY KEY, path TEXT, edge TEXT, size TEXT,
                       status INTEGER, protocol TEXT, rtt TEXT, rttvar TEXT, reuse TEXT);
 CREATE INDEX network_by_time ON network(at);
+CREATE TABLE upload_links (at INTEGER, event_tag BLOB PRIMARY KEY, connection_tag BLOB, exit_tag BLOB, detail TEXT);
+CREATE INDEX links_by_time ON upload_links(at);
 CREATE TABLE metadata (start INTEGER, until INTEGER, salt BLOB, parse_errors INTEGER);
 CREATE TABLE traffic (at INTEGER, size TEXT, requests INTEGER, PRIMARY KEY(at,size));
 CREATE TABLE lifecycle (at INTEGER, event_tag BLOB PRIMARY KEY, status INTEGER, app_status INTEGER, data TEXT);
@@ -224,7 +227,7 @@ def workload(event, summary):
             bucket("ratio", RATIOS), stream, timing["wait_header"], elapsed, int(rate) if rate else None)
 
 
-def build(db, app_events, edge_events, salt, cutoff):
+def build(db, app_events, edge_events, salt, cutoff, listener=None):
     db.execute("CREATE TEMP TABLE IF NOT EXISTS linked (at INTEGER, token BLOB, PRIMARY KEY(at,token))")
     users, accounts, diagnostics, timings = {}, {}, {}, {}
     app_counts, proxy_counts = Counter(), Counter()
@@ -286,18 +289,22 @@ def build(db, app_events, edge_events, salt, cutoff):
                 node = ""
             identity = event.get("join_id") or ("proxy:" + proxy if proxy else None)
             identities[identity] += 1
+            tags = link_tags(event.get("link"), network[0], salt) if network and network[1] in (
+                "HTTP/1.0", "HTTP/1.1", "HTTP/2.0") else None
             pending.append((key, proxy, identity, at, node if re.fullmatch("[A-Z]{3}", node) else "", status, size,
-                            transport(event) if key in diagnostics else None, network))
+                            transport(event) if key in diagnostics else None, network, tags))
 
     db.executemany("INSERT INTO traffic VALUES (?,?,?)",
                    ((at, size, n) for (at, size), n in traffic.items()))
-    for key, proxy, identity, at, edge, status, size, peer, network in pending:
+    for key, proxy, identity, at, edge, status, size, peer, network, tags in pending:
         if proxy and proxy_counts[proxy] != 1:
             key = None
         token = hmac.digest(salt, ("ingress:" + identity).encode(), hashlib.sha256) if identity else None
         if network and token and identities[identity] == 1 and (not proxy or proxy_counts[proxy] == 1):
             db.execute("INSERT INTO network VALUES (?,?,?,?,?,?,?,?,?,?)",
                        (at, token, network[0], edge, size, status, *network[1:]))
+            report = diagnostics[key][1] if key in diagnostics and joins[key] == 1 and app_counts[key] == 1 else None
+            insert_link(db, listener, token, at, tags, report, network)
         user = users.get(key)
         eligible = at >= cutoff and key and joins[key] == 1 and app_counts[key] <= 1
         if eligible and key in summaries:
@@ -414,6 +421,16 @@ def verify_overlap(db, output, cutoff):
             for prior in old.execute("SELECT * FROM network WHERE at>=?", (cutoff,)):
                 if db.execute("SELECT * FROM network WHERE event_tag=?", (prior[1],)).fetchone() != prior:
                     raise ValueError("incomplete network log overlap")
+        if has_table(old, "upload_links"):
+            for at, token, conn, exit_tag, detail in old.execute("SELECT * FROM upload_links WHERE at>=?", (cutoff,)):
+                current = db.execute("SELECT at,connection_tag,exit_tag,detail FROM upload_links WHERE event_tag=?",
+                                     (token,)).fetchone()
+                if not current or current[:3] != (at, conn, exit_tag) or (detail and not current[3]):
+                    raise ValueError("incomplete upload link overlap")
+                # Short-lived TCP samples may have expired between publications.
+                # Keep the first sampled window, but allow a missing one to fill in.
+                if detail and "tcp" in json.loads(detail):
+                    db.execute("UPDATE upload_links SET detail=? WHERE event_tag=?", (detail, token))
         if has_workloads(old):
             for prior in old.execute("SELECT * FROM workloads WHERE at>=?", (cutoff,)):
                 current = db.execute("SELECT * FROM workloads WHERE event_tag=?", (prior[1],)).fetchone()
@@ -490,6 +507,9 @@ def carry_history(db, output, start, end, *, rebuild=False):
             return since, since, salt
         cutoff = max(since, until - 3600)
         window = (since, cutoff)
+        if has_table(old, "upload_links"):
+            db.executemany("INSERT INTO upload_links VALUES (?,?,?,?,?)",
+                           old.execute("SELECT * FROM upload_links WHERE at>=? AND at<?", window))
         if has_table(old, "network"):
             db.executemany("INSERT INTO network VALUES (?,?,?,?,?,?,?,?,?,?)",
                            old.execute("SELECT * FROM network WHERE at>=? AND at<?", window))
@@ -555,7 +575,8 @@ def main():
             read_from = datetime.fromtimestamp(cutoff - 3600, timezone.utc)
             app = records(args.app_dir.glob("sub2api*.log*"), read_from, end, True, errors, include_access=True)
             edge = records(args.edge_log.parent.glob(args.edge_log.name + "*"), read_from, end, False, errors)
-            count = build(db, app, edge, salt, cutoff)
+            with read_listener(args.tcp_db) as listener:
+                count = build(db, app, edge, salt, cutoff, listener)
             if sum(errors.values()) > max(5, count // 20) or (not count and errors):
                 raise ValueError("excessive log parsing errors")
             verify_overlap(db, args.output, cutoff)

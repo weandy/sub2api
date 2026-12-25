@@ -11,10 +11,81 @@ from pathlib import Path
 from unittest.mock import patch
 
 from diagnostics_db import SCHEMA, build, carry_history, import_listener, main, metrics, records, speed_band, tag, verify_overlap
-from listener_tcp import TABLE, check_support, deltas, peer_ranges, publish, sockets
+from listener_tcp import LINK_TABLE, TABLE, check_support, deltas, peer_ranges, publish, save_samples, sockets
+from upload_links import correlate, link_tags, timeline
 
 
 class SnapshotTest(unittest.TestCase):
+    def test_link_socket_identity_and_read_boundaries(self):
+        line = ("42 0 192.0.2.1:443 [::ffff:198.51.100.1]:1200 sk:abc skmem:(r80,rb100,t0) "
+                "rtt:1.2/0.6 bytes_received:1234 retrans:0/2 rcv_ooopack:1")
+        samples = {}
+        sockets([line], [], b"x"*32, samples)
+        row = samples["abc"]
+        self.assertEqual(row[2:], (1234, 42, 80, 100, 1200, 600, 2, 1))
+        self.assertNotIn(b"198.51", row[0])
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute(LINK_TABLE)
+            for ms in (999, 2000, 3000, 4000, 6000, 7000):
+                save_samples(db, ms, ms+5, [(*row[:2], ms, *row[3:])])
+            def sample():
+                d = dict(start=1000, length=6000, stalls=[dict(offset_ms=1500, duration_ms=3500)])
+                correlate(db, row[0], d)
+                return d
+            d = sample()
+            self.assertEqual(d["tcp"]["samples"], 4)
+            self.assertEqual(d["tcp"]["covered_ms"], 2000)
+            self.assertEqual(d["stalls"][0]["tcp"]["received"], 1000)
+            db.execute("UPDATE socket_samples SET received=0 WHERE start_ms=4000")
+            self.assertEqual(sample()["coverage"], "ambiguous")
+            db.execute("UPDATE socket_samples SET received=start_ms,instance='other' WHERE start_ms=4000")
+            self.assertEqual(sample()["coverage"], "ambiguous")
+            save_samples(db, 11000000, 11000010, [])
+            self.assertEqual(sample()["coverage"], "no_sample")
+
+    def test_upload_link_upgrade_retention_and_redaction(self):
+        link = ":".join([c*32 for c in "abc"])
+        self.assertIsNone(link_tags(link, "unverified", b"salt")[2])
+        self.assertIsNone(link_tags("sensitive", "direct", b"salt"))
+        stalls = [dict(offset_ms=1000, duration_ms=1200, at_bytes=100, before_kBps=200, secret="sensitive"),
+                  dict(offset_ms=6000, duration_ms=4900, at_bytes=500, after_kBps=120)]
+        p = dict(read_start_unix_ms=1000, body_stall_1s_count=2, stalls=stalls)
+        diag = dict(declared_size="10-20MB", durations_ms=dict(body_read=12000), body_progress=p)
+        self.assertIsNone(timeline(dict(diag, body_progress=dict(p, stalls=stalls[::-1]))))
+        app = [dict(_at=100, join_id="a", status=200, diagnostics=diag)]
+        edge = dict(_at=100, join_id="a", status=200, network_version="v2", protocol="HTTP/2.0",
+                    peer_path="direct", link=link)
+        with tempfile.TemporaryDirectory() as root, closing(sqlite3.connect(":memory:")) as listener:
+            listener.execute(LINK_TABLE)
+            for ms in (2200, 3200):
+                save_samples(listener, ms, ms+1, [(bytes.fromhex("a"*32), b"cookie", ms, 0, 1, 2, 3, 4, 0, 0)])
+            previous = Path(root) / "old.sqlite"
+            with closing(sqlite3.connect(previous)) as old:
+                old.executescript(SCHEMA)
+                build(old, app, [edge], b"salt", 0, listener)
+                old.execute("INSERT INTO metadata VALUES (0,110,?,0)", (b"salt",))
+                old.commit()
+            with closing(sqlite3.connect(":memory:")) as db:
+                db.executescript(SCHEMA)
+                _, cutoff, salt = carry_history(db, previous, 0, 200)
+                build(db, app, [edge], salt, cutoff)
+                verify_overlap(db, previous, cutoff)
+                raw = db.execute("SELECT detail FROM upload_links").fetchone()[0]
+                d = json.loads(raw)
+                self.assertTrue(d["shared_possible"])
+                self.assertEqual(d["coverage"], "sampled")
+                self.assertEqual(d["durations_near_5s"], 1)
+                self.assertEqual(d["periods_near_5s"], 1)
+                for value in ("cookie", "sensitive", "start", link):
+                    self.assertNotIn(value, raw)
+                db.execute("DELETE FROM upload_links")
+                with self.assertRaisesRegex(ValueError, "incomplete upload link"):
+                    verify_overlap(db, previous, cutoff)
+            with closing(sqlite3.connect(":memory:")) as db:
+                db.executescript(SCHEMA)
+                build(db, app, [edge, edge], b"salt", 0)
+                self.assertEqual(db.execute("SELECT count(*) FROM upload_links").fetchone()[0], 0)
+
     def test_network_upgrade_and_rollback_preserve_curves(self):
         template = Path(__file__).with_name("diagnostics-http.conf").read_text()
         self.assertIn('"ingress_generation":"v1","network_version":"v2"', template)

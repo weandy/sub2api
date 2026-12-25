@@ -332,7 +332,17 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 			band = "speed_band"
 		}
 	}
-	query := "SELECT at,edge,status,user_tag,data," + band + " FROM large WHERE at>=? AND at<?"
+	link := "NULL"
+	if view == "requests" && adminaccess.RestrictedFromContext(ctx) == nil {
+		var available bool
+		if err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='upload_links')").Scan(&available); err != nil {
+			return nil, err
+		}
+		if available {
+			link = "(SELECT detail FROM upload_links l WHERE l.event_tag=large.event_tag AND l.at=large.at)"
+		}
+	}
+	query := "SELECT at,edge,status,user_tag,data," + band + "," + link + " FROM large WHERE at>=? AND at<?"
 	args := []any{start, end}
 	var targetTag []byte
 	if view == "requests" {
@@ -392,8 +402,8 @@ func projectDiagnostics(rows *sql.Rows, view string, sizes any, restricted bool)
 		var at int64
 		var status, band sql.NullInt64
 		var node sql.NullString
-		var user, raw []byte
-		if err := rows.Scan(&at, &node, &status, &user, &raw, &band); err != nil {
+		var user, raw, link []byte
+		if err := rows.Scan(&at, &node, &status, &user, &raw, &band, &link); err != nil {
 			return nil, err
 		}
 		if !status.Valid {
@@ -409,6 +419,13 @@ func projectDiagnostics(rows *sql.Rows, view string, sizes any, restricted bool)
 		switch view {
 		case "requests":
 			detail := map[string]any{"at": at, "status": code, "complete": m.Complete, "ratio": m.Ratio, "metrics": m.Values}
+			if len(link) > 0 {
+				var observation uploadObservation
+				if err := json.Unmarshal(link, &observation); err != nil {
+					return nil, err
+				}
+				detail["upload_link"] = observation
+			}
 			if m.Curve != nil {
 				if m.Complete != nil {
 					m.Transport.Complete = *m.Complete

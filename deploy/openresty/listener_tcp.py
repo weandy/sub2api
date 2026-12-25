@@ -1,5 +1,7 @@
-"""Sample the host HTTPS listener. Persist only closed-minute counter deltas."""
+"""Sample the host HTTPS listener and optionally retain short-lived link samples."""
+import hmac
 import ipaddress
+import os
 import re
 import shutil
 import socket
@@ -16,6 +18,44 @@ TABLE = """CREATE TABLE IF NOT EXISTS listener_tcp (
     PRIMARY KEY(at,peer))"""
 PEERS = ("cloudflare", "proxy", "other")
 INTERVAL = 5
+LINK_TABLE = """CREATE TABLE IF NOT EXISTS socket_samples (
+    start_ms INTEGER, end_ms INTEGER, peer BLOB, instance BLOB, received INTEGER,
+    queue INTEGER, allocated INTEGER, capacity INTEGER, rtt_us INTEGER, variation_us INTEGER,
+    retrans INTEGER, ooo INTEGER, PRIMARY KEY(start_ms,instance))"""
+
+
+def packed(endpoint):
+    addr, port = endpoint.rsplit(":", 1)
+    ip = ipaddress.ip_address(addr.strip("[]"))
+    if ip.version == 4:
+        ip = ipaddress.IPv6Address("::ffff:" + str(ip))
+    return ip.packed, port
+
+
+def socket_sample(line, cookie, counts, key):
+    queue, _, local, remote, info = line.split(None, 4)
+    client, port = packed(remote)
+    server, _ = packed(local)
+    peer = hmac.digest(key, b"peer:" + client + server + port.encode() + b":443", "sha1")[:16]
+    instance = hmac.digest(key, b"socket:" + cookie.encode(), "sha1")[:16]
+    memory = re.search(r"skmem:\(r(\d+),rb(\d+)", info)
+    received = re.search(r"\bbytes_received:(\d+)", info)
+    rtt = re.search(r"\brtt:([\d.]+)/([\d.]+)", info)
+    if memory and received and rtt:
+        return (peer, instance, int(received[1]), int(queue), int(memory[1]), int(memory[2]),
+                round(float(rtt[1])*1000), round(float(rtt[2])*1000), counts[1], counts[3])
+
+
+def save_samples(db, start, end, rows, *, prune=True):
+    with db:
+        if prune:
+            db.execute("DELETE FROM socket_samples WHERE start_ms<?", (start - 3*3600_000,))
+            # Prune once a minute. At most 512 new points per tick.
+            db.execute("""DELETE FROM socket_samples WHERE start_ms <=
+                (SELECT start_ms FROM socket_samples ORDER BY start_ms DESC LIMIT 1 OFFSET 300000)""")
+        if 0 <= end - start <= 250:
+            db.executemany("INSERT OR IGNORE INTO socket_samples VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                           ((start, end, *row) for row in rows))
 
 
 def peer_ranges(config):
@@ -61,7 +101,7 @@ def parse_socket(line, ranges):
     return cookie[1], (peer, counts)
 
 
-def sockets(lines, ranges):
+def sockets(lines, ranges, key=None, samples=None):
     result, seen = {}, set()
     for line in lines:
         try:
@@ -73,6 +113,16 @@ def sockets(lines, ranges):
             continue
         seen.add(cookie)
         result[cookie] = values
+        if key and samples is not None and len(samples) < 512:
+            try:
+                row = socket_sample(line, cookie, values[1], key)
+                if row:
+                    samples[cookie] = row
+            except (ValueError, OverflowError):
+                continue
+    if samples is not None:
+        for cookie in samples.keys() - result.keys():
+            del samples[cookie]
     if len(result) < len(lines):
         print("TCP skipped sockets:", len(lines) - len(result), "of", len(lines), file=sys.stderr)
         if not result:
@@ -103,10 +153,10 @@ def publish(db, minute, totals):
                         row["retrans_out"], row["data_in"], row["ooo_in"]))
 
 
-def sample(ranges):
-    output = subprocess.check_output(["ss", "-HntieO", "state", "established", "sport = :443"],
+def sample(ranges, key=None, samples=None):
+    output = subprocess.check_output(["ss", "-HntiemO" if key else "-HntieO", "state", "established", "sport = :443"],
                                      text=True, timeout=3, stderr=subprocess.DEVNULL)
-    return sockets(output.splitlines(), ranges)
+    return sockets(output.splitlines(), ranges, key, samples)
 
 
 def main():
@@ -114,13 +164,24 @@ def main():
     ranges = peer_ranges(Path(__file__).with_name("diagnostics-http.conf").read_text())
     db = sqlite3.connect(sys.argv[1])
     db.execute(TABLE)
+    credentials = os.environ.get("CREDENTIALS_DIRECTORY")
+    key = (Path(credentials) / "link.key").read_bytes() if credentials else None
+    if key is not None and len(key) != 32:
+        raise ValueError("invalid link credential")
+    db.execute(LINK_TABLE)
+    db.execute("CREATE INDEX IF NOT EXISTS by_peer ON socket_samples(peer,start_ms)")
     previous = None
     minute = None
     totals = {}
     while True:
         started = time.monotonic()
         try:
-            current = sample(ranges)
+            samples = {}
+            start = time.time_ns() // 1_000_000
+            current = sample(ranges, key, samples)
+            if key or minute != start // 60000 * 60:
+                save_samples(db, start, time.time_ns() // 1_000_000, samples.values(),
+                             prune=minute != start // 60000 * 60)
         except (ValueError, IndexError, subprocess.SubprocessError, OSError):
             previous = None
             print("TCP sample unavailable", file=sys.stderr)
@@ -134,7 +195,7 @@ def main():
                 for peer, values in deltas(previous, current).items():
                     totals.setdefault(peer, Counter()).update(values)
             previous = current
-        time.sleep(max(0, INTERVAL - (time.monotonic() - started)))
+        time.sleep(max(0, (1 if key else INTERVAL) - (time.monotonic() - started)))
 
 
 if __name__ == "__main__":

@@ -2,6 +2,28 @@ package requestdiag
 
 import "time"
 
+type UploadStall struct {
+	OffsetMS   int64  `json:"offset_ms"`
+	DurationMS int64  `json:"duration_ms"`
+	AtBytes    int64  `json:"at_bytes"`
+	BeforeKBps *int64 `json:"before_kBps,omitempty"`
+	AfterKBps  *int64 `json:"after_kBps,omitempty"`
+}
+
+// Average between positive reads in a continuous run. Exclude the initial
+// read of each run, as well as the adjacent stall and any final EOF wait.
+func (r *Reader) closeSegment() *int64 {
+	elapsed := r.lastData.Sub(r.start) - r.segment.elapsed
+	if elapsed < time.Millisecond || r.progress.ReceivedBytes <= r.segment.bytes {
+		return nil
+	}
+	speed := int64(float64(r.progress.ReceivedBytes-r.segment.bytes) / elapsed.Seconds() / 1000)
+	if n := len(r.timeline); n > 0 && r.progress.Stalls1s == n {
+		r.timeline[n-1].AfterKBps = &speed
+	}
+	return &speed
+}
+
 type uploadPoint struct {
 	elapsed time.Duration
 	bytes   int64

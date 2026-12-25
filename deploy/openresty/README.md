@@ -84,7 +84,7 @@ proxy_set_header X-Sub2api-Diag-Id $sub2api_diag_ingress;
 
 ## 5. 运维看板快照
 
-在日志主机使用 Python 3.11+，将同版本的 `diagnostics_db.py`、`upload_summary.py`、`listener_tcp.py` 三个文件一起部署到快照脚本目录。即使未启用独立采样服务，快照也要从第三个文件导入表定义。以单个 systemd 定时器每五分钟串行执行下列命令，按部署替换路径和启用时间。挂载整个数据目录以便应用看到原子替换后的文件。
+在日志主机使用 Python 3.11+，将同版本的 `diagnostics_db.py`、`upload_summary.py`、`listener_tcp.py`、`upload_links.py` 一起部署到快照脚本目录。以单个 systemd 定时器每五分钟串行执行下列命令，按部署替换路径和启用时间。挂载整个数据目录以便应用看到原子替换后的文件。
 
 ```sh
 python3 -B -E -s diagnostics_db.py \
@@ -131,7 +131,7 @@ python3 -B -E -s diagnostics_db.py \
 
 ## v2 入口与 TCP 观测
 
-先升级三个快照脚本并确认快照正常发布，再切换入口和应用。`network_version=v2` 单独标记网络观测格式，原有缓冲策略代次 `ingress_generation=v1` 保持与历史曲线兼容。回滚应用或入口时保留新版采集器及其定时任务，防止旧脚本发布时丢弃新增表。若已误用旧脚本，先恢复新版采集器，确认七天日志和监听器库覆盖后用 `--rebuild` 回填，并核对保留期及原有观测。
+先升级四个快照脚本并确认快照正常发布，再切换入口和应用。`network_version=v2` 单独标记网络观测格式，原有缓冲策略代次 `ingress_generation=v1` 保持与历史曲线兼容。回滚应用或入口时保留新版采集器及其定时任务，防止旧脚本发布时丢弃新增表。若已误用旧脚本，先恢复新版采集器，确认七天日志和监听器库覆盖后用 `--rebuild` 回填，并核对保留期及原有观测。
 
 需要 HTTP realip 模块和 Linux TCP_INFO。以 `$realip_remote_addr` 匹配 Cloudflare [IPv4](https://www.cloudflare.com/ips-v4) 和 [IPv6](https://www.cloudflare.com/ips-v6) 清单，只有命中才接受 CF-Ray 的节点提示。定期核对网段。在同一 geo 块中可将经过核实的其他代理专属网段标成 `proxy`。其余对端携带转发声明时归入 `unverified`，无声明归入 `direct`。后者仍可能经由 VPN 或透明代理。旧记录保留原始分组，缺少 v2 观测时不推断路径。
 
@@ -140,3 +140,19 @@ python3 -B -E -s diagnostics_db.py \
 可选的独立采样器要求与 OpenResty 共用网络命名空间，且 Linux 内核与 iproute2 支持 ss 的 sk、TCP_INFO、retrans 和 rcv_ooopack。将 `listener_tcp.py` 与同版 `diagnostics-http.conf` 以 root 所有、只读方式安装到 `/opt/sub2api-listener/`，安装同目录提供的 systemd 单元并执行 `systemctl daemon-reload`、`systemctl enable --now sub2api-listener-tcp.service`。更新网段时同步两份配置并重启采样器。快照任务增加 `--tcp-db /var/lib/sub2api-listener/samples.sqlite`，确保任务可读。停用时先移除该参数，再停用单元。
 
 每 5 秒观察主机全部站点 443 端口的已建立 TCP 连接，只对相邻两次都存在、计数单调的同一内核 socket cookie 求差。地址和 cookie 仅用于内存匹配。按后一次采样所在分钟累计，保留约七天。只覆盖两次采样间可见的部分，短连接、首尾区间、采样失败和重启会造成漏计。没有 HTTP 请求头时，采样器将其余对端统称 other。服务端发包重传和入站乱序用于观察同一时间窗口的网络状况，无法据此判断单个用户上传丢包。
+
+### 单连接与停顿
+
+在同机同网络命名空间部署。生成独立的 32 字节随机二进制文件，仅允许 root 和入口 worker 读取，放在站点目录以外的只读挂载中。给采样器增加 systemd 服务配置 `LoadCredential=link.key:/宿主路径/link.key`，重载单元并重启服务。在两个站点的 Responses 代理 location 内使用下列指令，替换为容器内实际路径。执行配置检查和重载。密钥按 worker 缓存，轮换时同步重启采样器并重载入口，跨轮换的出口会分开统计。
+
+```nginx
+set_by_lua_file $sub2api_diag_link /只读路径/diagnostics-link.lua /只读路径/link.key;
+```
+
+启用后每秒采集一次，分钟统计的 intervals 随采样频率变化。受限监听库按四元组与 socket 假名保留约三小时，每次最多 512 个连接，每分钟清理至 30 万点内。入口只在直连或已验证 Cloudflare 且客户端地址合法时生成出口假名。按可关联数据管理日志和快照。停用时先移除 set_by_lua_file 并重载，再去掉 LoadCredential 并重启采样器。保留新版快照脚本。
+
+仅完整管理员可查以下新增数据。受限 AdminKey 沿用已有授权。
+
+- `requests[].upload_link` 记录声明或实收超过 10,000,000 字节的前 32 次相邻正读取间隔（至少 1 秒）。offset_ms 相对开始读包，at_bytes 为停顿前累计字节，omitted 为省略数。前后速度按相邻连续读取段计算，排除首读字节、跨停顿间隔与 EOF 等待。durations_near_5s 与 periods_near_5s 分别统计持续时间、相邻开始间距落在 4500～5500 ms 的次数，仅覆盖所列事件。
+- tcp 汇总整个读取窗口及各次停顿内完整落入的采样。sampled 表示至少一对间距不超过 1500 ms 的有效点，covered_ms 表示实际采样跨度。point_only 只有离散点，no_sample 表示窗口内无点，ambiguous 表示冲突或回退，unavailable 表示缺少关联条件。queue_max 为内核接收队列峰值，allocated_max、capacity_max 为接收内存占用与上限的独立峰值。received 是采样段内 TCP 收字节增量。高队列提示需检查读取背压，零队列也可能漏掉短时堆积。HTTP/2 可能有共享流，所有指标反映直连对端。
+- `users.exit_profiles` 按出口、路径、节点、声明大小、协议及复用状态分组，入口 200 且能关联用户和连接的请求进入分母。p50_MBps 为十进制 MB/s。timelines 为可观测大请求数，stalled 为其中有停顿的请求数。connection_reads 提供最近 100 条有时间线的同用户成功记录。编号仅在本次查询内有效，unknown 表示出口未知。

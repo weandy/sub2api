@@ -52,6 +52,11 @@ func addNetworkDiagnostics(ctx context.Context, conn *sql.Conn, result *Diagnost
 	if view == "overview" {
 		return addNetworkOverview(ctx, conn, result)
 	}
+	if view == "users" && principal == nil {
+		if err := addExitProfiles(ctx, conn, result, target); err != nil {
+			return err
+		}
+	}
 	return addNetworkProfiles(ctx, conn, result, target, principal != nil)
 }
 

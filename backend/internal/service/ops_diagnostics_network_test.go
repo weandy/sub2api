@@ -7,6 +7,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 
@@ -96,4 +97,30 @@ func TestOpsDiagnosticsNetwork(t *testing.T) {
 	require.NotContains(t, safe, "network_since")
 	require.Empty(t, read(both, "edges"))
 	require.NotContains(t, read(both, "overview"), "listener_tcp")
+	_, err = db.Exec(`ALTER TABLE large ADD COLUMN event_tag;
+		CREATE TABLE upload_links(at,event_tag,connection_tag,exit_tag,detail);
+		INSERT INTO upload_links SELECT at,event_tag,'secret-connection','secret-exit',
+			'{"coverage":"sampled","stalls":[{"offset_ms":3200,"tcp":{"queue_max":42}}],"payload":"secret"}'
+			FROM network WHERE at BETWEEN 310 AND 314 OR at=320;
+		UPDATE upload_links SET exit_tag='other-exit', connection_tag='other-connection' WHERE at=314;
+		INSERT INTO large(at,edge,status,event_tag) VALUES (310,'',200,310);`)
+	require.NoError(t, err)
+	full := read(ctx, "users").(map[string]any)
+	exits := full["exit_profiles"].([]*exitProfile)
+	require.Len(t, exits, 2)
+	require.Equal(t, 4, exits[1].Stalled)
+	require.Equal(t, 1, exits[1].Connections)
+	require.Equal(t, 4, exits[1].TCPSampled)
+	require.InDelta(t, 0.4165, *exits[1].Speed, 0.00001)
+	reads := full["connection_reads"].([]connectionRead)
+	require.Len(t, reads, 5)
+	require.NotEqual(t, reads[0].Connection, reads[1].Connection)
+	require.NotContains(t, read(both, "users"), "exit_profiles")
+	require.NotContains(t, read(both, "users"), "connection_reads")
+	detail := read(ctx, "requests").([]map[string]any)[0]
+	require.Equal(t, int64(42), detail["upload_link"].(uploadObservation).Stalls[0].TCP.QueueMax)
+	require.NotContains(t, read(limited("ops.diagnostics.details.read"), "requests").([]map[string]any)[0], "upload_link")
+	encoded, err := json.Marshal([]any{full, detail})
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "secret")
 }
