@@ -139,6 +139,8 @@ class ReleaseTests(unittest.TestCase):
         self.hashes = {}
         self.removed = []
         self.enterContext(patch.object(pub.runtime, "sync_resources"))
+        self.enterContext(patch.object(runtime, "live_files", return_value={}))
+        self.enterContext(patch.object(runtime, "image_files", return_value=("", {})))
         self.swap = Mock(side_effect=self.switch)
         for module in (rel, pub):
             for key, value in dict(
@@ -237,7 +239,19 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             pub.promote(B, False, None)
 
+    def test_failed_candidate_retention(self):
+        self.swap.side_effect = OSError
+        with self.assertRaises(OSError):
+            pub.promote(B, False, None)
+        self.assertTrue((self.managed / B / "rolled-back").is_file())
+        self.assertFalse((self.managed / B / "live").exists())
+        self.expire_old_candidate()
+        self.assertFalse((self.managed / B / "rollback/sub2api").exists())
+
     def test_candidate_retention(self):
+        self.expire_old_candidate()
+
+    def expire_old_candidate(self):
         self.make(C, A)
         self.make(D, A)
         for i, sha in enumerate([B, C, D]):
@@ -385,6 +399,9 @@ class ReleaseTests(unittest.TestCase):
         (self.managed / (".untagged-" + A)).rename(pending)
         data["original"] = legacy
         (pending / "manifest.json").write_text(json.dumps(data))
+        with patch.object(runtime, "live_files", return_value={"drift": "yes"}):
+            with self.assertRaises(RuntimeError):
+                rel.stage(A, source, True)
         rel.stage(A, source, True)
         self.assertEqual(self.tags[rel.TAG + A], data["image"])
         self.assertEqual(self.tags["sub2api:legacy-" + A], legacy)

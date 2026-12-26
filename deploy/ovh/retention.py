@@ -13,6 +13,28 @@ DAY = 86400
 SHA = re.compile("[a-f0-9]{9}")
 
 
+def unpublished(folder):
+    if any((folder / n).exists() for n in ("live", "retired")):
+        return False
+    backup = folder / "rollback"
+    if backup.exists() and (
+        backup.is_symlink()
+        or not backup.is_dir()
+        or not {f.name for f in backup.iterdir()} <= {"sub2api", "docker-compose.yml"}
+    ):
+        return False
+    names = {p.name for p in folder.iterdir()}
+    return names <= {
+        "rollback",
+        "rolled-back",
+        "manifest.json",
+        "sub2api",
+        "qa.log",
+        "expiring",
+        "expired-candidate",
+    } and ({"manifest.json", "sub2api", "qa.log"} <= names or "expiring" in names)
+
+
 def candidates(managed, protected):
     pending = []
     interrupted = []
@@ -21,20 +43,13 @@ def candidates(managed, protected):
             continue
         if folder.is_symlink() or not folder.is_dir():
             continue
-        if any(
-            (folder / name).exists()
-            for name in ("live", "retired", "rollback", "rolled-back")
-        ):
+        if not unpublished(folder):
             continue
         if (managed / (".staged-" + folder.name)).exists():
             continue
         if (folder / "expiring").is_file():
             interrupted.append(folder.name)
-        elif {f.name for f in folder.iterdir()} == {
-            "qa.log",
-            "manifest.json",
-            "sub2api",
-        }:
+        else:
             pending.append((folder.stat().st_mtime, folder.name))
     cutoff = time.time() - 3 * DAY
     return interrupted + [sha for ts, sha in sorted(pending)[:-2] if ts < cutoff]

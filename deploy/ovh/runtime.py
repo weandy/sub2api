@@ -2,6 +2,8 @@
 
 from contextlib import contextmanager
 import hashlib
+import os
+from contextlib import ExitStack
 import re
 import subprocess as sp
 import sys
@@ -178,6 +180,48 @@ def live_files():
     }
 
 
+def install_resource(name, body):
+    # Keep the rename in the flock owner. A detached Docker exec could otherwise
+    # finish an old write after a crash and a successful recovery.
+    if name not in FILES:
+        raise ValueError("Unknown resource")
+    pid = sp.check_output(
+        ["docker", "inspect", "-f", "{{.State.Pid}}", "sub2api"], text=True
+    ).strip()
+    if not pid.isdecimal() or int(pid) <= 1:
+        raise RuntimeError("No running application")
+    parts = name.split("/")
+    with ExitStack() as stack:
+        directory = os.open(f"/proc/{pid}/root", os.O_RDONLY | os.O_DIRECTORY)
+        stack.callback(os.close, directory)
+        for component in ["app", "resources", *parts[:-1]]:
+            directory = os.open(
+                component,
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                dir_fd=directory,
+            )
+            stack.callback(os.close, directory)
+        temporary = ".ovh-" + uuid.uuid4().hex
+        fd = os.open(
+            temporary, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600, dir_fd=directory
+        )
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(body)
+                stream.flush()
+                os.fchown(fd, 1000, 1000)
+                os.fchmod(fd, 0o644)
+                os.fsync(fd)
+            os.replace(temporary, parts[-1], src_dir_fd=directory, dst_dir_fd=directory)
+            os.fsync(directory)
+        except BaseException:
+            try:
+                os.unlink(temporary, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+            raise
+
+
 def sync_resources(data):
     """Replace only known files, by rename. Recovery repeats this from the old image."""
     expected = data.get("resources")
@@ -203,23 +247,7 @@ def sync_resources(data):
         )
         if hashlib.sha256(body).hexdigest() != expected[name]:
             raise RuntimeError("Resource digest mismatch")
-        sp.run(
-            [
-                "docker",
-                "exec",
-                "-i",
-                "-u",
-                "0",
-                "sub2api",
-                "sh",
-                "-ec",
-                'cat > "$1.ovh-new" && chown sub2api:sub2api "$1.ovh-new" && chmod 644 "$1.ovh-new" && mv "$1.ovh-new" "$1"',
-                "sh",
-                dest,
-            ],
-            input=body,
-            check=True,
-        )
+        install_resource(name, body)
     if live_files() != expected:
         raise RuntimeError("Resource installation failed")
 

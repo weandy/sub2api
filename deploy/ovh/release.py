@@ -245,7 +245,9 @@ def finish_stage(pending, sha, adopt):
         require(
             existing in (original, data["image"])
             and installed() == data["binary"]
-            and serving(data["binary"]),
+            and serving(data["binary"])
+            and runtime.live_files()
+            == (data.get("resources") or runtime.image_files(data["image"])[1]),
             "Adoption baseline changed",
         )
         backup = "sub2api:legacy-" + sha
@@ -314,7 +316,7 @@ def stage(sha, source, adopt, lock=None):
         manifest(sha)
         require(
             not (target / "live").exists()
-            and not (target / "rollback").exists()
+            and not (target / "rollback/sub2api").exists()
             and sha != old
             and not run("docker", "image", "ls", "-q", tag),
             "Unexpected retired candidate",
@@ -518,9 +520,7 @@ def cleanup(dry_run=False):
         path = MANAGED / sha
         if sha in unused:
             require(
-                not any(
-                    (path / n).exists() for n in ("live", "rollback", "rolled-back")
-                ),
+                not (path / "live").exists() and retention.unpublished(path),
                 "Candidate became active",
             )
             atomic_write(path / "expiring", str(time.time()).encode())
