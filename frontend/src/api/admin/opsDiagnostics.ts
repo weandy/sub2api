@@ -110,6 +110,8 @@ export interface RequestTiming {
 }
 
 export type Stages = Record<string, { n: number; p50: number; p95: number; max: number }>
+export type TrafficCategory = 'ai' | 'user' | 'admin' | 'system'
+
 export interface SourceGroup {
   host: string
   cdn: string
@@ -124,6 +126,7 @@ export interface SourceGroup {
   isp: string
   asn: number
   kind: string
+  category?: TrafficCategory
   automation: boolean
   size: string
   first: number
@@ -156,15 +159,31 @@ export interface AccessEntry {
   city: string
   isp: string
   asn: number
+  category?: TrafficCategory
   automation: boolean
+  method?: string
+  path?: string
+  user_id?: number | null
   size: string
   status: number
+  duration_ms?: number | null
+  received?: number
+  sent?: number
   read_ms: number | null
   visible_ms: number | null
 }
 
+export interface AccessLogPage {
+  entries: AccessEntry[]
+  next?: string
+  total?: number
+  unique_ips?: number
+  unique_users?: number
+  can_view_users?: boolean
+}
+
 export interface Views {
-  'access-log': { entries: AccessEntry[]; next?: string }
+  'access-log': AccessLogPage
   sources: SourceReport
   'user-sources': SourceReport
   overview: UploadOverview
@@ -178,11 +197,22 @@ export interface Views {
   upstreams: { requests: number; stages: Stages }
 }
 
+export const ACCESS_FILTER_IP_HEADER = 'X-Access-Filter-IP'
+
 export async function getDiagnostics<K extends keyof Views>(
   view: K,
   params: Record<string, string>,
   signal: AbortSignal
 ): Promise<DiagnosticSnapshot<Views[K]>> {
+  if (view === 'access-log' && Object.prototype.hasOwnProperty.call(params, 'ip')) {
+    const { ip, ...queryParams } = params
+    const headers = ip ? { [ACCESS_FILTER_IP_HEADER]: ip } : undefined
+    const { data } = await apiClient.get<DiagnosticSnapshot<Views[K]>>(
+      '/admin/ops/diagnostics/' + view,
+      headers ? { params: queryParams, headers, signal } : { params: queryParams, signal }
+    )
+    return data
+  }
   const { data } = await apiClient.get<DiagnosticSnapshot<Views[K]>>(
     '/admin/ops/diagnostics/' + view, { params, signal }
   )

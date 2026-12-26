@@ -68,6 +68,14 @@ func Logger() gin.HandlerFunc {
 				zap.Bool(logger.OpsSystemLogSkipField, true),
 			)
 		}
+		// Gin's route template contains placeholders instead of caller-supplied path segments.
+		if route := c.FullPath(); route != "" {
+			fields = append(fields, zap.String("route_template", route))
+		}
+		// A shared admin key may run as a synthetic administrator.
+		if subject, ok := GetAuthSubjectFromContext(c); ok && subject.UserID > 0 && c.GetString("auth_method") != "admin_api_key" {
+			fields = append(fields, zap.Int64("authenticated_user_id", subject.UserID))
+		}
 		if hasAccountID && accountID > 0 {
 			fields = append(fields, zap.Int64("account_id", accountID))
 		}

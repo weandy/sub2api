@@ -25,6 +25,7 @@ type sourceDimension struct {
 	ASN         int64  `json:"asn"`
 	Kind        string `json:"kind"`
 	Version     int    `json:"version"`
+	Category    string `json:"category"`
 	Automation  bool   `json:"automation"`
 	Size        string `json:"size"`
 }
@@ -66,9 +67,13 @@ func readAccessSources(ctx context.Context, conn *sql.Conn, start, end int64, us
 	if scoped {
 		sessionColumns = "session_tag,count(*) OVER (PARTITION BY session_tag,at)"
 	}
+	category := "category"
+	if !hasAccessColumns(ctx, conn, "sources") {
+		category = legacyCategory
+	}
 	query := `SELECT at,host,cdn,edge,peer_country,source,user_tag IS NOT NULL,exit_tag,
  country,province,city,isp,asn,kind,version,automation,size,status,
- read_ms,kbps,visible_ms,received,sent,` + sessionColumns + ` FROM sources WHERE at>=? AND at<? AND source!='historical'`
+ read_ms,kbps,visible_ms,received,sent,` + category + "," + sessionColumns + ` FROM sources WHERE at>=? AND at<? AND source!='historical'`
 	args := []any{start, end}
 	if host != "" {
 		query += " AND host=?"
@@ -85,6 +90,7 @@ func readAccessSources(ctx context.Context, conn *sql.Conn, start, end int64, us
 	defer rows.Close()
 	result := &sourceReport{Groups: make([]*sourceGroup, 0)}
 	groups := make(map[sourceDimension]*sourceGroup)
+	categoryCounts := make(map[string]int)
 	type point struct {
 		at   int64
 		exit string
@@ -100,7 +106,7 @@ func readAccessSources(ctx context.Context, conn *sql.Conn, start, end int64, us
 		var read, speed, visible sql.NullInt64
 		if err := rows.Scan(&at, &d.Host, &d.CDN, &d.Edge, &d.PeerCountry, &d.Source, &matched, &exit,
 			&d.Country, &d.Province, &d.City, &d.ISP, &d.ASN, &d.Kind, &d.Version, &d.Automation, &d.Size,
-			&status, &read, &speed, &visible, &received, &sent, &session, &simultaneous); err != nil {
+			&status, &read, &speed, &visible, &received, &sent, &d.Category, &session, &simultaneous); err != nil {
 			return nil, err
 		}
 		result.Requests++
@@ -129,11 +135,13 @@ func readAccessSources(ctx context.Context, conn *sql.Conn, start, end int64, us
 		}
 		group := groups[d]
 		if group == nil {
-			if len(groups) >= 1000 {
+			// Reserve separate capacity so probes and dashboard traffic cannot evict AI groups.
+			if categoryCounts[d.Category] >= 1000 {
 				result.Truncated = true
 				continue
 			}
 			group = &sourceGroup{sourceDimension: d, Last: at, samples: make(map[string][]int64)}
+			categoryCounts[d.Category]++
 			groups[d] = group
 			result.Groups = append(result.Groups, group)
 		}

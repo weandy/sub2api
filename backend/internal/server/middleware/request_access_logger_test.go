@@ -132,6 +132,35 @@ func TestRequestLoggerBoundsIncomingRequestID(t *testing.T) {
 	}
 }
 
+func TestLogger_AccessIdentityOnlyForAuthenticatedUsers(t *testing.T) {
+	for _, method := range []string{"jwt", "admin_api_key", "anonymous"} {
+		t.Run(method, func(t *testing.T) {
+			sink := initMiddlewareTestLogger(t)
+			r := gin.New()
+			r.Use(RequestLogger(), Logger())
+			r.GET("/test/:id", func(c *gin.Context) {
+				if method != "anonymous" {
+					c.Set(string(ContextKeyUser), AuthSubject{UserID: 71})
+					c.Set("auth_method", method)
+				}
+				c.Status(http.StatusOK)
+			})
+			r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/test/abc?user_id=999", nil))
+			for _, ev := range sink.list() {
+				if ev.Message != "http request completed" {
+					continue
+				}
+				_, linked := ev.Fields["authenticated_user_id"]
+				if ev.Fields["route_template"] != "/test/:id" || linked != (method == "jwt") {
+					t.Fatal("invalid access identity or template")
+				}
+				return
+			}
+			t.Fatal("missing access log")
+		})
+	}
+}
+
 func TestLogger_AccessLogIncludesCoreFields(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	sink := initMiddlewareTestLogger(t)

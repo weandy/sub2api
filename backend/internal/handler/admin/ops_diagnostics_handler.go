@@ -2,18 +2,63 @@ package admin
 
 import (
 	"net/http"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
+var accessStatus = regexp.MustCompile(`^[1-5]([0-9]{2}|xx)$`)
+var accessPath = regexp.MustCompile(`^/[a-zA-Z0-9_./:*-]{0,159}$`)
 var accessCursor = regexp.MustCompile(`^[0-9a-f]{32}\.[1-9][0-9]{0,18}$`)
 var endpointHost = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
+
+func validAccessText(value string) bool {
+	return utf8.ValidString(value) && len(value) <= 256 && strings.TrimSpace(value) != "" && strings.IndexFunc(value, unicode.IsControl) < 0
+}
+
+func parseAccessFilter(filter *service.AccessFilter, key, value string) bool {
+	switch key {
+	case "traffic":
+		filter.Traffic = value
+		return slices.Contains([]string{"business", "ai", "user", "admin", "system", "automation", "all"}, value)
+	case "origin":
+		filter.Origin = value
+		return slices.Contains([]string{"cloudflare", "dooki", "direct", "unknown"}, value)
+	case "size":
+		filter.Size = value
+		return slices.Contains([]string{"0", "0-1MB", "1-5MB", "5-10MB", ">10MB", "unknown"}, value)
+	case "path":
+		filter.Path = value
+		return accessPath.MatchString(value)
+	case "status":
+		filter.Status = value
+		return accessStatus.MatchString(value)
+	case "region":
+		filter.Region = strings.TrimSpace(value)
+		return validAccessText(value)
+	case "isp":
+		filter.ISP = strings.TrimSpace(value)
+		return validAccessText(value)
+	case "asn":
+		asn, err := strconv.ParseUint(value, 10, 32)
+		filter.ASN = int64(asn)
+		return err == nil && asn > 0
+	case "user_id":
+		uid, err := strconv.ParseInt(value, 10, 64)
+		filter.UserID = uid
+		return err == nil && uid > 0
+	}
+	return false
+}
 
 // Each view is bound to a literal route so the Admin Key catalog can grant
 // one projection without authorizing any of the others.
@@ -61,6 +106,14 @@ func (h *OpsHandler) RequestDiagnostics(view string) gin.HandlerFunc {
 			}
 		}
 		var filter service.AccessFilter
+		if ips := c.Request.Header.Values("X-Access-Filter-IP"); len(ips) > 0 {
+			ip, parseErr := netip.ParseAddr(strings.TrimSpace(ips[0]))
+			if view != "access-log" || len(ips) != 1 || parseErr != nil || ip.Zone() != "" {
+				response.BadRequest(c, "Invalid visitor IP filter")
+				return
+			}
+			filter.IP = ip.Unmap().String()
+		}
 		for key, values := range c.Request.URL.Query() {
 			if len(values) != 1 {
 				response.BadRequest(c, "Duplicate diagnostics filter")
@@ -72,21 +125,12 @@ func (h *OpsHandler) RequestDiagnostics(view string) gin.HandlerFunc {
 				continue
 			}
 			if view == "access-log" {
-				switch {
-				case key == "traffic" && slices.Contains([]string{"business", "automation", "all"}, value):
-					filter.Traffic = value
+				if key == "before" && accessCursor.MatchString(value) && c.Query("start_time") != "" && c.Query("end_time") != "" {
+					filter.Before = value
 					continue
-				case key == "origin" && slices.Contains([]string{"cloudflare", "dooki", "direct", "unknown"}, value):
-					filter.Origin = value
+				}
+				if parseAccessFilter(&filter, key, value) {
 					continue
-				case key == "size" && slices.Contains([]string{"0", "0-1MB", "1-5MB", "5-10MB", ">10MB", "unknown"}, value):
-					filter.Size = value
-					continue
-				case key == "before":
-					if accessCursor.MatchString(value) && c.Query("start_time") != "" && c.Query("end_time") != "" {
-						filter.Before = value
-						continue
-					}
 				}
 			}
 			switch key {
@@ -106,6 +150,8 @@ func (h *OpsHandler) RequestDiagnostics(view string) gin.HandlerFunc {
 			scope["host"] = filter.Host
 		}
 		if view == "access-log" {
+			scope["filter_ip"], scope["user_id"] = filter.IP != "", filter.UserID
+			scope["status"], scope["asn"], scope["filter_path"] = filter.Status, filter.ASN, filter.Path != ""
 			scope["origin"], scope["traffic"], scope["size"], scope["before"] = filter.Origin, filter.Traffic, filter.Size, filter.Before
 		}
 		c.Set("diagnostics_audit_scope", scope)

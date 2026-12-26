@@ -35,6 +35,7 @@ class AccessSourcesTest(unittest.TestCase):
             self.assertIsNone(sources.address(addr))
         self.assertEqual(sources.address("::ffff:8.8.8.8"), ipaddress.ip_address("8.8.8.8"))
         for cdn in ("unknown", "axisnow", "direct"):
+            self.db.execute("DELETE FROM sources")
             self.insert(cdn=cdn)
             self.assertEqual(self.db.execute("SELECT source,exit_tag FROM sources").fetchone(), ("unknown", None))
 
@@ -124,6 +125,74 @@ class AccessSourcesTest(unittest.TestCase):
             args.access_log = public
             with self.assertRaisesRegex(ValueError, "distinct"):
                 sources.publish(args)
+
+    def test_site_traffic_and_verified_identities(self):
+        import json
+        from contextlib import closing
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as base, patch.object(sources, "Lookup", return_value=self.lookup):
+            folder = Path(base)
+            args = SimpleNamespace(live_since=120, log=folder / "access.jsonl", output=folder / "sources.sqlite",
+                                   snapshot=folder / "timing.sqlite", geo=folder, backfill=None, app_dir=folder,
+                                   access_log=folder / "access.sqlite")
+            self.db.executescript("CREATE TABLE traffic(at,requests); INSERT INTO traffic VALUES(123,1)")
+            self.db.execute("INSERT INTO metadata VALUES(0,150,?,0)", (b"secret",))
+            self.db.commit()
+            with closing(sqlite3.connect(args.snapshot)) as snapshot:
+                self.db.backup(snapshot)
+            stamp = "1970-01-01T00:02:03+00:00"
+            rows, events = [], []
+            for i, uid in enumerate([7, 7, 8, 9, None, 10, 11, 12, 13, 14]):
+                key = f"00000000-0000-4000-8000-{i:012d}"
+                row = dict(self.row, timestamp=stamp, ingress_id=f"{i:032x}", join_id=key, responses=int(i == 0),
+                           method="GET" if i else "POST", category="admin" if i else "ai",
+                           automation=int(i == 4), path="/api/v1/admin/:other" if i else "/v1/responses",
+                           request_s="1.234", client_ip="1.1.1.1" if i == 1 else "8.8.8.8")
+                rows.append(row)
+                event = dict(component="http.access", time=stamp, completed_at=stamp, method=row["method"],
+                             request_id=key, path="/private-token", status_code=200,
+                             route_template="/api/v1/admin/users/:id" if i else "/v1/responses",
+                             authenticated_user_id=uid)
+                if i == 3:
+                    events.append(dict(event, authenticated_user_id=42))
+                if i == 5:
+                    event["status_code"] = 403
+                if i == 6:
+                    event["method"] = "DELETE"
+                if i == 7:
+                    event["time"] = "1970-01-01T00:02:13+00:00"
+                if i == 9:
+                    row["join_id"] = rows[8]["join_id"]
+                events.append(event)
+            args.log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            with gzip.open(folder / "sub2api.log.gz", "wt") as f:
+                f.writelines(json.dumps(e) + "\n" for e in events)
+            for _ in range(2):
+                sources.publish(args)
+                with closing(sqlite3.connect(args.access_log)) as log:
+                    self.assertEqual(log.execute("SELECT user_id FROM entries ORDER BY id").fetchall(),
+                                     [(7,), (7,), (8,)] + [(None,)] * 7)
+                    self.assertEqual(log.execute("SELECT count(DISTINCT client_ip) FROM entries WHERE user_id=7").fetchone(), (2,))
+                    self.assertEqual(log.execute("SELECT count(DISTINCT user_id) FROM entries WHERE client_ip='8.8.8.8'").fetchone(), (2,))
+                    self.assertEqual(log.execute("SELECT path,category,duration_ms,sent FROM entries WHERE id=5").fetchone(),
+                                     ("/api/v1/admin/users/:id", "system", 1234, 4321))
+                with closing(sqlite3.connect(args.output)) as db:
+                    self.assertEqual(db.execute("SELECT count(*),sum(responses),count(user_tag) FROM sources").fetchone(), (10, 1, 3))
+                self.assertNotIn(b"private-token", args.output.read_bytes())
+                self.assertNotIn(b"8.8.8.8", args.output.read_bytes())
+                (folder / "sub2api.log.gz").unlink(missing_ok=True)
+
+    def test_migration_and_legacy_audit(self):
+        self.db.executescript("CREATE TABLE entries(id INTEGER PRIMARY KEY, automation); INSERT INTO entries VALUES(7,1)")
+        self.assertTrue(sources.migrate(self.db, "entries"))
+        self.assertFalse(sources.migrate(self.db, "entries"))
+        self.assertEqual(self.db.execute("SELECT id,category,responses,method,path,user_id FROM entries").fetchone(),
+                         (7, "system", 1, "POST", "/responses", None))
+        match = (123, 200, "POST", None, None)
+        tag = sources.user_tag(b"secret", 7)
+        for old, audit, expected in ((None, 7, None), (tag, 8, None), (tag, 7, 7)):
+            uid, _ = sources.access_details(self.row, b"secret", old, match, audit)
+            self.assertEqual(uid, expected)
 
     def test_asn_and_classification(self):
         data = source_geo.ASN.pack(b"\x04\x08\x08\x08\0", b"\x04\x08\x08\x08\xff", 15169, b"Test")

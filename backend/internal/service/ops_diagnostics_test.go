@@ -359,6 +359,41 @@ func TestPrivateAccessLog(t *testing.T) {
 	require.NoError(t, err)
 	_, err = read(access, filter)
 	require.Equal(t, 409, infraerrors.Code(err))
+	_, err = db.Exec(`ALTER TABLE entries ADD category TEXT DEFAULT 'ai';
+ ALTER TABLE entries ADD path TEXT DEFAULT '/v1/chat/completions';
+ ALTER TABLE entries ADD method TEXT DEFAULT 'POST';
+ ALTER TABLE entries ADD duration_ms INTEGER DEFAULT 200;
+ ALTER TABLE entries ADD received INTEGER DEFAULT 123;
+ ALTER TABLE entries ADD sent INTEGER DEFAULT 321;
+ ALTER TABLE entries ADD user_id INTEGER DEFAULT 23;
+ UPDATE entries SET category='system',user_id=NULL WHERE automation=1;
+ UPDATE entries SET category='admin',user_id=42 WHERE id=1;`)
+	require.NoError(t, err)
+	result, err = read(access, AccessFilter{IP: "192.0.2.1"})
+	require.NoError(t, err)
+	page = result.Data.(*accessPage)
+	require.False(t, page.CanViewUsers)
+	require.Nil(t, page.Entries[0].UserID)
+	require.Zero(t, page.UniqueUsers)
+	_, err = read(access, AccessFilter{UserID: 23})
+	require.Equal(t, 403, infraerrors.Code(err))
+	linked := adminaccess.WithPrincipal(context.Background(), &adminaccess.Principal{Policy: adminaccess.Policy{GlobalPermissions: []string{access, "ops.diagnostics.access.users"}}})
+	find := func(f AccessFilter) *accessPage {
+		res, err := s.RequestDiagnostics(linked, "access-log", time.Unix(0, 0), time.Unix(3600, 0), 0, false, f)
+		require.NoError(t, err)
+		return res.Data.(*accessPage)
+	}
+	page = find(AccessFilter{IP: "192.0.2.1", Region: "gd", ISP: "isp", ASN: 1, Status: "2xx", Path: "/v1/chat/"})
+	require.True(t, page.CanViewUsers)
+	require.EqualValues(t, 50, page.Total)
+	require.EqualValues(t, 2, page.UniqueUsers)
+	require.EqualValues(t, 1, page.UniqueIPs)
+	require.EqualValues(t, 23, *page.Entries[0].UserID)
+	require.EqualValues(t, 49, find(AccessFilter{Traffic: "business", Status: "200", UserID: 23}).Total)
+	require.EqualValues(t, 1, find(AccessFilter{Traffic: "admin"}).Total)
+	require.Zero(t, find(AccessFilter{Path: "/v1/messages"}).Total)
+	require.Zero(t, find(AccessFilter{IP: "192.0.2.2"}).Total)
+	require.Zero(t, find(AccessFilter{ISP: "%"}).Total)
 	_, err = db.Exec("UPDATE live.publication SET generation=2")
 	require.NoError(t, err)
 	_, err = read(access, AccessFilter{})

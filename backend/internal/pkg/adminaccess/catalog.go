@@ -23,6 +23,7 @@ var definitions = []permissionDefinition{
 	{Permission{"ops.diagnostics.read", "读取全站请求链路汇总与失败阶段", "监控", "global"}, []string{"GET /ops/diagnostics/overview", "GET /ops/diagnostics/body-sizes", "GET /ops/diagnostics/stages", "GET /ops/diagnostics/failures"}},
 	{Permission{"ops.diagnostics.edges.read", "读取全站回源节点汇总", "监控", "global"}, []string{"GET /ops/diagnostics/edges"}},
 	{Permission{"ops.diagnostics.access.read", "读取逐请求访问日志及完整访客 IP（敏感）", "监控", "global"}, []string{"GET /ops/diagnostics/access-log"}},
+	{Permission{"ops.diagnostics.access.users", "关联访问日志中的账号和完整访客 IP（需同时授权逐请求日志）", "监控", "global"}, nil},
 	{Permission{"ops.diagnostics.sources.read", "读取访问来源及网络质量（敏感）", "监控", "global"}, []string{"GET /ops/diagnostics/sources"}},
 	{Permission{"ops.diagnostics.exits.read", "查询指定用户的网络出口变化（敏感）", "监控", "global"}, []string{"GET /ops/diagnostics/user-sources"}},
 	{Permission{"ops.diagnostics.shapes.read", "读取全站匿名请求结构分布", "监控", "global"}, []string{"GET /ops/diagnostics/shapes"}},

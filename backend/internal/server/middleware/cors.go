@@ -106,6 +106,8 @@ func CORS(cfg config.CORSConfig) gin.HandlerFunc {
 			}
 			headers := allowHeadersValue
 			switch c.Request.URL.Path {
+			case "/api/v1/admin/ops/diagnostics/access-log":
+				headers += ", X-Access-Filter-IP"
 			case "/api/v1/admin/settings/notification-channels", "/api/v1/admin/risk-control/admin-notifications":
 				headers += ", If-Match"
 			}

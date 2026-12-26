@@ -242,6 +242,9 @@ func (s *OpsService) RequestDiagnostics(ctx context.Context, view string, start,
 	if p := adminaccess.RestrictedFromContext(ctx); p != nil && !adminaccess.RouteAllowed(p.Policy, "GET", "/api/v1/admin/ops/diagnostics/"+view) {
 		return nil, infraerrors.Forbidden("DIAGNOSTICS_FORBIDDEN", "Diagnostics permission required")
 	}
+	if view == "access-log" && len(filters) != 0 && filters[0].UserID != 0 && !canReadAccessUsers(ctx) {
+		return nil, infraerrors.Forbidden("DIAGNOSTICS_FORBIDDEN", "Access log user association permission required")
+	}
 	if view == "upstreams" {
 		if err := scopedAccountIDAccess(ctx, s.accountRepo, target, "accounts.diagnostics.read", true); err != nil {
 			return nil, err

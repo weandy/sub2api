@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from source_geo import Lookup
-from upload_summary import LARGE, ROUTES, records
+from upload_summary import LARGE, ROUTES, once, records
 
 DAY = 86400
 SCHEMA = """
@@ -25,7 +25,9 @@ CREATE TABLE sources(
  event BLOB PRIMARY KEY, at INTEGER, host TEXT, cdn TEXT, edge TEXT, peer_country TEXT,
  source TEXT, user_tag BLOB, session_tag BLOB, exit_tag BLOB, country TEXT, province TEXT, city TEXT,
  isp TEXT, asn INTEGER, kind TEXT, version INTEGER, automation INTEGER, size TEXT,
- status INTEGER, read_ms INTEGER, kbps INTEGER, visible_ms INTEGER, received INTEGER, sent INTEGER);
+ status INTEGER, read_ms INTEGER, kbps INTEGER, visible_ms INTEGER, received INTEGER, sent INTEGER,
+ category TEXT DEFAULT 'ai', responses INTEGER DEFAULT 1, method TEXT DEFAULT 'POST',
+ path TEXT DEFAULT '/responses', duration_ms INTEGER);
 CREATE INDEX source_time ON sources(at);
 CREATE INDEX source_user ON sources(user_tag,at);
 CREATE TABLE exits(day INTEGER, user_tag BLOB, exit_tag BLOB, cdn TEXT, country TEXT,
@@ -69,7 +71,79 @@ def timing(snapshot, salt, row):
     return user, session, ms, speed, visible, bool(large)
 
 
-def ingest(db, snapshot, lookup, salt, row, legacy=False):
+DETAIL_COLUMNS = {
+    "category": "TEXT DEFAULT 'ai'", "responses": "INTEGER DEFAULT 1",
+    "method": "TEXT DEFAULT 'POST'", "path": "TEXT DEFAULT '/responses'", "duration_ms": "INTEGER",
+}
+REQUEST_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+ROUTE = re.compile(r"/[a-zA-Z0-9_./:*-]{0,159}")
+
+
+def migrate(db, table):
+    existing = {r[1] for r in db.execute(f"PRAGMA main.table_info({table})")}
+    columns = dict(DETAIL_COLUMNS)
+    if table == "entries":
+        columns.update(received="INTEGER DEFAULT 0", sent="INTEGER DEFAULT 0", user_id="INTEGER")
+    for name, definition in columns.items():
+        if name not in existing:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+    if "category" not in existing:
+        db.execute(f"UPDATE {table} SET category='system' WHERE automation=1")
+        return True
+    return False
+
+
+def user_tag(salt, user):
+    return hmac.digest(salt, f"user:{user}".encode(), "sha256")
+
+
+def app_completions(directory, start, end):
+    # Keep raw identities in memory only. Never use client_request_id, forwarded headers or IP joins.
+    completed, audited = {}, {}
+    if not directory:
+        return completed, audited
+    events = records(directory.glob("sub2api*.log*"), datetime.fromtimestamp(start - 5, timezone.utc),
+                     datetime.fromtimestamp(end + 5, timezone.utc), True, Counter(), include_access=True)
+    for event in events:
+        key = event.get("request_id")
+        if not isinstance(key, str) or not REQUEST_ID.fullmatch(key):
+            continue
+        if event.get("component") == "http.access" and "completed_at" in event and "errors" not in event:
+            once(completed, key, (event["_at"], event.get("status_code"), event.get("method"),
+                                  event.get("route_template"), event.get("authenticated_user_id")))
+        elif event.get("stage") == "http" and "user_id" in event:
+            once(audited, key, event["user_id"])
+    return completed, audited
+
+
+def access_details(row, salt, timed_user, match, audit):
+    responses = row.get("responses", 1)
+    method = row.get("method", "POST")
+    path = row.get("path", "/responses")
+    category = "system" if row["automation"] else row.get("category", "ai")
+    if category not in ("ai", "user", "admin", "system") or responses not in (0, 1):
+        raise ValueError("Invalid ingress classification")
+    if not ROUTE.fullmatch(path) or not re.fullmatch("[A-Z]{1,10}", method):
+        raise ValueError("Invalid ingress route")
+    seconds = row.get("request_s", "")
+    duration = round(float(seconds) * 1000) if re.fullmatch(r"[0-9]{1,10}[.][0-9]{1,3}", seconds) else None
+    uid = None
+    if match:
+        at, status, verb, route, authenticated = match
+        if abs(at - row["_at"]) <= 5 and status == row["status"] and verb == method:
+            if route and ROUTE.fullmatch(route):
+                path = route
+            candidate = authenticated
+            # Older completions lacked an identity. Only corroborate a pre-existing successful timing join.
+            if candidate is None and timed_user and status == 200:
+                candidate = audit
+            if type(candidate) is int and 0 < candidate < 2**63:
+                if timed_user is None or user_tag(salt, candidate) == timed_user:
+                    uid = candidate
+    return uid, (category, responses, method, path, duration)
+
+
+def ingest(db, snapshot, lookup, salt, row, legacy=False, match=None, audit=None):
     cdn = row["cdn"]
     if cdn not in ("dooki", "cloudflare", "direct", "axisnow", "unknown"):
         cdn = "unknown"
@@ -86,23 +160,36 @@ def ingest(db, snapshot, lookup, salt, row, legacy=False):
         edge = ""
     event = hmac.digest(salt, ("source:" + row["ingress_id"]).encode(), hashlib.sha256)
     client = hmac.digest(salt, b"exit:" + ip.packed, hashlib.sha256)[:12] if ip else None
-    user, session, ms, speed, visible, large = timing(snapshot, salt, row)
+    user = session = ms = speed = visible = None
+    large = False
+    if row.get("responses", 1):
+        user, session, ms, speed, visible, large = timing(snapshot, salt, row)
+    uid, details = access_details(row, salt, user, match, audit)
+    if uid is not None:
+        user = user_tag(salt, uid)
     size = row.get("size")
     if size in LARGE or size == ">10MB" or large:
         size = ">10MB"
     elif size not in ("0", "0-1MB", "1-5MB", "5-10MB"):
         size = "unknown"
-    previous = db.execute("""SELECT at,source,user_tag,session_tag,exit_tag,read_ms,kbps,visible_ms
-        FROM sources WHERE event=?""", (event,)).fetchone()
+    previous = db.execute("""SELECT at,source,user_tag,session_tag,exit_tag,read_ms,kbps,visible_ms,
+        host,cdn,status,automation,received,sent,category,responses,method,path FROM sources WHERE event=?""", (event,)).fetchone()
     if previous:
-        current = (row["_at"], source, user, session, client, ms, speed, visible)
+        # Rotation can hide a previous completion during replay. Preserve verified associations.
+        if user is None:
+            user = previous[2]
+        if match is None:
+            details = (*details[:3], previous[-1], details[4])
+        current = (row["_at"], source, user, session, client, ms, speed, visible, host, cdn,
+                   row["status"], row["automation"], row["received"], row["sent"], *details[:3])
         if any(old is not None and old != new for old, new in zip(previous, current)):
             raise ValueError("Source identity or timing regressed")
     db.execute("""INSERT OR REPLACE INTO sources VALUES
-        (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (event, row["_at"], host, cdn, edge, lookup.locate(peer)[0], source, user, session, client,
          *lookup.locate(ip), row["automation"], size,
-         row["status"], ms, speed, visible, row["received"], row["sent"]))
+         row["status"], ms, speed, visible, row["received"], row["sent"], *details))
+    return event, uid
 
 
 def historical_lines(path, since):
@@ -213,7 +300,7 @@ def verify_coverage(db, snapshot, start, end):
     expected = snapshot.execute("""SELECT at,sum(requests) FROM traffic
         WHERE at>=? AND at<? GROUP BY at ORDER BY at""", (start, end))
     actual = db.execute("""SELECT at,count(*) FROM sources
-        WHERE at>=? AND at<? GROUP BY at ORDER BY at""", (start, end))
+        WHERE responses=1 AND at>=? AND at<? GROUP BY at ORDER BY at""", (start, end))
     from itertools import zip_longest
     if any(a != b for a, b in zip_longest(expected, actual)):
         raise ValueError("Incomplete ingress coverage; keeping previous watermark")
@@ -246,6 +333,7 @@ def build_sources(args, tmp):
             since, last, previous = db.execute("SELECT start,until,salt FROM metadata").fetchone()
             if salt != previous or end < last:
                 raise ValueError("Timing snapshot identity or time regressed")
+        migrated = migrate(db, "sources")
         db.execute("CREATE TABLE IF NOT EXISTS live_baseline(since INTEGER)")
         if args.backfill:
             db.execute("DELETE FROM live_baseline")
@@ -261,14 +349,38 @@ def build_sources(args, tmp):
         if end < args.live_since:
             raise ValueError("Awaiting first timing snapshot")
         start = replay_start(args.live_since, last, timing_start)
+        if migrated:
+            start = max(args.live_since, timing_start, last - DAY)
+        completed, audited = app_completions(getattr(args, "app_dir", None), start, end)
+        identities = {}
         logs = args.log.parent.glob(args.log.name + "*")
         rows = records(logs, datetime.fromtimestamp(start, timezone.utc),
                        datetime.fromtimestamp(end, timezone.utc), False, errors)
+        # Reject duplicate edge UUIDs before assigning either request to a user.
+        pending = []
+        keys = Counter()
+        prior = {event for event, in db.execute(
+            "SELECT event FROM sources WHERE responses=0 AND at>=? AND at<?", (start, last))}
         for row in rows:
             if not re.fullmatch("[0-9a-f]{32}", row.get("ingress_id", "")):
                 errors["ingress"] += 1
                 continue
-            ingest(db, snapshot, lookup, salt, row)
+            key = row.get("join_id")
+            if completed.get(key):
+                keys[key] += 1
+                pending.append(row)
+            else:
+                event, _ = ingest(db, snapshot, lookup, salt, row)
+                prior.discard(event)
+        for row in pending:
+            key = row["join_id"]
+            match = completed[key] if keys[key] == 1 else None
+            event, uid = ingest(db, snapshot, lookup, salt, row, match=match, audit=audited.get(key))
+            prior.discard(event)
+            if uid is not None:
+                identities[event] = uid
+        if prior:
+            raise ValueError("Incomplete site log during replay")
         verify_coverage(db, snapshot, start, end)
         if sum(errors.values()) > 5:
             raise ValueError("Excessive source log errors")
@@ -280,9 +392,10 @@ def build_sources(args, tmp):
     tmp.chmod(0o600)
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         os.chown(tmp, owner.st_uid, owner.st_gid)
+    return identities
 
 
-def build_access(args, source, output, path):
+def build_access(args, source, output, path, identities):
     """Build a separate 30-day, permission-gated log from live ingress only."""
     with closing(sqlite3.connect(source.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         since, end, salt, _ = db.execute("SELECT * FROM metadata").fetchone()
@@ -304,6 +417,10 @@ def build_access(args, source, output, path):
             CREATE INDEX IF NOT EXISTS access_time ON entries(at,id);
             CREATE INDEX IF NOT EXISTS access_host ON entries(host,at,id);
         """)
+        migrated = migrate(log, "entries")
+        log.execute("CREATE INDEX IF NOT EXISTS access_ip ON entries(client_ip,at)")
+        log.execute("CREATE INDEX IF NOT EXISTS access_user ON entries(user_id,at) WHERE user_id IS NOT NULL")
+        log.execute("CREATE INDEX IF NOT EXISTS access_category ON entries(category,at)")
         log.execute("CREATE TABLE IF NOT EXISTS main.publication(generation BLOB)")
         log.execute("DELETE FROM main.publication")
         log.execute("INSERT INTO main.publication SELECT generation FROM live.publication")
@@ -311,6 +428,8 @@ def build_access(args, source, output, path):
         if prev and (prev[0] > end or prev[1] != salt):
             raise ValueError("Access log identity or time regressed")
         replay = max(start, prev[0] - 3600) if prev else start
+        if migrated:
+            replay = start
         log.execute("DELETE FROM entries WHERE at<?", (start,))
         errors = Counter()
         rows = records(args.log.parent.glob(args.log.name + "*"),
@@ -342,9 +461,15 @@ def build_access(args, source, output, path):
         # A rotation between scans can hide an existing row from the second pass.
         # Refresh derived fields from the validated source snapshot even in that case.
         log.execute("""UPDATE entries AS e SET
-            (country,province,city,isp,asn,read_ms,visible_ms,size)=
-            (s.country,s.province,s.city,s.isp,s.asn,s.read_ms,s.visible_ms,s.size)
+            (country,province,city,isp,asn,read_ms,visible_ms,size,category,responses,method,path,duration_ms,received,sent)=
+            (s.country,s.province,s.city,s.isp,s.asn,s.read_ms,s.visible_ms,s.size,
+             s.category,s.responses,s.method,s.path,s.duration_ms,s.received,s.sent)
             FROM live.sources AS s WHERE e.event=s.event AND s.at>=? AND s.at<?""", (replay, end))
+        for event, uid in identities.items():
+            if not log.execute("""UPDATE entries SET user_id=? WHERE event=? AND (user_id IS NULL OR user_id=?)
+                    AND EXISTS (SELECT 1 FROM live.sources WHERE event=? AND user_tag=?)""",
+                    (uid, event, uid, event, user_tag(salt, uid))).rowcount:
+                raise ValueError("Private access identity mismatch")
         missing = log.execute("""SELECT 1 FROM live.sources s LEFT JOIN entries e ON s.event=e.event
             WHERE s.at>=? AND s.at<? AND s.source!='historical'
             AND (e.id IS NULL OR (s.source='verified')!=(e.client_ip!='') OR
@@ -369,13 +494,13 @@ def publish(args):
         raise ValueError("Snapshot paths must be distinct")
     with tempfile.TemporaryDirectory(dir=args.output.parent) as staging:
         source = Path(staging) / "sources.sqlite"
-        build_sources(args, source)
+        identities = build_sources(args, source)
         if not args.access_log:
             os.replace(source, args.output)
             return
         with tempfile.TemporaryDirectory(dir=args.access_log.parent) as private:
             log = Path(private) / "access.sqlite"
-            build_access(args, source, args.access_log, log)
+            build_access(args, source, args.access_log, log, identities)
             # Finish validation first. Preserve the previous inode until both
             # renames succeed. Readers also check generation after a hard stop.
             previous = Path(staging) / "previous.sqlite"
@@ -397,6 +522,7 @@ def main():
     parser = argparse.ArgumentParser()
     for name in ("log", "geo", "output", "snapshot", "backfill"):
         parser.add_argument("--" + name, type=Path, required=name != "backfill")
+    parser.add_argument("--app-dir", type=Path)
     parser.add_argument("--access-log", type=Path)
     parser.add_argument("--live-since", type=int, required=True)
     args = parser.parse_args()
