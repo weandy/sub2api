@@ -208,11 +208,12 @@ func (h *GatewayHandler) recordGatewayCyberPolicyIfMarked(
 		quotaPlatform = service.QuotaPlatform(requestCtx, apiKey)
 	}
 
-	var clientRequestID, userAgent, clientIPStr string
+	var clientRequestID, userAgent, clientIPStr, usageIP string
 	if c.Request != nil {
 		clientRequestID, _ = c.Request.Context().Value(ctxkey.ClientRequestID).(string)
 		userAgent = c.GetHeader("User-Agent")
 		clientIPStr = strings.TrimSpace(ip.GetClientIP(c))
+		usageIP = strings.TrimSpace(ip.UsageClientIP(c))
 	}
 	sessionID := service.ExtractClientSessionID(c)
 	upstreamModel := strings.TrimSpace(c.GetString(service.OpsUpstreamModelKey))
@@ -304,7 +305,7 @@ func (h *GatewayHandler) recordGatewayCyberPolicyIfMarked(
 				InboundEndpoint:    inboundEndpoint,
 				UpstreamEndpoint:   upstreamEndpoint,
 				UserAgent:          userAgent,
-				IPAddress:          clientIPStr,
+				IPAddress:          usageIP,
 				SessionID:          sessionID,
 				RequestPayloadHash: requestPayloadHash,
 				APIKeyService:      apiKeySvc,

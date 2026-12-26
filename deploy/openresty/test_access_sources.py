@@ -59,6 +59,9 @@ class AccessSourcesTest(unittest.TestCase):
         self.assertEqual(source_geo.classify("", "CERNET"), "education")
 
     def test_missing_ingress_holds_watermark(self):
+        with self.assertRaises(ValueError):
+            sources.replay_start(1, 1000, 1001)
+        self.assertEqual(sources.replay_start(1, 1500, 1000), 1000)
         self.db.executescript("CREATE TABLE traffic(at,requests); INSERT INTO traffic VALUES(123,1)")
         with self.assertRaises(ValueError):
             sources.verify_coverage(self.db, self.db, 100, 125)
@@ -76,7 +79,7 @@ class AccessSourcesTest(unittest.TestCase):
                         '"response_bytes":55,"request_bytes":100,"request_id":"abc"}\n')
             line = '1.1.1.1 - - [01/Jan/1970:00:02:03 +0000] "POST /responses HTTP/2.0" 200 55 "-" "Codex" "8.8.8.8"\n'
             (log / "access.log.1").write_text(line)
-            (log / "access.log").write_text(line)
+            (log / "access.log").write_text(line.replace("/responses ", "/responses?mode=stream "))
             errors = Counter()
             sources.backfill(self.db, self.db, self.lookup, b"salt", Path(base), 500, errors)
             self.assertEqual(errors["perf"], 1)

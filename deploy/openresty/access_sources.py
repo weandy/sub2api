@@ -149,11 +149,11 @@ def backfill(db, snapshot, lookup, salt, directory, until, errors):
             except (KeyError, ValueError, TypeError, OverflowError):
                 errors["perf"] += 1
         for line in historical_lines(log / "access.log", since):
-            if b'"POST /' not in line or b'responses ' not in line:
+            if b'"POST /' not in line or b"responses" not in line:
                 continue
             try:
                 fields = line.decode(errors="replace").split('"')
-                route = fields[1].split()[1]
+                route = fields[1].split()[1].partition("?")[0]
                 if route not in ROUTES:
                     continue
                 status, sent = map(int, fields[2].split())
@@ -202,6 +202,13 @@ def expire(db, end):
         db.execute(f"DELETE FROM {table} WHERE day<?", (day - days * DAY,))
 
 
+def replay_start(live_since, last, timing_start):
+    if last < timing_start:
+        raise ValueError("Missing timing history before last watermark; restore snapshot or explicitly rebaseline")
+    # Never re-read rows whose timing joins have already expired.
+    return max(live_since, timing_start, last - 3600)
+
+
 def verify_coverage(db, snapshot, start, end):
     expected = snapshot.execute("""SELECT at,sum(requests) FROM traffic
         WHERE at>=? AND at<? GROUP BY at ORDER BY at""", (start, end))
@@ -234,7 +241,7 @@ def publish(args, tmp):
                 raise ValueError("Timing snapshot identity or time regressed")
         if end < args.live_since:
             raise ValueError("Awaiting first timing snapshot")
-        start = max(args.live_since, last - 3600)
+        start = replay_start(args.live_since, last, timing_start)
         logs = args.log.parent.glob(args.log.name + "*")
         rows = records(logs, datetime.fromtimestamp(start, timezone.utc),
                        datetime.fromtimestamp(end, timezone.utc), False, errors)
@@ -243,7 +250,7 @@ def publish(args, tmp):
                 errors["ingress"] += 1
                 continue
             ingest(db, snapshot, lookup, salt, row)
-        verify_coverage(db, snapshot, max(start, timing_start), end)
+        verify_coverage(db, snapshot, start, end)
         if sum(errors.values()) > 5:
             raise ValueError("Excessive source log errors")
         expire(db, end)
