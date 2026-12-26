@@ -272,9 +272,9 @@ def build_sources(args, tmp):
         db.execute("INSERT INTO metadata VALUES(?,?,?,?)",
                    (max(since, end - 60 * DAY), end, salt, sum(errors.values())))
     owner = args.snapshot.stat()
+    tmp.chmod(0o600)
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         os.chown(tmp, owner.st_uid, owner.st_gid)
-    tmp.chmod(0o600)
 
 
 def build_access(args, source, output, path):
@@ -339,9 +339,9 @@ def build_access(args, source, output, path):
             raise ValueError("Missing private access entries")
         log.execute("DELETE FROM main.metadata")
         log.execute("INSERT INTO main.metadata VALUES(?,?,?,?)", (start, end, salt, sum(errors.values())))
+    path.chmod(0o600)
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         os.chown(path, owner.st_uid, owner.st_gid)
-    path.chmod(0o600)
 
 
 def publish(args):
