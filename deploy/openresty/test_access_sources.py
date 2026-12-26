@@ -53,6 +53,38 @@ class AccessSourcesTest(unittest.TestCase):
             self.assertEqual(tuple(self.db.execute("SELECT count(*) FROM " + table).fetchone()[0]
                                    for table in ("sources", "exits", "regions", "daily")), counts)
 
+    def test_access_log_live_only_verified_and_stable_ids(self):
+        import json
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as base:
+            folder = Path(base)
+            args = SimpleNamespace(live_since=120, log=folder / "access.jsonl")
+            private = folder / "private.sqlite"
+            public = folder / "sources.sqlite"
+            self.insert()
+            self.insert(cdn="unknown", ingress_id="b"*32)
+            sources.ingest(self.db, self.db, self.lookup, b"secret",
+                           {**self.row, "ingress_id": "c"*32}, legacy=True)
+            self.db.execute("INSERT INTO metadata VALUES(0,150,?,0)", (b"secret",))
+            self.db.commit()
+            dest = sqlite3.connect(public)
+            self.db.backup(dest)
+            dest.close()
+            args.log.write_text("".join(json.dumps(dict(self.row, timestamp="1970-01-01T00:02:03Z",
+                                                        ingress_id=k*32)) + "\n" for k in "abc"))
+            for _ in range(2):
+                sources.publish_access(args, public, private)
+                log = sqlite3.connect(private)
+                try:
+                    self.assertEqual(log.execute("SELECT id,client_ip FROM entries ORDER BY id").fetchall(),
+                                     [(1, "8.8.8.8"), (2, "")])
+                finally:
+                    log.close()
+            args.log.write_text("")
+            with self.assertRaises(ValueError):
+                sources.publish_access(args, public, folder / "incomplete.sqlite")
+            self.assertFalse((folder / "incomplete.sqlite").exists())
+
     def test_asn_and_classification(self):
         data = source_geo.ASN.pack(b"\x04\x08\x08\x08\0", b"\x04\x08\x08\x08\xff", 15169, b"Test")
         self.assertEqual(source_geo.network(data, b"\x08"*4), (15169, "Test"))

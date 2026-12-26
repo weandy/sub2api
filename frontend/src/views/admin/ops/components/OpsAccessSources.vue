@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { getDiagnostics, type DiagnosticSnapshot, type SourceGroup, type SourceReport } from '@/api/admin/opsDiagnostics'
+import OpsAccessLog from './OpsAccessLog.vue'
 import SourceDistribution from './SourceDistribution.vue'
 
 const props = defineProps<{ initialUser?: string }>()
@@ -14,7 +15,14 @@ const size = ref('')
 const traffic = ref('business')
 const keyword = ref('')
 const sort = ref('requests')
-const verified = ref(false)
+const source = ref('')
+const host = ref('')
+const hosts = ref<string[]>([])
+const showLog = ref(false)
+const ranges = computed(() => showLog.value ? ['1h','6h','24h','7d','30d'] : ['1h','6h','24h','7d','30d','60d'])
+function updateHosts(values: string[]) {
+  hosts.value = [...new Set([...values, host.value].filter(Boolean))].sort()
+}
 const snapshot = ref<DiagnosticSnapshot<SourceReport>>()
 const appliedUser = ref('')
 const busy = ref(false)
@@ -26,6 +34,7 @@ let controller: AbortController | undefined
 let timer: ReturnType<typeof setInterval>
 
 async function load() {
+  if (showLog.value) return
   controller?.abort()
   const id = user.value.trim()
   const current = new AbortController()
@@ -40,9 +49,11 @@ async function load() {
   busy.value = true
   try {
     const params: Record<string, string> = { time_range: range.value }
+    if (host.value) params.host = host.value
     if (id) params.user_id = id
     const result = await getDiagnostics(id ? 'user-sources' : 'sources', params, current.signal)
     if (current.signal.aborted) return
+    updateHosts(result.hosts ?? result.data.groups.map(row => row.host))
     appliedUser.value = id
     snapshot.value = result
   } catch {
@@ -52,11 +63,25 @@ async function load() {
   }
 }
 
+function reload() {
+  controller?.abort()
+  busy.value = false
+  error.value = ''
+  snapshot.value = undefined
+  void load()
+}
+
+function switchView(log: boolean) {
+  if (showLog.value === log) return
+  showLog.value = log
+  if (log && range.value === '60d') range.value = '30d'
+  reload()
+}
+
 function changeRange(value: string) {
   if (range.value === value) return
   range.value = value
-  snapshot.value = undefined
-  void load()
+  reload()
 }
 
 onMounted(() => {
@@ -70,11 +95,11 @@ onUnmounted(() => {
   clearInterval(timer)
 })
 
-const filtered = computed(() => Boolean(keyword.value || verified.value || size.value || traffic.value !== 'business'))
+const filtered = computed(() => Boolean(keyword.value || source.value || size.value || traffic.value !== 'business'))
 function resetFilters() {
   keyword.value = ''
   size.value = ''
-  verified.value = false
+  source.value = ''
   traffic.value = 'business'
 }
 
@@ -82,7 +107,7 @@ const rows = computed(() => {
   const query = keyword.value.toLowerCase().trim()
   return snapshot.value?.data.groups.filter(row =>
     (!size.value || row.size === size.value) &&
-    (!verified.value || row.source === 'verified') &&
+    (!source.value || row.source === source.value) &&
     (traffic.value === 'all' || row.automation === (traffic.value === 'automation')) &&
     [row.host, row.cdn, row.edge, row.country, row.province, row.city, row.isp,
       row.exit, 'AS' + row.asn].join(' ').toLowerCase().includes(query)
@@ -119,7 +144,7 @@ const stats = computed(() => {
   const { n, large, verified, timed, slow, errors } = totals.value
   return [
     { icon: 'chart', tone: 'text-primary-600 dark:text-primary-400', title: t('opsDiagnostics.total'),
-      count: n, detail: t('opsDiagnostics.sources.verifiedCount', { n: number(verified) }) },
+      count: n, detail: t('opsDiagnostics.sources.unknownCount', { n: number(n - verified) }) },
     { icon: 'upload', tone: 'text-blue-600 dark:text-blue-400', title: label('large'),
       count: large, detail: t('opsDiagnostics.sources.share', { value: percent(large, n) }) },
     { icon: 'clock', tone: 'text-amber-600 dark:text-amber-400', title: label('slowCount'),
@@ -144,28 +169,42 @@ function bucket(value: string) {
     <header class="flex flex-wrap items-center justify-between gap-4">
       <div>
         <h1 class="text-xl font-semibold tracking-tight">{{ label('title') }}</h1>
-        <div class="hint mt-1 flex flex-wrap items-center gap-x-2">
+        <div v-if="!showLog" class="hint mt-1 flex flex-wrap items-center gap-x-2">
           <span v-if="snapshot">{{ t('opsDiagnostics.updated', { time: time(snapshot.until) }) }}</span>
           <span v-if="snapshot" aria-hidden="true">·</span>
           {{ t('opsDiagnostics.autoRefresh') }}
         </div>
       </div>
-      <form class="query flex flex-wrap items-center gap-2" @submit.prevent="load">
+      <form class="query flex flex-wrap items-center justify-end gap-2" @submit.prevent="load">
         <div class="segment" role="group" :aria-label="t('opsDiagnostics.range')">
-          <button v-for="r in ['1h','6h','24h','7d','30d','60d']" :key="r" type="button"
+          <button v-for="r in ranges" :key="r" type="button"
             :aria-pressed="range === r" @click="changeRange(r)">{{ r }}</button>
         </div>
-        <label class="relative min-w-0 flex-1">
+        <label v-if="!showLog" class="relative min-w-0 flex-1">
           <Icon name="user" size="sm" class="field-icon" />
           <input v-model="user" class="input !pl-8" inputmode="numeric" :aria-label="t('opsDiagnostics.users')"
             :placeholder="label('optional')" />
         </label>
-        <button class="btn btn-primary !h-9 !gap-1.5 !px-3" :disabled="busy">
+        <button v-if="!showLog" class="btn btn-primary !h-9 !gap-1.5 !px-3" :disabled="busy">
           <Icon :name="busy || !changedUser ? 'refresh' : 'search'" size="sm" :class="{ 'animate-spin': busy }" />
           {{ label(changedUser ? 'query' : 'refresh') }}
         </button>
       </form>
     </header>
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex gap-5">
+        <button v-for="tab in ['analysis','logs']" :key="tab" class="tab" :aria-pressed="showLog === (tab === 'logs')"
+          @click="switchView(tab === 'logs')">{{ label(tab) }}</button>
+      </div>
+      <label class="flex max-w-full items-center gap-2">
+        <span class="shrink-0 text-gray-500 dark:text-dark-300">{{ label('endpoint') }}</span>
+        <select v-model="host" class="input min-w-0" :aria-label="label('endpoint')" @change="reload">
+          <option value="">{{ label('allEndpoints') }}</option>
+          <option v-for="name in hosts" :key="name" :value="name">{{ name }}</option>
+        </select>
+      </label>
+    </div>
+    <OpsAccessLog v-if="showLog" :host="host" :range="range" @hosts="updateHosts" />
     <p v-if="error" class="notice" role="alert">{{ error }}</p>
     <div v-if="busy && !snapshot" class="card p-10 text-center" role="status">{{ t('opsDiagnostics.loading') }}</div>
     <template v-if="snapshot">
@@ -195,11 +234,11 @@ function bucket(value: string) {
           <button class="filter-chip" :aria-pressed="size === '>10MB'" @click="size = size === '>10MB' ? '' : '>10MB'">
             &gt; 10 MB
           </button>
-          <label class="flex cursor-pointer items-center gap-2 whitespace-nowrap">
-            <input v-model="verified" type="checkbox" class="sr-only" />
-            <span aria-hidden="true" class="toggle"></span>
-            {{ label('onlyVerified') }}
-          </label>
+          <select v-model="source" class="input" :aria-label="label('ipSource')">
+            <option value="">{{ label('allOrigins') }}</option>
+            <option value="verified">{{ label('confirmed') }}</option>
+            <option value="unknown">{{ label('unconfirmed') }}</option>
+          </select>
           <button v-if="filtered" class="action" @click="resetFilters">{{ label('reset') }}</button>
         </div>
         <dl class="stats grid grid-cols-2">
@@ -253,7 +292,7 @@ function bucket(value: string) {
               <td>
                 <div class="flex items-center gap-2">
                   <span class="font-medium">{{ [row.country,row.province,row.city].filter(Boolean).join(' · ') || '—' }}</span>
-                  <span class="source" :class="{ verified: row.source === 'verified' }">{{ label(row.source) }}</span>
+                  <span v-if="row.source === 'unknown'" class="source">{{ label('unconfirmed') }}</span>
                 </div>
                 <small>{{ row.isp || '—' }} {{ row.asn ? '· AS' + row.asn : '' }}</small>
                 <small v-if="row.exit" class="font-mono">#{{ row.exit }}</small>
@@ -322,18 +361,14 @@ select.input { @apply w-auto cursor-pointer pr-2; }
 .segment button[aria-pressed=true] { @apply bg-white text-primary-700 shadow-sm dark:bg-dark-700 dark:text-primary-300; }
 .filter-chip { @apply h-9 rounded-lg border px-3 font-medium hover:border-primary-500; }
 .filter-chip[aria-pressed=true] { @apply border-primary-300 bg-primary-50 text-primary-700 dark:border-primary-600 dark:bg-primary-900/40 dark:text-primary-300; }
-.toggle { @apply flex h-5 w-9 shrink-0 items-center rounded-full bg-gray-300 px-0.5 transition-colors dark:bg-dark-600; }
-.toggle::before { content: ''; @apply h-4 w-4 rounded-full bg-white shadow-sm transition-transform; }
-input:checked + .toggle { @apply bg-primary-600; }
-input:checked + .toggle::before { transform: translateX(1rem); }
-input:focus-visible + .toggle { @apply ring-2 ring-primary-500 ring-offset-2; }
+.tab { @apply border-b-2 border-transparent py-2 font-medium text-gray-500 hover:text-primary-700 dark:text-dark-300; }
+.tab[aria-pressed=true] { @apply border-primary-500 text-primary-700 dark:text-primary-300; }
 .stats > div + div { @apply border-l; }
 th, td { @apply border-t px-2 py-3 align-middle; overflow-wrap: anywhere; }
 th { @apply font-medium; }
 th:first-child, td:first-child { @apply pl-5; }
 th:nth-child(n+3), td:nth-child(n+3) { @apply text-right; }
 .source { @apply shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600 dark:bg-dark-700 dark:text-dark-300; }
-.source.verified { @apply bg-primary-50 text-primary-700 dark:bg-primary-900/50 dark:text-primary-300; }
 .expand { @apply grid h-8 w-8 place-items-center rounded-lg text-gray-500 hover:bg-primary-50 hover:text-primary-700 dark:text-dark-300 dark:hover:bg-dark-700; }
 .group-row:hover, .group-row.active, .detail { @apply bg-gray-50/80 dark:bg-dark-900/50; }
 .detail td { @apply border-0 pb-4 pt-1 text-xs text-gray-600 dark:text-dark-300; }
@@ -366,7 +401,7 @@ th:nth-child(n+3), td:nth-child(n+3) { @apply text-right; }
   .filters select { @apply min-w-0 flex-1 px-1 text-[13px]; }
   .filters select:first-of-type { flex-grow: 1.35; }
   .filters .action { @apply justify-self-end text-xs; }
-  .filters label:last-of-type { @apply text-xs; }
+  .filters > select { @apply w-full; }
   .filters .filter-chip { @apply px-2 text-xs; }
   .stats > div { @apply p-3; }
   .stats dt { @apply gap-1 text-xs; }

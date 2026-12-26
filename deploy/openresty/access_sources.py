@@ -239,6 +239,9 @@ def publish(args, tmp):
             since, last, previous = db.execute("SELECT start,until,salt FROM metadata").fetchone()
             if salt != previous or end < last:
                 raise ValueError("Timing snapshot identity or time regressed")
+        if not args.backfill and since < args.live_since:
+            db.execute("DELETE FROM sources WHERE source='historical' OR at<?", (args.live_since,))
+            since = args.live_since
         if end < args.live_since:
             raise ValueError("Awaiting first timing snapshot")
         start = replay_start(args.live_since, last, timing_start)
@@ -263,11 +266,74 @@ def publish(args, tmp):
     os.replace(tmp, args.output)
 
 
+def publish_access(args, source, output):
+    """Build a separate 30-day, permission-gated log from live ingress only."""
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        since, end, salt, _ = db.execute("SELECT * FROM metadata").fetchone()
+    start = max(since, args.live_since, end - 30 * DAY)
+    owner = source.stat()
+    with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as temp:
+        path = Path(temp.name)
+    try:
+        if output.exists():
+            shutil.copyfile(output, path)
+        with closing(sqlite3.connect(path, uri=True)) as log, log:
+            log.execute("PRAGMA secure_delete=ON")
+            log.execute("ATTACH DATABASE ? AS live", (source.as_uri() + "?mode=ro&immutable=1",))
+            log.executescript("""
+                CREATE TABLE IF NOT EXISTS main.metadata(start INTEGER, until INTEGER, salt BLOB, parse_errors INTEGER);
+                CREATE TABLE IF NOT EXISTS entries(
+                    id INTEGER PRIMARY KEY, event BLOB UNIQUE, at INTEGER, host TEXT, cdn TEXT,
+                    client_ip TEXT, country TEXT, province TEXT, city TEXT, isp TEXT, asn INTEGER,
+                    automation INTEGER, size TEXT, status INTEGER, read_ms INTEGER, visible_ms INTEGER);
+                CREATE INDEX IF NOT EXISTS access_time ON entries(at,id);
+                CREATE INDEX IF NOT EXISTS access_host ON entries(host,at,id);
+            """)
+            prev = log.execute("SELECT until,salt FROM main.metadata").fetchone()
+            if prev and (prev[0] > end or prev[1] != salt):
+                raise ValueError("Access log identity or time regressed")
+            replay = max(start, prev[0] - 3600) if prev else start
+            log.execute("DELETE FROM entries WHERE at<?", (start,))
+            errors = Counter()
+            rows = records(args.log.parent.glob(args.log.name + "*"),
+                           datetime.fromtimestamp(replay, timezone.utc),
+                           datetime.fromtimestamp(end, timezone.utc), False, errors)
+            for row in rows:
+                ingress = row.get("ingress_id", "")
+                if not re.fullmatch("[0-9a-f]{32}", ingress):
+                    continue
+                event = hmac.digest(salt, ("source:" + ingress).encode(), "sha256")
+                ip = address(row.get("client_ip"))
+                tag = hmac.digest(salt, b"exit:" + ip.packed, "sha256")[:12] if ip else None
+                # Never promote an unverified header or a mismatched replay to a visitor IP.
+                log.execute("""INSERT INTO entries(event,at,host,cdn,client_ip,country,province,city,
+                    isp,asn,automation,size,status,read_ms,visible_ms)
+                    SELECT event,at,host,cdn,CASE WHEN source='verified' AND exit_tag=? THEN ? ELSE '' END,
+                    country,province,city,isp,asn,automation,size,status,read_ms,visible_ms
+                    FROM live.sources WHERE event=? AND at=? AND source!='historical'
+                    ON CONFLICT(event) DO UPDATE SET read_ms=excluded.read_ms,visible_ms=excluded.visible_ms,
+                    size=excluded.size WHERE entries.client_ip=excluded.client_ip AND entries.at=excluded.at""",
+                    (tag, str(ip) if ip else "", event, row["_at"]))
+            missing = log.execute("""SELECT 1 FROM live.sources s LEFT JOIN entries e ON s.event=e.event
+                WHERE s.at>=? AND s.at<? AND s.source!='historical'
+                AND (e.id IS NULL OR (s.source='verified' AND e.client_ip='')) LIMIT 1""", (replay, end)).fetchone()
+            if missing:
+                raise ValueError("Missing private access entries")
+            log.execute("DELETE FROM main.metadata")
+            log.execute("INSERT INTO main.metadata VALUES(?,?,?,?)", (start, end, salt, sum(errors.values())))
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            os.chown(path, owner.st_uid, owner.st_gid)
+        os.replace(path, output)
+    finally:
+        path.unlink(missing_ok=True)
+
+
 def main():
     import fcntl
     parser = argparse.ArgumentParser()
     for name in ("log", "geo", "output", "snapshot", "backfill"):
         parser.add_argument("--" + name, type=Path, required=name != "backfill")
+    parser.add_argument("--access-log", type=Path)
     parser.add_argument("--live-since", type=int, required=True)
     args = parser.parse_args()
     if not args.log.is_file():
@@ -278,6 +344,8 @@ def main():
             path = Path(temp.name)
         try:
             publish(args, path)
+            if args.access_log:
+                publish_access(args, args.output, args.access_log)
         finally:
             path.unlink(missing_ok=True)
 

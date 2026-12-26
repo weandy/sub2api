@@ -296,6 +296,48 @@ func TestOpsDiagnosticsLifecycle(t *testing.T) {
 	require.Equal(t, int64(1), stages["first_content_flush"]["n"])
 }
 
+func TestPrivateAccessLog(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("DATA_DIR", root)
+	db, err := sql.Open("sqlite", filepath.Join(root, "responses-access.sqlite"))
+	require.NoError(t, err)
+	defer db.Close()
+	_, err = db.Exec(`CREATE TABLE metadata(start,until,salt,parse_errors);
+ INSERT INTO metadata VALUES(0,3600,'salt',0);
+ CREATE TABLE entries(id INTEGER PRIMARY KEY,at,host,cdn,client_ip,country,province,city,isp,asn,automation,size,status,read_ms,visible_ms);
+ WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<51)
+ INSERT INTO entries SELECT n,1200,'api.example','cloudflare','192.0.2.1','CN','GD','SZ','ISP',1,0,'>10MB',200,1100,NULL FROM seq;
+ INSERT INTO entries VALUES(52,1400,'ai.example','dooki','','','','','',0,1,'unknown',499,NULL,NULL);`)
+	require.NoError(t, err)
+	s := &OpsService{}
+	read := func(perm string, f AccessFilter) (*DiagnosticsResult, error) {
+		ctx := adminaccess.WithPrincipal(context.Background(), &adminaccess.Principal{Policy: adminaccess.Policy{GlobalPermissions: []string{perm}}})
+		return s.RequestDiagnostics(ctx, "access-log", time.Unix(0, 0), time.Unix(3600, 0), 0, false, f)
+	}
+	filter := AccessFilter{Host: "api.example", Origin: "cloudflare", Traffic: "business", Size: ">10MB"}
+	_, err = read("ops.diagnostics.sources.read", filter)
+	require.Equal(t, 403, infraerrors.Code(err))
+	const access = "ops.diagnostics.access.read"
+	result, err := read(access, filter)
+	require.NoError(t, err)
+	require.Equal(t, []string{"ai.example", "api.example"}, result.Hosts)
+	page := result.Data.(*accessPage)
+	require.Len(t, page.Entries, 50)
+	require.Equal(t, "192.0.2.1", page.Entries[0].IP)
+	filter.Before = page.Next
+	result, err = read(access, filter)
+	require.NoError(t, err)
+	page = result.Data.(*accessPage)
+	require.Len(t, page.Entries, 1)
+	require.Equal(t, int64(1), page.Entries[0].ID)
+	result, err = read(access, AccessFilter{Origin: "unknown", Traffic: "automation"})
+	require.NoError(t, err)
+	page = result.Data.(*accessPage)
+	require.Len(t, page.Entries, 1)
+	require.Empty(t, page.Entries[0].IP)
+	require.Nil(t, page.Entries[0].ReadMS)
+}
+
 func TestOpsAccessSources(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("DATA_DIR", root)
@@ -321,6 +363,13 @@ func TestOpsAccessSources(t *testing.T) {
 	report := result.Data.(*sourceReport)
 	require.Equal(t, 2, report.Requests)
 	require.Equal(t, 1, report.Switches)
+	_, err = db.Exec("INSERT INTO sources SELECT * FROM sources WHERE at=1200; UPDATE sources SET source='historical',host='old.example' WHERE rowid=4")
+	require.NoError(t, err)
+	one, err := s.RequestDiagnostics(context.Background(), "user-sources", time.Unix(0, 0), time.Unix(3600, 0), 7, false, AccessFilter{Host: "ai.example"})
+	require.NoError(t, err)
+	require.Equal(t, 1, one.Data.(*sourceReport).Requests)
+	require.Zero(t, one.Data.(*sourceReport).Switches)
+	require.Equal(t, []string{"ai.example", "api.example"}, one.Hosts)
 	require.NotEmpty(t, report.Groups[0].Exit)
 	require.NotEqual(t, "SECOND", report.Groups[0].Exit)
 	require.Equal(t, 1, report.Groups[1].Slow)

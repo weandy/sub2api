@@ -20,6 +20,7 @@ import (
 )
 
 type DiagnosticsResult struct {
+	Hosts            []string             `json:"hosts,omitempty"`
 	Observations     []ingressObservation `json:"observations,omitempty"`
 	ObservationStart int64                `json:"observations_since,omitempty"`
 	Start            int64                `json:"start"`
@@ -221,7 +222,7 @@ func (s *uploadTotals) count(status int, m uploadMetrics) {
 	}
 }
 
-func (s *OpsService) RequestDiagnostics(ctx context.Context, view string, start, end time.Time, target int64, relative bool) (*DiagnosticsResult, error) {
+func (s *OpsService) RequestDiagnostics(ctx context.Context, view string, start, end time.Time, target int64, relative bool, filters ...AccessFilter) (*DiagnosticsResult, error) {
 	if err := s.RequireMonitoringEnabled(ctx); err != nil {
 		return nil, err
 	}
@@ -230,6 +231,10 @@ func (s *OpsService) RequestDiagnostics(ctx context.Context, view string, start,
 	if view == "sources" || view == "user-sources" {
 		file = "responses-sources.sqlite"
 		limit = 60 * 24 * time.Hour
+	}
+	if view == "access-log" {
+		file = "responses-access.sqlite"
+		limit = 30 * 24 * time.Hour
 	}
 	if !start.Before(end) || end.Sub(start) > limit {
 		return nil, infraerrors.BadRequest("DIAGNOSTICS_RANGE", "Invalid diagnostics window")
@@ -248,7 +253,7 @@ func (s *OpsService) RequestDiagnostics(ctx context.Context, view string, start,
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	result, err := readDiagnostics(ctx, filepath.Join(dir, file), view, start.Unix(), end.Unix(), target, relative)
+	result, err := readDiagnostics(ctx, filepath.Join(dir, file), view, start.Unix(), end.Unix(), target, relative, filters...)
 	if err != nil {
 		return nil, infraerrors.ServiceUnavailable("DIAGNOSTICS_UNAVAILABLE", "Responses diagnostics snapshot unavailable")
 	}
@@ -257,7 +262,7 @@ func (s *OpsService) RequestDiagnostics(ctx context.Context, view string, start,
 
 // The collector publishes by atomic rename. Use a single connection per view
 // so the salt, counts and samples all come from the same immutable snapshot.
-func readDiagnostics(ctx context.Context, path, view string, start, end, target int64, relative bool) (*DiagnosticsResult, error) {
+func readDiagnostics(ctx context.Context, path, view string, start, end, target int64, relative bool, filters ...AccessFilter) (*DiagnosticsResult, error) {
 	path = filepath.ToSlash(path)
 	if filepath.VolumeName(path) != "" {
 		path = "/" + path
@@ -302,8 +307,20 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 		result.Start, result.End = 0, 0
 	}
 	start, end = result.Start, result.End
-	if view == "sources" || view == "user-sources" {
-		result.Data, err = readAccessSources(ctx, conn, start, end, salt, view, target, restricted)
+	if view == "sources" || view == "user-sources" || view == "access-log" {
+		var filter AccessFilter
+		if len(filters) > 0 {
+			filter = filters[0]
+		}
+		result.Hosts, err = endpointHosts(ctx, conn, view == "access-log")
+		if err != nil {
+			return nil, err
+		}
+		if view == "access-log" {
+			result.Data, err = readAccessLog(ctx, conn, start, end, filter)
+		} else {
+			result.Data, err = readAccessSources(ctx, conn, start, end, salt, view, target, restricted, filter.Host)
+		}
 		return &result, err
 	}
 	if view != "overview" {

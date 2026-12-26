@@ -298,6 +298,7 @@ export default {
       "label": "Read site-wide request timing and failure summaries",
       "category": "Monitoring"
     },
+    "ops_ddiagnostics_daccess_dread": {"label": "Read individual access logs and full visitor IPs (sensitive)", "category": "Monitoring"},
     "ops_ddiagnostics_dsources_dread": {"label": "View traffic origins and network quality (sensitive)", "category": "Monitoring"},
     "ops_ddiagnostics_dexits_dread": {"label": "View individual user network changes (sensitive)", "category": "Monitoring"},
     "ops_ddiagnostics_dedges_dread": {

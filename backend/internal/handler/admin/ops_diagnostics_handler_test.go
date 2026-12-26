@@ -25,6 +25,13 @@ func TestOpsDiagnosticsQuery(t *testing.T) {
 		{"upstreams", "account_id=1&account_id=2", 400},
 		{"users", "user_id=0", 400},
 		{"users", "user_id=123", 503},
+		{"sources", "host=api.example", 503},
+		{"sources", "host=ai.example&host=api.example", 400},
+		{"sources", "host=https://api.example", 400},
+		{"access-log", "user_id=28", 400},
+		{"access-log", "before=-1", 400},
+		{"access-log", "time_range=60d", 400},
+		{"access-log", "origin=unknown&traffic=business&time_range=30d", 503},
 	} {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)

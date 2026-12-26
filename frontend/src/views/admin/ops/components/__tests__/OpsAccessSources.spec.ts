@@ -42,7 +42,7 @@ it('keeps totals, charts and details aligned with the large and verified filters
     size: '>10MB'
   }
   fetchView.mockResolvedValue({ start: 10, end: 100, until: 100, data: { groups: [
-    group, { ...group, cdn: 'cloudflare', source: 'historical', size: '1-5MB', requests: 12 }
+    group, { ...group, cdn: 'cloudflare', source: 'unknown', size: '1-5MB', requests: 12 }
   ] } })
   const wrapper = mount(OpsAccessSources, {
     global: { plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { opsDiagnostics } } })] }
@@ -58,8 +58,47 @@ it('keeps totals, charts and details aligned with the large and verified filters
   await wrapper.get('.filters .action').trigger('click')
   expect(wrapper.find('.detail').exists()).toBe(false)
   expect(wrapper.findAll('tbody')).toHaveLength(2)
-  await wrapper.get('input[type=checkbox]').setValue(true)
+  expect(wrapper.findAll('.source')).toHaveLength(1)
+  expect(wrapper.get('.source').text()).toBe('无法确认')
+  await wrapper.get('select[aria-label="IP 来源"]').setValue('verified')
   expect(wrapper.get('.distribution').text()).not.toContain('Cloudflare')
   expect(wrapper.findAll('tbody')).toHaveLength(1)
+  wrapper.unmount()
+})
+
+it('keeps the selected endpoint when opening raw logs and resets pagination on filter change', async () => {
+  fetchView.mockReset()
+  const hosts = ['ai.example', 'api.example']
+  const sample = { id: 2, at: 100, host: 'ai.example', cdn: 'dooki', client_ip: '192.0.2.2', status: 200 }
+  fetchView.mockImplementation(async (view, params) => {
+    if (view === 'sources') return { hosts, until: 120, data: { groups: [] } }
+    const entries = params.host === 'ai.example'
+      ? [params.before ? { ...sample, id: 1, client_ip: '192.0.2.1' } : sample]
+      : []
+    return { hosts, until: 120, data: { entries, next: params.before ? undefined : 2 } }
+  })
+  const wrapper = mount(OpsAccessSources, {
+    global: { plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { opsDiagnostics } } })] }
+  })
+  await flushPromises()
+  const host = wrapper.get('select[aria-label="API 端点"]')
+  await host.setValue('ai.example')
+  await flushPromises()
+  expect(fetchView).toHaveBeenLastCalledWith('sources', { time_range: '24h', host: 'ai.example' }, expect.anything())
+  await wrapper.findAll('.tab')[1].trigger('click')
+  await flushPromises()
+  expect(fetchView).toHaveBeenLastCalledWith('access-log', {
+    host: 'ai.example', time_range: '24h', traffic: 'business'
+  }, expect.anything())
+  expect(wrapper.text()).toContain('192.0.2.2')
+  await wrapper.findAll('button').find(b => b.text() === '加载更多')!.trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('192.0.2.1')
+  await host.setValue('api.example')
+  await flushPromises()
+  expect(fetchView).toHaveBeenLastCalledWith('access-log', {
+    host: 'api.example', time_range: '24h', traffic: 'business'
+  }, expect.anything())
+  expect(wrapper.text()).not.toContain('192.0.2.')
   wrapper.unmount()
 })

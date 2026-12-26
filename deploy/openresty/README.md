@@ -173,12 +173,12 @@ Session comparisons use successful verified single sends, isolated by instance, 
 
 ## 访问来源诊断
 
-管理员在「运维监控 → 访问来源诊断」查看 Responses 出口地区、网络类型估计、CDN、回源地区、大小分组和收包分位数。查询单个用户时显示该用户独有的出口代号。出口是实际公网访问点，可能属于代理。只比较同一已验证会话内相隔不超过 30 分钟的可信出口，同秒歧义会中止比较。全站和用户级分别使用新权限 ops.diagnostics.sources.read、ops.diagnostics.exits.read，接口为 GET /api/v1/admin/ops/diagnostics/sources 和 /user-sources?user_id=…，支持相对时间 1h、6h、24h、7d、30d、60d。用户级依赖 uploads，限成功且可关联的请求。自动化标识基于 UA，仅用于展示筛选。
+管理员在「运维监控 → 访问日志 → 来源分析」查看 Responses 出口地区、网络类型估计、CDN、回源地区、大小分组和收包分位数。查询单个用户时显示该用户独有的出口代号。出口是实际公网访问点，可能属于代理。只比较同一已验证会话内相隔不超过 30 分钟的可信出口，同秒歧义会中止比较。全站和用户级分别使用新权限 ops.diagnostics.sources.read、ops.diagnostics.exits.read，接口为 GET /api/v1/admin/ops/diagnostics/sources 和 /user-sources?user_id=…，支持相对时间 1h、6h、24h、7d、30d、60d。用户级依赖 uploads，限成功且可关联的请求。自动化标识基于 UA，仅用于展示筛选。
 
 部署时将 diagnostics-http.conf 和 diagnostics-visitor.conf 与原有可信入口规则一起更新，在包含三个 Responses 路径的每个代理 location 覆盖 X-Sub2api-Visitor。Dooki 三条已校验入口规则须用 client_ip 令牌覆盖 X-S2-Client-IP，Cloudflare 从可信节点和专属标记取 CF-Connecting-IP。内部地址头仅由配置中的直连代理配合有效 ingress ID 传入，供用量元数据使用。代理须独占可信地址。日志、密钥与 CDN 标识均按私有文件管理。
 
 1. 按 diagnostics-access.conf 添加独立的 sub2api-sources.jsonl，沿用现有日志目录。预建为 0600。用实际容器名替换 access-sources.logrotate 的占位符，核对站点日志路径及其他轮转器。每天轮转，保留当前及 29 份，延迟一个周期压缩。该策略适用于这里的入口文件，业务用量表按其自身保留策略管理。
 2. 在受限 GEO_DIR 放置 ip2region v3 的 ip2region_v4.xdb、ip2region_v6.xdb 及 IPtoASN 的 ip2asn-combined.tsv.gz（命名 asn.gz），执行 python3 source_geo.py "$GEO_DIR" 建索引。数据源 https://github.com/lionsoul2014/ip2region 和 https://iptoasn.com/ 。更新时先在临时目录验证两种地址族再替换，地址查询全部离线。
-3. 安装 access-sources.service 为 sub2api-access-sources.service。于 /etc/sub2api-sources.env 设置 SOURCE_SCRIPT、SOURCE_LOG、GEO_DIR、TIMING_DB、SOURCE_DB、LIVE_SINCE（生效 Unix 秒）、SITES（站点目录）。输出为应用 DATA_DIR/responses-sources.sqlite。给原快照单元的 Unit 添加 OnSuccess=sub2api-access-sources.service。先检查语法再重载。
-4. 首次发布从现存的两个站点 access.log 和 perf.log 回填。时间、路径、状态和响应字节唯一匹配时才尝试关联，历史地址标为未验证。缺少精确主机时显示所属站点，缺少大小或上传计时则显示未知。回填不改写历史计费。计时水位断档超过可核对窗口或源快照盐改变会停止发布，恢复原快照后重试，避免错误关联。
+3. 安装 access-sources.service 为 sub2api-access-sources.service。于 /etc/sub2api-sources.env 设置 SOURCE_SCRIPT、SOURCE_LOG、GEO_DIR、TIMING_DB、SOURCE_DB、LIVE_SINCE（首次采集 Unix 秒）、ACCESS_LOG_DB（DATA_DIR 下的 responses-access.sqlite）。输出为应用 DATA_DIR/responses-sources.sqlite。给原快照单元的 Unit 添加 OnSuccess=sub2api-access-sources.service。先检查语法再重载。
+4. 线上从 LIVE_SINCE 开始统计。切换时保留首次采集时间，移除 --backfill，发布时清除来源快照中的旧回填记录。独立的逐请求库保留 30 天，权限 0600。只有入口校验成功且地址与脱敏出口一致才展示完整访客 IP。GET /api/v1/admin/ops/diagnostics/access-log 使用独立敏感权限 ops.diagnostics.access.read，支持 origin、traffic、size 和 before 游标，单页 50 条。逐请求日志和两类来源统计都支持 host 精确筛选。计时水位断档超过可核对窗口或源快照盐改变会停止发布，恢复原快照后重试，避免错误关联。
 5. 每轮重读最近一小时，按入口 ID 幂等更新，原子替换快照。按 UTC 整日归档，60 天后将脱敏明细汇总为出口、地区和流量日表，分别保留至 90、180、365 天。daily 为源站 Responses 字节统计，非 CDN 账单。可通过 systemctl status sub2api-access-sources.service 与 metadata 表检查新鲜度、解析错误。停用时先移除 OnSuccess，再恢复原代理配置、CDN Header 规则及应用版本。

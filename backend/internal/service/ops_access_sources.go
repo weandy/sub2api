@@ -51,7 +51,7 @@ type sourceReport struct {
 	Truncated bool           `json:"truncated"`
 }
 
-func readAccessSources(ctx context.Context, conn *sql.Conn, start, end int64, salt []byte, view string, target int64, restricted bool) (*sourceReport, error) {
+func readAccessSources(ctx context.Context, conn *sql.Conn, start, end int64, salt []byte, view string, target int64, restricted bool, host string) (*sourceReport, error) {
 	scoped := view == "user-sources"
 	sessionColumns := "NULL,0"
 	if scoped {
@@ -59,8 +59,12 @@ func readAccessSources(ctx context.Context, conn *sql.Conn, start, end int64, sa
 	}
 	query := `SELECT at,host,cdn,edge,peer_country,source,user_tag IS NOT NULL,exit_tag,
  country,province,city,isp,asn,kind,version,automation,size,status,
- read_ms,kbps,visible_ms,received,sent,` + sessionColumns + ` FROM sources WHERE at>=? AND at<?`
+ read_ms,kbps,visible_ms,received,sent,` + sessionColumns + ` FROM sources WHERE at>=? AND at<? AND source!='historical'`
 	args := []any{start, end}
+	if host != "" {
+		query += " AND host=?"
+		args = append(args, host)
+	}
 	var userKey []byte
 	if scoped {
 		if target <= 0 {

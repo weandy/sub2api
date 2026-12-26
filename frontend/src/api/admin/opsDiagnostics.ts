@@ -88,6 +88,7 @@ export interface UploadOverview {
 }
 
 export interface DiagnosticSnapshot<T> {
+  hosts?: string[]
   observations?: IngressObservation[]
   observations_since?: number
   start: number
@@ -118,7 +119,7 @@ export interface SourceGroup {
   province: string
   city: string
   exit?: string
-  source: 'verified' | 'historical' | 'unknown'
+  source: 'verified' | 'unknown'
   version: number
   isp: string
   asn: number
@@ -144,7 +145,26 @@ export interface SourceReport {
   truncated: boolean
 }
 
+export interface AccessEntry {
+  id: number
+  at: number
+  host: string
+  cdn: string
+  client_ip: string
+  country: string
+  province: string
+  city: string
+  isp: string
+  asn: number
+  automation: boolean
+  size: string
+  status: number
+  read_ms: number | null
+  visible_ms: number | null
+}
+
 export interface Views {
+  'access-log': { entries: AccessEntry[]; next?: number }
   sources: SourceReport
   'user-sources': SourceReport
   overview: UploadOverview

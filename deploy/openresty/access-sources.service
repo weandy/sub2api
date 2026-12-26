@@ -5,7 +5,7 @@ After=sub2api-responses-diagnostics.service
 [Service]
 Type=oneshot
 EnvironmentFile=/etc/sub2api-sources.env
-ExecStart=/usr/bin/python3 -B -E -s ${SOURCE_SCRIPT} --log ${SOURCE_LOG} --geo ${GEO_DIR} --snapshot ${TIMING_DB} --output ${SOURCE_DB} --live-since ${LIVE_SINCE} --backfill ${SITES}
+ExecStart=/usr/bin/python3 -B -E -s ${SOURCE_SCRIPT} --log ${SOURCE_LOG} --geo ${GEO_DIR} --snapshot ${TIMING_DB} --output ${SOURCE_DB} --live-since ${LIVE_SINCE} --access-log ${ACCESS_LOG_DB}
 UMask=0077
 PrivateNetwork=yes
 PrivateTmp=yes
