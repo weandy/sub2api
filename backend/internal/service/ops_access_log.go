@@ -30,7 +30,7 @@ type accessEntry struct {
 	Category   string `json:"category"`
 	Method     string `json:"method"`
 	Path       string `json:"path"`
-	UserID     *int64 `json:"user_id,omitempty"`
+	UserID     *int64 `json:"user_id,omitempty,string"`
 	DurationMS *int64 `json:"duration_ms"`
 	Received   int64  `json:"received"`
 	Sent       int64  `json:"sent"`

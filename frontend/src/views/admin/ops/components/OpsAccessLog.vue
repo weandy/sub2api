@@ -439,7 +439,7 @@ function inspectIp(ip: string) {
   void load()
 }
 
-function inspectUser(userId: number) {
+function inspectUser(userId: string) {
   if (!canViewUsers.value) return
   const id = String(userId)
   if (applied.user_id === id && !applied.ip) {

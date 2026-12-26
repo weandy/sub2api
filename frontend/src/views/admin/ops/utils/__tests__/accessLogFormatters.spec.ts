@@ -55,6 +55,10 @@ describe('accessLogFormatters', () => {
     expect(isValidAsnFilter('AS4134')).toBe(true)
     expect(isValidAsnFilter('4134')).toBe(true)
     expect(isValidAsnFilter('ASabc')).toBe(false)
+    expect(isValidAsnFilter('0')).toBe(false)
+    expect(isValidAsnFilter('AS4294967296')).toBe(false)
+    expect(isValidPathPrefix('/api?secret')).toBe(false)
+    expect(isValidPathPrefix('/' + 'a'.repeat(160))).toBe(false)
   })
 
   it('formats bytes, durations and splits :id path segments safely', () => {

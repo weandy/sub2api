@@ -137,21 +137,29 @@ func TestLogger_AccessIdentityOnlyForAuthenticatedUsers(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			sink := initMiddlewareTestLogger(t)
 			r := gin.New()
-			r.Use(RequestLogger(), Logger())
+			r.Use(RequestLogger(), Logger(), RequestDiagnostics(false, 0, "127.0.0.1"))
 			r.GET("/test/:id", func(c *gin.Context) {
+				if c.GetHeader(ingressHeader) != "" {
+					t.Fatal("ingress header leaked to handler")
+				}
+				c.Header("X-Request-ID", "upstream-id")
 				if method != "anonymous" {
 					c.Set(string(ContextKeyUser), AuthSubject{UserID: 71})
 					c.Set("auth_method", method)
 				}
 				c.Status(http.StatusOK)
 			})
-			r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/test/abc?user_id=999", nil))
+			req := httptest.NewRequest("GET", "/test/abc?user_id=999", nil)
+			req.RemoteAddr = "127.0.0.1:1234"
+			const ingress = "0123456789abcdef0123456789abcdef"
+			req.Header.Set(ingressHeader, ingress)
+			r.ServeHTTP(httptest.NewRecorder(), req)
 			for _, ev := range sink.list() {
 				if ev.Message != "http request completed" {
 					continue
 				}
 				_, linked := ev.Fields["authenticated_user_id"]
-				if ev.Fields["route_template"] != "/test/:id" || linked != (method == "jwt") {
+				if ev.Fields["access_ingress_id"] != ingress || ev.Fields["route_template"] != "/test/:id" || linked != (method == "jwt") {
 					t.Fatal("invalid access identity or template")
 				}
 				return

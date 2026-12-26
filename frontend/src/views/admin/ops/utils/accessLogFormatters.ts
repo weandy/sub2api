@@ -138,7 +138,7 @@ export function isValidPositiveInt64(value: string): boolean {
 
 export function isValidPathPrefix(value: string): boolean {
   const trimmed = value.trim()
-  return trimmed === '' || trimmed.startsWith('/')
+  return trimmed === '' || /^\/[a-zA-Z0-9_./:*-]{0,159}$/.test(trimmed)
 }
 
 export function normalizeStatusFilter(value: string): string {
@@ -156,7 +156,7 @@ export function normalizeAsnFilter(value: string): string {
 
 export function isValidAsnFilter(value: string): boolean {
   const normalized = normalizeAsnFilter(value)
-  return normalized === '' || /^\d+$/.test(normalized)
+  return normalized === '' || (/^\d+$/.test(normalized) && Number(normalized) > 0 && Number(normalized) <= 4294967295)
 }
 
 export function splitPathSegments(path: string): Array<{ text: string; isParam: boolean }> {

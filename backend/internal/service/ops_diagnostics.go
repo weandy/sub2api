@@ -242,6 +242,12 @@ func (s *OpsService) RequestDiagnostics(ctx context.Context, view string, start,
 	if p := adminaccess.RestrictedFromContext(ctx); p != nil && !adminaccess.RouteAllowed(p.Policy, "GET", "/api/v1/admin/ops/diagnostics/"+view) {
 		return nil, infraerrors.Forbidden("DIAGNOSTICS_FORBIDDEN", "Diagnostics permission required")
 	}
+	// Combining per-user exit reports with a raw address list can reveal an association
+	// even without the user_id column (e.g. a single request in the selected window).
+	if p := adminaccess.RestrictedFromContext(ctx); p != nil && view == "user-sources" &&
+		adminaccess.RouteAllowed(p.Policy, "GET", "/api/v1/admin/ops/diagnostics/access-log") && !canReadAccessUsers(ctx) {
+		return nil, infraerrors.Forbidden("DIAGNOSTICS_FORBIDDEN", "Access log user association permission required")
+	}
 	if view == "access-log" && len(filters) != 0 && filters[0].UserID != 0 && !canReadAccessUsers(ctx) {
 		return nil, infraerrors.Forbidden("DIAGNOSTICS_FORBIDDEN", "Access log user association permission required")
 	}

@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from source_geo import Lookup
-from upload_summary import LARGE, ROUTES, once, records
+from upload_summary import LARGE, ROUTES, records
 
 DAY = 86400
 SCHEMA = """
@@ -97,11 +97,16 @@ def user_tag(salt, user):
     return hmac.digest(salt, f"user:{user}".encode(), "sha256")
 
 
-def app_completions(directory, start, end):
-    # Keep raw identities in memory only. Never use client_request_id, forwarded headers or IP joins.
-    completed, audited = {}, {}
+def index_completions(index, directory, start, end):
+    # A private, disposable SQLite database bounds memory even on the first migration.
+    index.executescript("""
+        CREATE TABLE completed(k PRIMARY KEY, at, status, method, route, uid, ambiguous DEFAULT 0);
+        CREATE TABLE audited(k PRIMARY KEY, uid);
+        CREATE TABLE matched(event PRIMARY KEY, uid);
+        CREATE TABLE seen(k PRIMARY KEY, event);
+    """)
     if not directory:
-        return completed, audited
+        return
     events = records(directory.glob("sub2api*.log*"), datetime.fromtimestamp(start - 5, timezone.utc),
                      datetime.fromtimestamp(end + 5, timezone.utc), True, Counter(), include_access=True)
     for event in events:
@@ -109,11 +114,16 @@ def app_completions(directory, start, end):
         if not isinstance(key, str) or not REQUEST_ID.fullmatch(key):
             continue
         if event.get("component") == "http.access" and "completed_at" in event and "errors" not in event:
-            once(completed, key, (event["_at"], event.get("status_code"), event.get("method"),
-                                  event.get("route_template"), event.get("authenticated_user_id")))
+            ingress = event.get("access_ingress_id", "")
+            trusted = isinstance(ingress, str) and re.fullmatch("[0-9a-f]{32}", ingress)
+            # Old UUIDs can only corroborate the existing timed user, never assign a new one.
+            index.execute("""INSERT INTO completed(k,at,status,method,route,uid) VALUES(?,?,?,?,?,?)
+                ON CONFLICT(k) DO UPDATE SET ambiguous=1""",
+                (ingress if trusted else key, event["_at"], event.get("status_code"), event.get("method"),
+                 event.get("route_template"), event.get("authenticated_user_id") if trusted else None))
         elif event.get("stage") == "http" and "user_id" in event:
-            once(audited, key, event["user_id"])
-    return completed, audited
+            index.execute("""INSERT INTO audited VALUES(?,?)
+                ON CONFLICT(k) DO UPDATE SET uid=NULL""", (key, event["user_id"]))
 
 
 def access_details(row, salt, timed_user, match, audit):
@@ -164,6 +174,9 @@ def ingest(db, snapshot, lookup, salt, row, legacy=False, match=None, audit=None
     large = False
     if row.get("responses", 1):
         user, session, ms, speed, visible, large = timing(snapshot, salt, row)
+    if "responses" in row:
+        # Never attribute a new request via the timing feed's upstream response header.
+        user = None
     uid, details = access_details(row, salt, user, match, audit)
     if uid is not None:
         user = user_tag(salt, uid)
@@ -176,6 +189,9 @@ def ingest(db, snapshot, lookup, salt, row, legacy=False, match=None, audit=None
         host,cdn,status,automation,received,sent,category,responses,method,path FROM sources WHERE event=?""", (event,)).fetchone()
     if previous:
         # Rotation can hide a previous completion during replay. Preserve verified associations.
+        if ("responses" in row and match and previous[2] is not None and previous[2] != user):
+            db.execute("INSERT OR IGNORE INTO withheld VALUES(?,?)", (event, row["_at"]))
+            user = uid = None
         if user is None:
             user = previous[2]
         if match is None:
@@ -313,7 +329,7 @@ def remove_history(db, live_since):
         db.execute(f"DELETE FROM {table} WHERE day<?", (live_since,))
 
 
-def build_sources(args, tmp):
+def build_sources(args, tmp, index):
     lookup = Lookup(args.geo)
     if args.output.exists():
         shutil.copyfile(args.output, tmp)
@@ -351,36 +367,44 @@ def build_sources(args, tmp):
         start = replay_start(args.live_since, last, timing_start)
         if migrated:
             start = max(args.live_since, timing_start, last - DAY)
-        completed, audited = app_completions(getattr(args, "app_dir", None), start, end)
-        identities = {}
+        index_completions(index, getattr(args, "app_dir", None), start, end)
+        db.execute("CREATE TABLE IF NOT EXISTS withheld(event BLOB PRIMARY KEY, at INTEGER)")
+        db.execute("DELETE FROM withheld WHERE at<?", (end - 61 * DAY,))
+        db.execute("CREATE TEMP TABLE prior(event BLOB PRIMARY KEY)")
+        db.execute("INSERT INTO prior SELECT event FROM sources WHERE responses=0 AND at>=? AND at<?", (start, last))
         logs = args.log.parent.glob(args.log.name + "*")
         rows = records(logs, datetime.fromtimestamp(start, timezone.utc),
                        datetime.fromtimestamp(end, timezone.utc), False, errors)
-        # Reject duplicate edge UUIDs before assigning either request to a user.
-        pending = []
-        keys = Counter()
-        prior = {event for event, in db.execute(
-            "SELECT event FROM sources WHERE responses=0 AND at>=? AND at<?", (start, last))}
         for row in rows:
-            if not re.fullmatch("[0-9a-f]{32}", row.get("ingress_id", "")):
+            ingress = row.get("ingress_id", "")
+            if not re.fullmatch("[0-9a-f]{32}", ingress):
                 errors["ingress"] += 1
                 continue
-            key = row.get("join_id")
-            if completed.get(key):
-                keys[key] += 1
-                pending.append(row)
+            # Use only the trusted ingress on the new feed, even if an upstream rewrites X-Request-ID.
+            legacy = "responses" not in row
+            key = ingress
+            if legacy and not index.execute("SELECT 1 FROM completed WHERE k=?", (ingress,)).fetchone():
+                key = row.get("join_id")
+            linked = index.execute("""SELECT c.at,c.status,c.method,c.route,c.uid,c.ambiguous,a.uid
+                FROM completed c LEFT JOIN audited a USING(k) WHERE c.k=?""", (key,)).fetchone()
+            match = linked[:5] if linked and not linked[5] else None
+            audit = linked[6] if linked and legacy else None
+            event, uid = ingest(db, snapshot, lookup, salt, row, match=match, audit=audit)
+            db.execute("DELETE FROM prior WHERE event=?", (event,))
+            if not key:
+                continue
+            prior = index.execute("SELECT event FROM seen WHERE k=?", (key,)).fetchone()
+            if prior or (linked and linked[5]):
+                for token in {event, prior[0] if prior else event}:
+                    db.execute("INSERT OR IGNORE INTO withheld VALUES(?,?)", (token, row["_at"]))
             else:
-                event, _ = ingest(db, snapshot, lookup, salt, row)
-                prior.discard(event)
-        for row in pending:
-            key = row["join_id"]
-            match = completed[key] if keys[key] == 1 else None
-            event, uid = ingest(db, snapshot, lookup, salt, row, match=match, audit=audited.get(key))
-            prior.discard(event)
+                index.execute("INSERT INTO seen VALUES(?,?)", (key, event))
             if uid is not None:
-                identities[event] = uid
-        if prior:
+                index.execute("INSERT OR REPLACE INTO matched VALUES(?,?)", (event, uid))
+        if db.execute("SELECT 1 FROM prior LIMIT 1").fetchone():
             raise ValueError("Incomplete site log during replay")
+        # A confirmed collision must stay unlinked after one of the conflicting logs rotates away.
+        db.execute("UPDATE sources SET user_tag=NULL WHERE event IN (SELECT event FROM withheld)")
         verify_coverage(db, snapshot, start, end)
         if sum(errors.values()) > 5:
             raise ValueError("Excessive source log errors")
@@ -392,10 +416,9 @@ def build_sources(args, tmp):
     tmp.chmod(0o600)
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         os.chown(tmp, owner.st_uid, owner.st_gid)
-    return identities
 
 
-def build_access(args, source, output, path, identities):
+def build_access(args, source, output, path, index):
     """Build a separate 30-day, permission-gated log from live ingress only."""
     with closing(sqlite3.connect(source.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         since, end, salt, _ = db.execute("SELECT * FROM metadata").fetchone()
@@ -465,7 +488,10 @@ def build_access(args, source, output, path, identities):
             (s.country,s.province,s.city,s.isp,s.asn,s.read_ms,s.visible_ms,s.size,
              s.category,s.responses,s.method,s.path,s.duration_ms,s.received,s.sent)
             FROM live.sources AS s WHERE e.event=s.event AND s.at>=? AND s.at<?""", (replay, end))
-        for event, uid in identities.items():
+        log.execute("UPDATE entries SET user_id=NULL WHERE event IN (SELECT event FROM live.withheld)")
+        for event, uid in index.execute("SELECT event,uid FROM matched"):
+            if log.execute("SELECT 1 FROM live.withheld WHERE event=?", (event,)).fetchone():
+                continue
             if not log.execute("""UPDATE entries SET user_id=? WHERE event=? AND (user_id IS NULL OR user_id=?)
                     AND EXISTS (SELECT 1 FROM live.sources WHERE event=? AND user_tag=?)""",
                     (uid, event, uid, event, user_tag(salt, uid))).rowcount:
@@ -492,15 +518,15 @@ def publish(args):
         paths.append(args.access_log)
     if len({p.resolve() for p in paths}) != len(paths):
         raise ValueError("Snapshot paths must be distinct")
-    with tempfile.TemporaryDirectory(dir=args.output.parent) as staging:
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as staging, closing(sqlite3.connect("")) as index:
         source = Path(staging) / "sources.sqlite"
-        identities = build_sources(args, source)
+        build_sources(args, source, index)
         if not args.access_log:
             os.replace(source, args.output)
             return
         with tempfile.TemporaryDirectory(dir=args.access_log.parent) as private:
             log = Path(private) / "access.sqlite"
-            build_access(args, source, args.access_log, log, identities)
+            build_access(args, source, args.access_log, log, index)
             # Finish validation first. Preserve the previous inode until both
             # renames succeed. Readers also check generation after a hard stop.
             previous = Path(staging) / "previous.sqlite"

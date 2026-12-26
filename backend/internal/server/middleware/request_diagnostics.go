@@ -38,6 +38,10 @@ func RequestDiagnostics(shape bool, largeRate float64, peer string) gin.HandlerF
 	return func(c *gin.Context) {
 		visitors := c.Request.Header.Values("X-Sub2api-Visitor")
 		c.Request.Header.Del("X-Sub2api-Visitor")
+		ingress := takeIngressID(c.Request, trusted)
+		if ingress != "" {
+			c.Set(ingressHeader, ingress)
+		}
 		if c.Request.Method != http.MethodPost {
 			c.Next()
 			return
@@ -48,7 +52,6 @@ func RequestDiagnostics(shape bool, largeRate float64, peer string) gin.HandlerF
 			c.Next()
 			return
 		}
-		ingress := takeIngressID(c.Request, trusted)
 		if trusted.IsValid() {
 			// A configured ingress owns metadata resolution. Missing or malformed
 			// attribution must not re-enable caller-controlled forwarding headers.

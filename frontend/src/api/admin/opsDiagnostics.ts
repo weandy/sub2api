@@ -163,7 +163,7 @@ export interface AccessEntry {
   automation: boolean
   method?: string
   path?: string
-  user_id?: number | null
+  user_id?: string | null
   size: string
   status: number
   duration_ms?: number | null

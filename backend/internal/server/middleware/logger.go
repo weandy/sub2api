@@ -68,6 +68,9 @@ func Logger() gin.HandlerFunc {
 				zap.Bool(logger.OpsSystemLogSkipField, true),
 			)
 		}
+		if ingress := c.GetString(ingressHeader); ingress != "" {
+			fields = append(fields, zap.String("access_ingress_id", ingress))
+		}
 		// Gin's route template contains placeholders instead of caller-supplied path segments.
 		if route := c.FullPath(); route != "" {
 			fields = append(fields, zap.String("route_template", route))

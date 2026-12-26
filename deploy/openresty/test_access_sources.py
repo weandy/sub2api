@@ -150,7 +150,7 @@ class AccessSourcesTest(unittest.TestCase):
                            request_s="1.234", client_ip="1.1.1.1" if i == 1 else "8.8.8.8")
                 rows.append(row)
                 event = dict(component="http.access", time=stamp, completed_at=stamp, method=row["method"],
-                             request_id=key, path="/private-token", status_code=200,
+                             request_id=key, access_ingress_id=row["ingress_id"], path="/private-token", status_code=200,
                              route_template="/api/v1/admin/users/:id" if i else "/v1/responses",
                              authenticated_user_id=uid)
                 if i == 3:
@@ -163,6 +163,9 @@ class AccessSourcesTest(unittest.TestCase):
                     event["time"] = "1970-01-01T00:02:13+00:00"
                 if i == 9:
                     row["join_id"] = rows[8]["join_id"]
+                    # Two upstream IDs collide. The independent ingress IDs still identify each user.
+                if i == 2:
+                    row["join_id"] = "overwritten-by-upstream"
                 events.append(event)
             args.log.write_text("".join(json.dumps(r) + "\n" for r in rows))
             with gzip.open(folder / "sub2api.log.gz", "wt") as f:
@@ -171,16 +174,28 @@ class AccessSourcesTest(unittest.TestCase):
                 sources.publish(args)
                 with closing(sqlite3.connect(args.access_log)) as log:
                     self.assertEqual(log.execute("SELECT user_id FROM entries ORDER BY id").fetchall(),
-                                     [(7,), (7,), (8,)] + [(None,)] * 7)
+                                     [(7,), (7,), (8,)] + [(None,)] * 5 + [(13,), (14,)])
                     self.assertEqual(log.execute("SELECT count(DISTINCT client_ip) FROM entries WHERE user_id=7").fetchone(), (2,))
-                    self.assertEqual(log.execute("SELECT count(DISTINCT user_id) FROM entries WHERE client_ip='8.8.8.8'").fetchone(), (2,))
+                    self.assertEqual(log.execute("SELECT count(DISTINCT user_id) FROM entries WHERE client_ip='8.8.8.8'").fetchone(), (4,))
                     self.assertEqual(log.execute("SELECT path,category,duration_ms,sent FROM entries WHERE id=5").fetchone(),
                                      ("/api/v1/admin/users/:id", "system", 1234, 4321))
                 with closing(sqlite3.connect(args.output)) as db:
-                    self.assertEqual(db.execute("SELECT count(*),sum(responses),count(user_tag) FROM sources").fetchone(), (10, 1, 3))
+                    self.assertEqual(db.execute("SELECT count(*),sum(responses),count(user_tag) FROM sources").fetchone(), (10, 1, 5))
                 self.assertNotIn(b"private-token", args.output.read_bytes())
                 self.assertNotIn(b"8.8.8.8", args.output.read_bytes())
                 (folder / "sub2api.log.gz").unlink(missing_ok=True)
+
+            # A late duplicate of a previously unique completion invalidates both databases permanently.
+            for replay in ([events[1], dict(events[1], authenticated_user_id=42)], [events[1]]):
+                (folder / "sub2api.log").write_text("".join(json.dumps(e) + "\n" for e in replay))
+                sources.publish(args)
+                with closing(sqlite3.connect(args.access_log)) as log, closing(sqlite3.connect(args.output)) as db:
+                    token, uid = log.execute("SELECT event,user_id FROM entries WHERE id=2").fetchone()
+                    self.assertIsNone(uid)
+                    self.assertIsNone(db.execute("SELECT user_tag FROM sources WHERE event=?", (token,)).fetchone()[0])
+            args.log.write_text("".join(json.dumps(r) + "\n" for r in rows[:-1]))
+            with self.assertRaisesRegex(ValueError, "Incomplete site"):
+                sources.publish(args)
 
     def test_migration_and_legacy_audit(self):
         self.db.executescript("CREATE TABLE entries(id INTEGER PRIMARY KEY, automation); INSERT INTO entries VALUES(7,1)")
