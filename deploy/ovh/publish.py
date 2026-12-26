@@ -12,6 +12,9 @@ import tempfile
 import threading
 import time
 
+import guard
+import runtime
+
 from release import (
     COMPOSE,
     DEPLOY,
@@ -21,6 +24,7 @@ from release import (
     TRANSACTION,
     atomic_write,
     boot_id,
+    check_qa,
     current,
     digest,
     installed,
@@ -50,6 +54,7 @@ def swap(binary, sha, lock):
         ["bash", DEPLOY / "swap.sh", "sub2api", binary, sha, "8080"],
         check=True,
         pass_fds=(lock.fileno(),),
+        env=dict(os.environ, OVH_LOCK_FD=str(lock.fileno())),
     )
 
 
@@ -128,12 +133,22 @@ def restore(folder, staged, old, before, after, lock):
         "Rollback baseline mismatch; transaction retained",
     )
     setcompose(before, observed, old["sha"])
+    runtime.sync_resources(old)
     # A still-draining old worker or a late READY must never certify recovery.
     if installed() != old["binary"] or not serving(old["binary"]):
         swap(prior, old["sha"], lock)
     verify_live(old, before)
     finish(folder, "rolled-back")
     print("Restored", old["sha"])
+
+
+def probes_ok(checks):
+    failures = 0
+    for ok in checks:
+        failures = 0 if ok else failures + 1
+        if failures >= 3:
+            return False
+    return bool(checks)
 
 
 def promote(sha, manual, lock):
@@ -144,12 +159,14 @@ def promote(sha, manual, lock):
     old = manifest(staged["previous"])
     require((MANAGED / old["sha"] / "live").is_file(), "Missing previous live release")
     if not manual:
+        require(
+            not (folder / "expiring").exists() and not (folder / "retired").exists(),
+            "Release retired",
+        )
         initial = COMPOSE.read_bytes()
         verify_live(old, initial)
         verify_artifact(staged)
-        require(
-            "QA PASSED" in (folder / "qa.log").read_text().splitlines(), "QA incomplete"
-        )
+        check_qa(folder, staged)
         prepare_backup(folder, old, initial)
     before, after = baseline(folder, staged, old)
     record = transaction(staged, old, before)
@@ -179,10 +196,14 @@ def promote(sha, manual, lock):
         begin(record, "publish")
         try:
             setcompose(after, before, sha)
+            runtime.sync_resources(staged)
             swap(folder / "sub2api", sha, lock)
             verify_artifact(old)
             require(manifest(old["sha"]) == old, "Rollback metadata changed")
             verify_live(staged, after)
+            stop.set()
+            worker.join()
+            require(probes_ok(checks), "Three consecutive health probes failed")
         except BaseException:
             recover(lock)
             raise
@@ -198,13 +219,15 @@ if __name__ == "__main__":
     os.umask(0o077)
     with (DEPLOY / "ovh-release.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if sys.argv[1:] == ["recover"]:
-            recover(lock)
-        else:
-            require(
-                len(sys.argv) == 3
-                and sys.argv[1] in ("publish", "rollback")
-                and SHA.fullmatch(sys.argv[2]),
-                "Usage: release publish|rollback SHA or release recover",
-            )
-            promote(sys.argv[2], sys.argv[1] == "rollback", lock)
+        with guard.operation() as owner:
+            os.environ["OVH_OPERATION"] = owner
+            if sys.argv[1:] == ["recover"]:
+                recover(lock)
+            else:
+                require(
+                    len(sys.argv) == 3
+                    and sys.argv[1] in ("publish", "rollback")
+                    and SHA.fullmatch(sys.argv[2]),
+                    "Usage: release publish|rollback SHA or release recover",
+                )
+                promote(sys.argv[2], sys.argv[1] == "rollback", lock)

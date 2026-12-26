@@ -6,6 +6,13 @@ binary=$2
 wanted=$3
 port=$4
 [[ $container =~ ^(sub2api|relay41-[a-f0-9]+-app)$ && $wanted =~ ^[a-f0-9]{7,40}$ && $port == 8080 ]]
+here=$(dirname "$(readlink -f "$0")")
+if [[ $container == sub2api ]]; then
+    if [[ -z ${OVH_OPERATION:-} ]]; then
+        exec python3 -B "$here/guard.py" legacy "$@"
+    fi
+    python3 -B "$here/guard.py" verify
+fi
 previous="/app/sub2api.prev-$(date +%m%d%H%M%S)-$(cat /proc/sys/kernel/random/uuid)"
 
 # A PID can be starting or draining. Require one worker and a new healthy
@@ -27,7 +34,7 @@ docker exec "$container" test ! -e "$previous"
 docker cp -q "$binary" "$container:/app/sub2api.new"
 docker exec -u 0 "$container" sh -ec 'chown sub2api:sub2api /app/sub2api.new && chmod 755 /app/sub2api.new'
 version=$(docker exec "$container" /app/sub2api.new --version 2>&1)
-if [[ $version != *"commit: $wanted"* ]]; then
+if ! python3 -B "$here/runtime.py" "$wanted" <<<"$version"; then
     docker exec -u 0 "$container" rm /app/sub2api.new
     exit 1
 fi

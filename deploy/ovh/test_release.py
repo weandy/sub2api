@@ -1,6 +1,8 @@
 """Fault injection for the OVH tools; never run Docker or change real releases."""
 
 import json
+import os
+import time
 from pathlib import Path
 import sys
 import tempfile
@@ -12,11 +14,104 @@ if sys.platform == "win32":
 
 import publish as pub
 import release as rel
+import guard
+import retention
+import runtime
+import ui
 
 A = "764813cba"
 B = "bbbbbbbbb"
 C = "ccccccccc"
 D = "ddddddddd"
+
+
+class SafetyTests(unittest.TestCase):
+    def test_exact_version(self):
+        version = "Sub2API 0.2.32-gpt62 (commit: 764813cba-gpt62, built: 2026-12-26)"
+        runtime.check_version(version, A)
+        for wrong in [
+            version.replace(A, A + "123"),
+            version.replace("0.2.32", "0.2.31"),
+            version.replace("-gpt62", ""),
+        ]:
+            with self.assertRaises(ValueError):
+                runtime.check_version(wrong, A)
+
+    def test_health_threshold(self):
+        self.assertTrue(pub.probes_ok([True, False, False, True, False]))
+        self.assertFalse(pub.probes_ok([True, False, False, False, True]))
+
+    def test_operator_lock(self):
+        with patch.object(guard, "query", return_value=""):
+            with self.assertRaises(RuntimeError):
+                with guard.operation():
+                    self.fail("Busy admin lock allowed")
+        with (
+            patch.object(guard, "query", side_effect=["17", ""]) as query,
+            patch.object(
+                guard, "ROOT", Path(self.enterContext(tempfile.TemporaryDirectory()))
+            ),
+        ):
+            with guard.operation() as owner:
+                self.assertTrue(owner.startswith("ovh-release-"))
+            self.assertIn(owner, query.call_args.args[0])
+
+    def test_test_file_open_check(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root / "binary.test"
+        path.write_bytes(b"\x7fELF")
+        result = Mock(stdout=str(os.getpid()), stderr=str(path) + ":", returncode=0)
+        with patch.object(retention.sp, "run", return_value=result):
+            self.assertTrue(retention.unused(path))
+            result.returncode = 1
+            self.assertFalse(retention.unused(path))
+            result.returncode = 0
+            result.stdout += " 200"
+            self.assertFalse(retention.unused(path))
+            result.stdout = str(os.getpid())
+            result.stderr += "operation failed"
+            self.assertFalse(retention.unused(path))
+
+    def test_ui_commit_graph_and_digests(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / ".vite").mkdir()
+        (root / "index.html").write_text('<script src="/entry.js"></script>')
+        (root / "entry.js").write_text("entry")
+        graph = {
+            "index.html": {"file": "entry.js", "dynamicImports": ["page"]},
+            "page": {"file": "part.js"},
+        }
+        (root / ".vite/manifest.json").write_text(json.dumps(graph))
+
+        def record():
+            (root / "ovh-ui.json").write_text(
+                json.dumps(dict(commit="a" * 40, files=ui.inventory(root)))
+            )
+
+        record()
+        with self.assertRaises(ValueError):
+            ui.validate(root, "a" * 40)
+        (root / "part.js").write_text("page")
+        record()
+        ui.validate(root, "a" * 40)
+        with self.assertRaises(ValueError):
+            ui.validate(root, "b" * 40)
+        (root / "part.js").write_text("stale")
+        with self.assertRaises(ValueError):
+            ui.validate(root, "a" * 40)
+
+    def test_resources_match_before_replacement(self):
+        result = {name: "unexpected" for name in runtime.FILES}
+        with (
+            patch.object(runtime, "live_files", return_value=result),
+            patch.object(runtime.sp, "check_output", return_value=b"wrong"),
+            patch.object(runtime.sp, "run") as install,
+        ):
+            with self.assertRaises(RuntimeError):
+                runtime.sync_resources(
+                    {"resources": {n: "expected" for n in runtime.FILES}, "image": "id"}
+                )
+            install.assert_not_called()
 
 
 class WorkerTests(unittest.TestCase):
@@ -43,6 +138,7 @@ class ReleaseTests(unittest.TestCase):
         self.tags = {}
         self.hashes = {}
         self.removed = []
+        self.enterContext(patch.object(pub.runtime, "sync_resources"))
         self.swap = Mock(side_effect=self.switch)
         for module in (rel, pub):
             for key, value in dict(
@@ -107,7 +203,9 @@ class ReleaseTests(unittest.TestCase):
         self.hashes[image] = rel.digest(binary)
         data = dict(sha=sha, previous=previous, image=image, binary=rel.digest(binary))
         (folder / "manifest.json").write_text(json.dumps(data))
-        (folder / "qa.log").write_text("QA PASSED\n")
+        (folder / "qa.log").write_text(
+            "RELOAD AND RETENTION PASSED\nQA PASSED\nisolated resources removed\n"
+        )
         if when:
             (folder / "live").write_text(str(when))
             if sha != previous:
@@ -123,6 +221,35 @@ class ReleaseTests(unittest.TestCase):
     def activate(self, sha):
         self.compose.write_text(rel.TAG + sha)
         self.switch(self.managed / sha / "sub2api", sha, None)
+
+    def test_qa_evidence(self):
+        folder = self.managed / B
+        data = rel.manifest(B)
+        log = folder / "qa.log"
+        data["qa"] = rel.qa_record(log, data)
+        rel.check_qa(folder, data)
+        with self.assertRaises(RuntimeError):
+            rel.check_qa(folder, dict(data, image="other"))
+        log.write_text("different run\n" + log.read_text())
+        with self.assertRaises(RuntimeError):
+            rel.check_qa(folder, data)
+        log.write_text("QA PASSED\nQA FAILED: phase two\n")
+        with self.assertRaises(RuntimeError):
+            pub.promote(B, False, None)
+
+    def test_candidate_retention(self):
+        self.make(C, A)
+        self.make(D, A)
+        for i, sha in enumerate([B, C, D]):
+            old = time.time() - 4 * 86400 + i
+            os.utime(self.managed / sha, (old, old))
+        rel.cleanup(True)
+        self.assertFalse(self.removed)
+        rel.cleanup()
+        self.assertEqual(self.removed, [rel.manifest(B)["image"]])
+        self.assertTrue((self.managed / B / "expired-candidate").exists())
+        rel.cleanup()
+        self.assertEqual(len(self.removed), 1)
 
     def test_publish_and_rollback(self):
         pub.promote(B, False, None)

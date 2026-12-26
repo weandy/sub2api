@@ -14,6 +14,10 @@ import subprocess as sp
 import tempfile
 import time
 
+import runtime
+import retention
+import guard
+
 HERE = Path(__file__).resolve().parent
 DEPLOY = HERE.parent
 MANAGED = DEPLOY / "managed"
@@ -115,6 +119,31 @@ def manifest(sha, folder=None):
     return data
 
 
+def check_qa(folder, data):
+    log = folder / "qa.log"
+    lines = log.read_text().splitlines()
+    require(
+        lines[-3:]
+        == ["RELOAD AND RETENTION PASSED", "QA PASSED", "isolated resources removed"]
+        and lines.count("QA PASSED") == 1
+        and not any("QA FAILED" in line.upper() for line in lines),
+        "QA incomplete or contradictory",
+    )
+    if "qa" in data or "resources" in data:
+        require(data.get("qa") == qa_record(log, data), "QA evidence mismatch")
+
+
+def qa_record(log, data):
+    return dict(
+        status="passed",
+        sha=data["sha"],
+        binary=data["binary"],
+        image=data["image"],
+        resources=data.get("resources"),
+        log_sha256=digest(log),
+    )
+
+
 def verify_artifact(data):
     sha = data["sha"]
     require(
@@ -170,6 +199,10 @@ def serving(checksum):
 def verify_live(data, compose):
     sha = data["sha"]
     verify_artifact(data)
+    if "resources" in data:
+        require(
+            runtime.live_files() == data["resources"], "Installed resources changed"
+        )
     require(
         manifest(sha) == data
         and current() == sha
@@ -197,12 +230,12 @@ def image_hash(tag):
 
 def finish_stage(pending, sha, adopt):
     data = manifest(sha, pending)
+    check_qa(pending, data)
     tag = TAG + sha
     require(
         data["previous"] == current()
         and (sha == data["previous"]) == adopt
         and digest(pending / "sub2api") == data["binary"]
-        and "QA PASSED" in (pending / "qa.log").read_text().splitlines()
         and image_hash(data["image"]) == data["binary"],
         "Staged build changed or baseline moved",
     )
@@ -233,6 +266,7 @@ def finish_stage(pending, sha, adopt):
 
 def isolate_legacy_orphan(target, data, current_sha, adopt, source):
     # Older releases could have been renamed into place before tagging.
+    check_qa(target, data)
     files = {"manifest.json", "qa.log", "sub2api"}
     sha = data["sha"]
     if adopt:
@@ -251,15 +285,15 @@ def isolate_legacy_orphan(target, data, current_sha, adopt, source):
         data["previous"] == current_sha
         and (sha == current_sha) == adopt
         and {p.name for p in target.iterdir()} == files
-        and digest(target / "sub2api") == data["binary"]
-        and "QA PASSED" in (target / "qa.log").read_text().splitlines(),
+        and digest(target / "sub2api") == data["binary"],
         "Cannot rebuild an unrecognized or published release",
     )
     target.rename(MANAGED / (".untagged-" + data["sha"]))
     sync_dir(MANAGED)
 
 
-def stage(sha, source, adopt):
+def stage(sha, source, adopt, lock=None):
+    inherited = (lock.fileno(),) if lock else ()
     old = current()
     target = MANAGED / sha
     tag = TAG + sha
@@ -275,10 +309,24 @@ def stage(sha, source, adopt):
             run("docker", "image", "rm", candidate)
         print("Resumed", sha)
         return
+    if (target / "retired").is_file() and (target / "expired-candidate").is_file():
+        archived = MANAGED / (".archive-" + sha + "-" + str(time.time_ns()))
+        manifest(sha)
+        require(
+            not (target / "live").exists()
+            and not (target / "rollback").exists()
+            and sha != old
+            and not run("docker", "image", "ls", "-q", tag),
+            "Unexpected retired candidate",
+        )
+        target.rename(archived)
+        sync_dir(MANAGED)
     if target.exists():
         data = manifest(sha)
         require(
-            (data["previous"] == sha) == adopt and not (target / "retired").exists(),
+            (data["previous"] == sha) == adopt
+            and not (target / "retired").exists()
+            and not (target / "expiring").exists(),
             "Invalid existing release",
         )
         if (adopt and image(tag)["Id"] != data["image"]) or (
@@ -289,6 +337,7 @@ def stage(sha, source, adopt):
             isolate_legacy_orphan(target, data, old, adopt, source)
         else:
             verify_artifact(data)
+            check_qa(target, data)
             print("Already verified", sha)
             return
     require((old == sha) == adopt, "Only adopt can repackage the current release")
@@ -297,10 +346,11 @@ def stage(sha, source, adopt):
         require(
             not run("docker", "image", "ls", "-q", tag), "Release tag already exists"
         )
-    runtime = image(BASE)
-    require(runtime["Id"] == BASE_ID, "Unexpected runtime image")
+    base = image(BASE)
+    require(base["Id"] == BASE_ID, "Unexpected runtime image")
     with tempfile.TemporaryDirectory(prefix=".build-", dir=MANAGED) as tmp:
         work = Path(tmp)
+        (work / ".ovh-build").write_text(work.name)
         result = work / "result"
         result.mkdir()
         binary = result / "sub2api"
@@ -314,47 +364,35 @@ def stage(sha, source, adopt):
             sp.run(
                 ["bash", HERE / "build.sh", source, sha, old, DEPLOY / "release.git"],
                 cwd=work,
+                pass_fds=inherited,
                 check=True,
             )
             (work / "sub2api").rename(binary)
         checksum = digest(binary)
         version = sp.check_output([binary, "--version"], stderr=sp.STDOUT, text=True)
+        runtime.check_version(version, sha)
         require(
-            "commit: " + sha in version
-            and run(binary, "-graceful-check") == "sub2api-graceful-v1",
-            "Invalid version or missing graceful reload support",
-        )
-
-        dockerfile = f"FROM {BASE}\nCOPY --chown=sub2api:sub2api sub2api /app/sub2api\n"
-        sp.run(
-            [
-                "docker",
-                "build",
-                "--network=none",
-                "--pull=false",
-                "-q",
-                "-t",
-                candidate,
-                "-f",
-                "-",
-                result,
-            ],
-            input=dockerfile,
-            text=True,
-            check=True,
+            run(binary, "-graceful-check") == "sub2api-graceful-v1",
+            "Missing graceful reload support",
         )
         try:
+            resources = runtime.build(
+                BASE_ID, binary, None if adopt else work / "src", candidate
+            )
             built = image(candidate)
+            require(runtime.compatible(image(BASE_ID), built), "Runtime config changed")
             layers = built["RootFS"]["Layers"]
             require(
-                layers[:-1] == runtime["RootFS"]["Layers"],
+                layers[:-1] == base["RootFS"]["Layers"],
                 "Unexpected additional layers",
             )
             require(image_hash(candidate) == checksum, "Incorrect image executable")
             if adopt:
                 original = image(tag)
                 require(
-                    original["Config"] == built["Config"]
+                    runtime.compatible(original, built)
+                    and runtime.filesystem(original["Id"])
+                    == runtime.filesystem(built["Id"])
                     and original["RootFS"]["Layers"][: len(layers) - 1] == layers[:-1],
                     "Runtime configuration changed",
                 )
@@ -363,13 +401,21 @@ def stage(sha, source, adopt):
                 sp.run(
                     ["python3", "-B", HERE / "qa.py", candidate],
                     stdout=log,
+                    pass_fds=inherited,
                     stderr=sp.STDOUT,
                     check=True,
                 )
-            require("QA PASSED" in report.read_text().splitlines(), "QA incomplete")
             report.rename(result / "qa.log")
             require(current() == old, "Production changed during QA")
-            metadata = dict(sha=sha, previous=old, binary=checksum, image=built["Id"])
+            metadata = dict(
+                sha=sha,
+                previous=old,
+                binary=checksum,
+                image=built["Id"],
+                resources=resources,
+            )
+            metadata["qa"] = qa_record(result / "qa.log", metadata)
+            check_qa(result, metadata)
             if adopt:
                 metadata["original"] = original["Id"]
                 (result / "live").write_text(str(time.time()))
@@ -383,7 +429,7 @@ def stage(sha, source, adopt):
             print("Verified", sha, len(layers), "layers", built["Size"], "bytes")
         finally:
             # Preserve the verified image by tag across failures and retries.
-            if not pending.exists():
+            if not pending.exists() and run("docker", "image", "ls", "-q", candidate):
                 sp.run(["docker", "image", "rm", candidate], stdout=sp.DEVNULL)
 
 
@@ -432,7 +478,8 @@ def cleanup(dry_run=False):
             require(not path.is_symlink(), "Symlink in release history")
             history.append((float((path / "live").read_text()), path.name))
     plan = []
-    for sha in expired(history, live):
+    unused = retention.candidates(MANAGED, keep)
+    for sha in expired(history, live) + unused:
         if sha in keep:
             continue
         record = manifest(sha)
@@ -444,6 +491,8 @@ def cleanup(dry_run=False):
             require(image(tag)["Id"] == record["image"], "Unexpected image ID")
             if run("docker", "ps", "-aq", "--filter", "ancestor=" + tag):
                 continue
+        if sha in unused and files[0].exists():
+            require(digest(files[0]) == record["binary"], "Unrecognized candidate")
         plan.append((record, files))
     print(
         "Verified",
@@ -453,13 +502,28 @@ def cleanup(dry_run=False):
         "retire",
         [x["sha"] for x, _ in plan],
     )
+    print(
+        "Candidate expiry",
+        unused,
+        "local bytes",
+        sum(f.stat().st_size for _, files in plan for f in files if f.exists()),
+    )
     if dry_run:
-        return
+        return live
     for record, files in plan:
         verify_live(data, compose)
         sha = record["sha"]
         tag = TAG + sha
         require(not TRANSACTION.exists() and manifest(sha) == record, "Release changed")
+        path = MANAGED / sha
+        if sha in unused:
+            require(
+                not any(
+                    (path / n).exists() for n in ("live", "rollback", "rolled-back")
+                ),
+                "Candidate became active",
+            )
+            atomic_write(path / "expiring", str(time.time()).encode())
         if run("docker", "image", "ls", "-q", tag):
             require(image(tag)["Id"] == record["image"], "Image tag changed")
             if run("docker", "ps", "-aq", "--filter", "ancestor=" + tag):
@@ -467,9 +531,14 @@ def cleanup(dry_run=False):
             run("docker", "image", "rm", tag)
         for file in files:
             file.unlink(missing_ok=True)
-        path = MANAGED / sha
-        (path / "live").rename(path / "retired")
+        if sha in unused:
+            atomic_write(path / "expired-candidate", b"1")
+            (path / "expiring").rename(path / "retired")
+        else:
+            (path / "live").rename(path / "retired")
+            (path / "retired").touch()
         print("Retired", sha)
+    return live
 
 
 def main():
@@ -486,11 +555,21 @@ def main():
     with (DEPLOY / "ovh-release.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.command == "gc":
-            cleanup(args.dry_run)
+            if args.dry_run:
+                live = cleanup(True)
+                retention.clean_extras(MANAGED, live, True, run, image)
+            else:
+                with guard.operation():
+                    live = cleanup()
+                    retention.clean_extras(MANAGED, live, False, run, image)
         else:
             require(not TRANSACTION.exists(), "Run release recover first")
             require(SHA.fullmatch(args.sha), "Expected nine lower-case hex digits")
-            stage(args.sha, args.source, args.command == "adopt")
+            if args.command == "adopt":
+                with guard.operation():
+                    stage(args.sha, args.source, True, lock)
+            else:
+                stage(args.sha, args.source, False, lock)
 
 
 if __name__ == "__main__":

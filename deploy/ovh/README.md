@@ -2,9 +2,24 @@
 
 线上入口为 `/root/sub2api-dev/deploy/release`。生产版本以 Compose 中的标签、容器内 `/app/sub2api` 的 SHA256 和当前工作进程为准。平滑发布保留容器，`docker ps` 可能仍显示启动时的镜像名。
 
+## 依赖与预检
+
+本地需要 Git、Python 3.11+、Node 和已按锁文件安装的 frontend 依赖。服务器需要 Linux、Python 3.11+、Bash、Git、GNU coreutils、flock、pgrep、fuser、Docker Engine、Compose v2、离线 Go 模块及 /proc 访问权限。发布器通过 sub2api-postgres 内的 psql 与管理后台共用系统操作锁，数据库连接参数由容器提供。切换期间后台更新、回退和重启会收到忙碌响应。主机文件锁覆盖受管发布、构建和清理，生产 swap 只能经持锁的发布入口执行。
+
+先检查下列命令的结果。预演需要本地镜像和健康服务，会启动一次性、无网络的哈希校验容器。
+
+```bash
+cd /root/sub2api-dev/deploy
+python3 -B -m unittest discover -s ovh
+./release gc --dry-run
+systemctl status sub2api-release-gc.timer
+```
+
 ## 构建、发布和回退
 
-在独立输入目录放入以 9 位小写提交号命名的 Git bundle、`ui.tar.gz` 和覆盖两者的 `SHA256SUMS`。bundle 的 HEAD 指向新提交，增量基线须已存在于服务器的 `release.git`。前端包根目录包含 `index.html` 和 `assets/`。按需替换下列变量，发布和回退分别执行。
+本地在目标提交的干净前端工作区运行 `python -B deploy/ovh/ui.py <输入目录>/ui.tar.gz`，输出路径须为空。脚本调用本地 Vite，记录完整提交号、入口、静态和动态依赖以及各文件摘要。在同一次提交执行 `git bundle create <输入目录>/<sha>.bundle HEAD ^<上一版完整提交号>`，再生成 SHA256SUMS。每次重新构建前端先移走旧包。旧的无清单 UI 包需重新打包。
+
+在独立输入目录放入以 9 位小写提交号命名的 Git bundle、`ui.tar.gz` 和覆盖两者的 `SHA256SUMS`。bundle 的 HEAD 指向新提交，增量基线须已存在于服务器的 `release.git`。前端包根目录包含 `index.html`、`assets/`、`.vite/manifest.json` 和 `ovh-ui.json`。按需替换下列变量，发布和回退分别执行。
 
 ```bash
 cd /root/sub2api-dev/deploy
@@ -31,6 +46,13 @@ cat "managed/$sha/qa.log"
 构建在 `managed/.staged-<sha>` 保存已通过 QA 的结果。打标签失败后，重新运行相同 build 或 adopt 命令可继续完成校验。旧工具遗留的无标签未发布目录经核验后移至 `managed/.untagged-<sha>`。
 
 运行 `./release gc --dry-run` 核对线上程序、两级回退依赖和拟退役版本。必需的清单、备份或镜像缺失，或者进程状态无法确定时，GC 停止删除。首次接管的 764813cba 为旧流程边界。
+
+## 校验和故障处理
+
+- 构建从固定镜像创建临时停止容器，将源码的备用定价资源和程序写入单层，再提交候选镜像。校验镜像配置、入口脚本、资源布局与摘要。遇到入口或资源布局变更时，先复核并升级基镜像。adopt 还校验原镜像与候选镜像合并后的文件系统差异。
+- 新版 manifest 内的 qa 记录关联提交、镜像 ID、程序、运行资源及日志摘要。旧版本兼容完整的热切换、QA 和隔离环境清理成功记录。QA 失败时查对应日志，修正后重新构建。若正式标签丢失，先核对 manifest 镜像 ID 与程序摘要。仅在原 ID 仍存在且标签空缺时用 `docker tag <镜像ID> sub2api:v0.2.32-gpt62-<sha>` 恢复，随后执行预演。
+- `live` 表示发布过，`rolled-back` 表示已回退，`retired` 表示产物已退役。当前服务版本取自渲染后的 Compose，并核对工作进程。默认 READY 等待 300 秒，排空预算 600 秒。发布期间每次探针间隔 200 毫秒，连续三次失败会触发恢复。回退遇到错误时保留事务，修正错误后执行 `./release recover`。数据库租约 90 分钟，持有主机锁的恢复命令可接续中断的租约。
+- 每日维护对从未发布的完整候选保留最新两个和最近 72 小时的所有候选。过期后可用同一 SHA 重新构建。未完成的 .staged 目录保留供续办。工具创建并标记的临时构建目录、临时镜像标签和停止的构建容器满 24 小时后可回收。失败和退役 QA 日志保留 30 天。已合入当前版本且已退役的 build 分支可回收。工具只处理本项目资源。Go 缓存和测试产物清理独立报告错误。fuser 必须只识别出检查程序自身持有的描述符，其他情况保留文件。
 
 ## 服务器布局
 

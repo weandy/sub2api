@@ -6,6 +6,7 @@ sha=$2
 old=$3
 seed=$4
 work=$PWD
+here=$(dirname "$(readlink -f "$0")")
 source /root/sub2api-dev/env.sh
 
 cd "$input"
@@ -24,9 +25,7 @@ test -z "$(git -C src status --porcelain)"
 
 dist=src/backend/internal/web/dist
 mkdir -p "$dist"
-tar -xzf "$input/ui.tar.gz" -C "$dist"
-test -s "$dist/index.html"
-grep -rl user-sources "$dist/assets" >/dev/null
+python3 -B "$here/ui.py" "$input/ui.tar.gz" --unpack "$dist" --commit "$(git -C src rev-parse HEAD)"
 python3 -B -m unittest discover -s src/deploy/openresty -p 'test*.py'
 cd src/backend
 export GOPROXY=off CGO_ENABLED=0 GOMEMLIMIT=1800MiB GOMAXPROCS=2
