@@ -127,7 +127,7 @@ func TestVisitorOnlyAffectsUsage(t *testing.T) {
 		router := gin.New()
 		router.Use(RequestDiagnostics(false, 0, "172.17.0.1"))
 		router.POST("/v1/responses", func(c *gin.Context) {
-			if (ip.UsageClientIP(c) == tc.visitor) != tc.trusted || ip.GetClientIP(c) == tc.visitor || c.GetHeader("X-Sub2api-Visitor") != "" {
+			if (!tc.trusted && ip.UsageClientIP(c) != "") || (ip.UsageClientIP(c) == tc.visitor) != tc.trusted || ip.GetClientIP(c) == tc.visitor || c.GetHeader("X-Sub2api-Visitor") != "" {
 				t.Fatalf("unexpected visitor handling: %+v", tc)
 			}
 		})
@@ -135,6 +135,7 @@ func TestVisitorOnlyAffectsUsage(t *testing.T) {
 		req.RemoteAddr = tc.peer
 		req.Header.Set(ingressHeader, strings.Repeat("a", 32))
 		req.Header.Set("X-Sub2api-Visitor", tc.visitor)
+		req.Header.Set("CF-Connecting-IP", "9.9.9.9")
 		router.ServeHTTP(httptest.NewRecorder(), req)
 	}
 }

@@ -17,8 +17,8 @@ func SetUsageVisitor(c *gin.Context, address string) {
 }
 
 func UsageClientIP(c *gin.Context) string {
-	if address := c.GetString(usageVisitorKey); address != "" {
-		return address
+	if address, handled := c.Get(usageVisitorKey); handled {
+		return address.(string)
 	}
 	return GetClientIP(c)
 }

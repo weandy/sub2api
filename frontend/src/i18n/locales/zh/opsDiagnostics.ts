@@ -2,7 +2,7 @@ export default {
   sources: {
     title: '访问来源诊断',
     optional: '留空查询全站',
-    switches: '用户 {id} · 全时段可识别出口切换 {n} 次',
+    switches: '用户 {id} · 全时段同一会话内可信出口切换 {n} 次',
     truncated: '分组超出上限，仅显示最近 1000 组，请缩短时间区间。',
     search: '搜索地区、运营商、ASN、主机或 CDN',
     traffic: '流量类型',

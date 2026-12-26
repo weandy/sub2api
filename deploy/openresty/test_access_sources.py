@@ -1,4 +1,8 @@
+import gzip
 import ipaddress
+import tempfile
+from collections import Counter
+from pathlib import Path
 import sqlite3
 import unittest
 from unittest.mock import Mock
@@ -15,7 +19,7 @@ class AccessSourcesTest(unittest.TestCase):
         self.db.executescript("""
             CREATE TABLE uploads(event_tag,at,user_tag,read_ms,kbps);
             CREATE TABLE lifecycle(event_tag,at,data);
-            CREATE TABLE observations(event_tag,at,large);
+            CREATE TABLE observations(event_tag,at,large,session_tag);
         """)
         self.row = dict(_at=123, host="ai.example", cdn="dooki", peer_ip="1.1.1.1", client_ip="8.8.8.8",
                         ingress_id="a"*32, join_id="request", automation=0, size="1-5MB",
@@ -53,3 +57,28 @@ class AccessSourcesTest(unittest.TestCase):
         data = source_geo.ASN.pack(b"\x04\x08\x08\x08\0", b"\x04\x08\x08\x08\xff", 15169, b"Test")
         self.assertEqual(source_geo.network(data, b"\x08"*4), (15169, "Test"))
         self.assertEqual(source_geo.classify("", "CERNET"), "education")
+
+    def test_missing_ingress_holds_watermark(self):
+        self.db.executescript("CREATE TABLE traffic(at,requests); INSERT INTO traffic VALUES(123,1)")
+        with self.assertRaises(ValueError):
+            sources.verify_coverage(self.db, self.db, 100, 125)
+        self.insert()
+        sources.verify_coverage(self.db, self.db, 100, 125)
+        with self.assertRaises(ValueError):
+            self.insert(client_ip="9.9.9.9")
+
+    def test_rotations_ambiguous_backfill_and_corrupt_lines(self):
+        with tempfile.TemporaryDirectory() as base:
+            log = Path(base) / "ai.shengqian.de/log"
+            log.mkdir(parents=True)
+            with gzip.open(log / "perf.log.2.gz", "wt") as f:
+                f.write('bad line\n{"time":"1970-01-01T00:02:03+00:00","endpoint":"/responses","status":200,'
+                        '"response_bytes":55,"request_bytes":100,"request_id":"abc"}\n')
+            line = '1.1.1.1 - - [01/Jan/1970:00:02:03 +0000] "POST /responses HTTP/2.0" 200 55 "-" "Codex" "8.8.8.8"\n'
+            (log / "access.log.1").write_text(line)
+            (log / "access.log").write_text(line)
+            errors = Counter()
+            sources.backfill(self.db, self.db, self.lookup, b"salt", Path(base), 500, errors)
+            self.assertEqual(errors["perf"], 1)
+            self.assertEqual(self.db.execute("SELECT count(*),count(user_tag),sum(received) FROM sources").fetchone(),
+                             (2, 0, 0))

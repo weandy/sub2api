@@ -307,10 +307,10 @@ func TestOpsAccessSources(t *testing.T) {
 	_, err = db.Exec(`
  CREATE TABLE metadata(start,until,salt,parse_errors);
  INSERT INTO metadata VALUES(0,3600,'salt',0);
- CREATE TABLE sources(at,host,cdn,edge,peer_country,source,user_tag,exit_tag,country,province,city,isp,asn,kind,version,automation,size,status,read_ms,kbps,visible_ms,received,sent);
- INSERT INTO sources VALUES(1200,'api.example','cloudflare','HKG','HK','verified',?1,'FIRST','CN','','','ISP',1,'carrier',4,0,'>10MB',200,31000,420,36000,12000000,78),
- (1400,'ai.example','dooki','','JP','verified',?1,'SECOND','CN','','','ISP',1,'carrier',4,0,'>10MB',200,3000,4000,11000,12000000,78),
- (1500,'ai.example','dooki','','JP','verified',null,'SECOND','CN','','','ISP',1,'carrier',4,0,'>10MB',499,null,null,null,1000000,0);`, mac.Sum(nil))
+ CREATE TABLE sources(at,host,cdn,edge,peer_country,source,user_tag,exit_tag,country,province,city,isp,asn,kind,version,automation,size,status,read_ms,kbps,visible_ms,received,sent,session_tag);
+ INSERT INTO sources VALUES(1200,'api.example','cloudflare','HKG','HK','verified',?1,'FIRST','CN','','','ISP',1,'carrier',4,0,'>10MB',200,31000,420,36000,12000000,78,'same'),
+ (1400,'ai.example','dooki','','JP','verified',?1,'SECOND','CN','','','ISP',1,'carrier',4,0,'>10MB',200,3000,4000,11000,12000000,78,'same'),
+ (1500,'ai.example','dooki','','JP','verified',null,'SECOND','CN','','','ISP',1,'carrier',4,0,'>10MB',499,null,null,null,1000000,0,null);`, mac.Sum(nil))
 	require.NoError(t, err)
 	s := &OpsService{}
 	read := func(ctx context.Context, view string, target int64) (*DiagnosticsResult, error) {
@@ -324,6 +324,16 @@ func TestOpsAccessSources(t *testing.T) {
 	require.NotEmpty(t, report.Groups[0].Exit)
 	require.NotEqual(t, "SECOND", report.Groups[0].Exit)
 	require.Equal(t, 1, report.Groups[1].Slow)
+	_, err = db.Exec("UPDATE sources SET session_tag='independent' WHERE at=1200")
+	require.NoError(t, err)
+	separate, err := read(context.Background(), "user-sources", 7)
+	require.NoError(t, err)
+	require.Zero(t, separate.Data.(*sourceReport).Switches)
+	_, err = db.Exec("UPDATE sources SET session_tag='same', at=1400 WHERE at=1200")
+	require.NoError(t, err)
+	concurrent, err := read(context.Background(), "user-sources", 7)
+	require.NoError(t, err)
+	require.Zero(t, concurrent.Data.(*sourceReport).Switches)
 	key := adminaccess.WithPrincipal(context.Background(), &adminaccess.Principal{Policy: adminaccess.Policy{GlobalPermissions: []string{"ops.diagnostics.sources.read"}}})
 	_, err = read(key, "user-sources", 7)
 	require.Equal(t, 403, infraerrors.Code(err))

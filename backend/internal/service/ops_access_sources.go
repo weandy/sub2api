@@ -52,12 +52,16 @@ type sourceReport struct {
 }
 
 func readAccessSources(ctx context.Context, conn *sql.Conn, start, end int64, salt []byte, view string, target int64, restricted bool) (*sourceReport, error) {
+	scoped := view == "user-sources"
+	sessionColumns := "NULL,0"
+	if scoped {
+		sessionColumns = "session_tag,count(*) OVER (PARTITION BY session_tag,at)"
+	}
 	query := `SELECT at,host,cdn,edge,peer_country,source,user_tag IS NOT NULL,exit_tag,
  country,province,city,isp,asn,kind,version,automation,size,status,
- read_ms,kbps,visible_ms,received,sent FROM sources WHERE at>=? AND at<?`
+ read_ms,kbps,visible_ms,received,sent,` + sessionColumns + ` FROM sources WHERE at>=? AND at<?`
 	args := []any{start, end}
 	var userKey []byte
-	scoped := view == "user-sources"
 	if scoped {
 		if target <= 0 {
 			return nil, errors.New("user ID required")
@@ -75,17 +79,22 @@ func readAccessSources(ctx context.Context, conn *sql.Conn, start, end int64, sa
 	defer rows.Close()
 	result := &sourceReport{Groups: make([]*sourceGroup, 0)}
 	groups := make(map[sourceDimension]*sourceGroup)
-	var previous string
+	type point struct {
+		at   int64
+		exit string
+	}
+	previous := make(map[string]point)
 	for rows.Next() {
 		var d sourceDimension
 		var at, received, sent int64
-		var exit []byte
+		var exit, session []byte
+		var simultaneous int
 		var status int
 		var matched bool
 		var read, speed, visible sql.NullInt64
 		if err := rows.Scan(&at, &d.Host, &d.CDN, &d.Edge, &d.PeerCountry, &d.Source, &matched, &exit,
 			&d.Country, &d.Province, &d.City, &d.ISP, &d.ASN, &d.Kind, &d.Version, &d.Automation, &d.Size,
-			&status, &read, &speed, &visible, &received, &sent); err != nil {
+			&status, &read, &speed, &visible, &received, &sent, &session, &simultaneous); err != nil {
 			return nil, err
 		}
 		result.Requests++
@@ -100,10 +109,17 @@ func readAccessSources(ctx context.Context, conn *sql.Conn, start, end int64, sa
 			alias := hmac.New(sha256.New, userKey)
 			alias.Write(exit)
 			d.Exit = hex.EncodeToString(alias.Sum(nil)[:6])
-			if previous != "" && previous != d.Exit {
-				result.Switches++
+		}
+		if scoped && len(session) > 0 {
+			id := string(session)
+			if simultaneous != 1 || d.Exit == "" || d.Source != "verified" {
+				delete(previous, id)
+			} else {
+				if prev, ok := previous[id]; ok && prev.at-at <= 1800 && prev.exit != d.Exit {
+					result.Switches++
+				}
+				previous[id] = point{at, d.Exit}
 			}
-			previous = d.Exit
 		}
 		group := groups[d]
 		if group == nil {

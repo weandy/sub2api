@@ -1,5 +1,6 @@
 """Publish a local, IP-free network history from a private ingress log and the timing snapshot."""
 import argparse
+import gzip
 import hashlib
 import hmac
 import ipaddress
@@ -22,7 +23,7 @@ SCHEMA = """
 CREATE TABLE metadata(start INTEGER, until INTEGER, salt BLOB, parse_errors INTEGER);
 CREATE TABLE sources(
  event BLOB PRIMARY KEY, at INTEGER, host TEXT, cdn TEXT, edge TEXT, peer_country TEXT,
- source TEXT, user_tag BLOB, exit_tag BLOB, country TEXT, province TEXT, city TEXT,
+ source TEXT, user_tag BLOB, session_tag BLOB, exit_tag BLOB, country TEXT, province TEXT, city TEXT,
  isp TEXT, asn INTEGER, kind TEXT, version INTEGER, automation INTEGER, size TEXT,
  status INTEGER, read_ms INTEGER, kbps INTEGER, visible_ms INTEGER, received INTEGER, sent INTEGER);
 CREATE INDEX source_time ON sources(at);
@@ -49,23 +50,23 @@ def address(value):
 
 def timing(snapshot, salt, row):
     if not row.get("join_id") and row["ingress_id"].startswith("old:"):
-        return None, None, None, None, False
+        return None, None, None, None, None, False
     key = row.get("join_id") or "proxy:" + row["ingress_id"]
     tag = hmac.digest(salt, ("ingress:" + key).encode(), hashlib.sha256)
     args = tag, row["_at"], row["status"]
     data = snapshot.execute("""
-        SELECT u.user_tag,u.read_ms,u.kbps,l.data,o.large
+        SELECT u.user_tag,o.session_tag,u.read_ms,u.kbps,l.data,o.large
         FROM uploads u LEFT JOIN lifecycle l ON u.event_tag=l.event_tag AND u.at=l.at
         LEFT JOIN observations o ON u.event_tag=o.event_tag AND u.at=o.at
         WHERE u.event_tag=? AND u.at=? AND ?=200""", args).fetchone()
     if not data:
-        return None, None, None, None, False
-    user, ms, speed, raw, large = data
+        return None, None, None, None, None, False
+    user, session, ms, speed, raw, large = data
     life = json.loads(raw or "{}")
     visible = life.get("first_visible_output")
     if visible is None:
         visible = min((life[k] for k in ("first_tool", "first_text") if k in life), default=None)
-    return user, ms, speed, visible, bool(large)
+    return user, session, ms, speed, visible, bool(large)
 
 
 def ingest(db, snapshot, lookup, salt, row, legacy=False):
@@ -85,84 +86,101 @@ def ingest(db, snapshot, lookup, salt, row, legacy=False):
         edge = ""
     event = hmac.digest(salt, ("source:" + row["ingress_id"]).encode(), hashlib.sha256)
     client = hmac.digest(salt, b"exit:" + ip.packed, hashlib.sha256)[:12] if ip else None
-    user, ms, speed, visible, large = timing(snapshot, salt, row)
+    user, session, ms, speed, visible, large = timing(snapshot, salt, row)
     size = row.get("size")
-    if size in LARGE or large:
+    if size in LARGE or size == ">10MB" or large:
         size = ">10MB"
     elif size not in ("0", "0-1MB", "1-5MB", "5-10MB"):
         size = "unknown"
+    previous = db.execute("""SELECT at,source,user_tag,session_tag,exit_tag,read_ms,kbps,visible_ms
+        FROM sources WHERE event=?""", (event,)).fetchone()
+    if previous:
+        current = (row["_at"], source, user, session, client, ms, speed, visible)
+        if any(old is not None and old != new for old, new in zip(previous, current)):
+            raise ValueError("Source identity or timing regressed")
     db.execute("""INSERT OR REPLACE INTO sources VALUES
-        (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (event, row["_at"], host, cdn, edge, lookup.locate(peer)[0], source, user, client,
+        (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (event, row["_at"], host, cdn, edge, lookup.locate(peer)[0], source, user, session, client,
          *lookup.locate(ip), row["automation"], size,
          row["status"], ms, speed, visible, row["received"], row["sent"]))
 
 
-def backfill(db, snapshot, lookup, salt, directory, until):
-    # Old main logs lack a request ID. Match only unique, exact pairs within
-    # each vhost. XFF here is historical evidence, never an authenticated IP.
-    for site in ("ai.shengqian.de", "api.shengqian.de"):
-        perf = directory / site / "log/perf.log"
-        if not perf.is_file():
+def historical_lines(path, since):
+    for file in sorted(path.parent.glob(path.name + "*")):
+        if not re.fullmatch(re.escape(path.name) + r"(?:[.-]\d+)?(?:\.gz)?", file.name):
             continue
-        entries = {}
-        with perf.open("rb") as stream:
-            lines = [line for line in stream if line.endswith(b"\n")]
-        for line in lines:
-            p = json.loads(line)
-            at = int(datetime.fromisoformat(p["time"]).timestamp())
-            if not until - 30 * DAY <= at < until or p["endpoint"] not in ROUTES:
-                continue
-            key = (at, p["endpoint"], p["status"], int(p["response_bytes"]))
-            entries[key] = None if key in entries else p
-        matches = {}
-        with perf.with_name("access.log").open("rb") as stream:
-            for line_no, line in enumerate(stream):
-                if b'"POST /' not in line or b'responses ' not in line:
+        if file.stat().st_mtime < since:
+            continue
+        with (gzip.open if file.suffix == ".gz" else open)(file, "rb") as stream:
+            for line in stream:
+                if line.endswith(b"\n"):
+                    yield line
+
+
+def size_label(length):
+    n = str(length)
+    if not n.isdigit():
+        return "unknown"
+    for limit, label in ((0, "0"), (1000000, "0-1MB"), (5000000, "1-5MB"), (10000000, "5-10MB")):
+        if int(n) <= limit:
+            return label
+    return ">10MB"
+
+
+def backfill(db, snapshot, lookup, salt, directory, until, errors):
+    # Keep joins on disk, not in RAM. A collision loses attribution only.
+    since = until - 30 * DAY
+    db.executescript("""
+        CREATE TEMP TABLE perf(site,at,route,status,sent,host,pop,rid,size,received);
+        CREATE TEMP TABLE main(site,at,route,status,sent,peer,ip,automation);
+    """)
+    for site in ("ai.shengqian.de", "api.shengqian.de"):
+        log = directory / site / "log"
+        for line in historical_lines(log / "perf.log", since):
+            try:
+                p = json.loads(line)
+                at = int(datetime.fromisoformat(p["time"]).timestamp())
+                if not since <= at < until or p["endpoint"] not in ROUTES:
                     continue
-                try:
-                    fields = line.decode(errors="replace").split('"')
-                    route = fields[1].split()[1]
-                    if route not in ROUTES:
-                        continue
-                    status, sent = map(int, fields[2].split())
-                    stamp = fields[0].split("[")[1].split("]")[0]
-                    at = int(datetime.strptime(stamp, "%d/%b/%Y:%H:%M:%S %z").timestamp())
-                    key = (at, route, status, sent)
-                    if not until - 30 * DAY <= at < until:
-                        continue
-                    item = fields[0].split()[0], fields[-2], fields[5]
-                    if not entries.get(key):
-                        # Only the site log is known, not the vhost alias or body size.
-                        peer, ip, ua = item
-                        row = dict(_at=at, host=site, cdn="unknown", peer_ip=peer, client_ip=ip,
-                                   join_id="", ingress_id=f"old:{site}:{line_no}", status=status,
-                                   sent=sent, received=0, size="unknown",
-                                   automation=int(ua.lower().split("/")[0] in ("upstream-ops", "sub2api-route-check")))
-                        ingest(db, snapshot, lookup, salt, row, legacy=True)
-                        continue
-                    matches[key] = None if key in matches else item
-                except (ValueError, IndexError):
-                    continue
-        for key, match in matches.items():
-            if not match:
+                db.execute("INSERT INTO perf VALUES (?,?,?,?,?,?,?,?,?,?)",
+                           (site, at, p["endpoint"], int(p["status"]), int(p["response_bytes"]),
+                            str(p.get("host") or site), str(p.get("cf_pop") or ""),
+                            str(p["request_id"]), size_label(p.get("content_length")), int(p["request_bytes"])))
+            except (KeyError, ValueError, TypeError, OverflowError):
+                errors["perf"] += 1
+        for line in historical_lines(log / "access.log", since):
+            if b'"POST /' not in line or b'responses ' not in line:
                 continue
-            peer, ip, ua = match
-            p = entries[key]
-            pop = p.get("cf_pop", "-")
-            n = str(p.get("content_length", ""))
-            size = "unknown"
-            if n.isdigit():
-                size = next((label for limit, label in ((0, "0"), (1000000, "0-1MB"),
-                            (5000000, "1-5MB"), (10000000, "5-10MB")) if int(n) <= limit), ">20MB")
-            row = dict(_at=key[0], host=p.get("host") or perf.parents[1].name,
-                       cdn="cloudflare" if re.fullmatch("[A-Z]{3}", pop) else "unknown",
-                       edge=pop, peer_ip=peer, client_ip=ip, join_id=p["request_id"],
-                       ingress_id=f"old:{site}:{key}", status=key[2], sent=key[3],
-                       size=size,
-                       received=int(p["request_bytes"]),
-                       automation=int(ua.lower().split("/")[0] in ("upstream-ops", "sub2api-route-check")))
-            ingest(db, snapshot, lookup, salt, row, legacy=True)
+            try:
+                fields = line.decode(errors="replace").split('"')
+                route = fields[1].split()[1]
+                if route not in ROUTES:
+                    continue
+                status, sent = map(int, fields[2].split())
+                stamp = fields[0].split("[")[1].split("]")[0]
+                at = int(datetime.strptime(stamp, "%d/%b/%Y:%H:%M:%S %z").timestamp())
+                if since <= at < until:
+                    agent = fields[5].lower().split("/")[0]
+                    db.execute("INSERT INTO main VALUES (?,?,?,?,?,?,?,?)",
+                               (site, at, route, status, sent, fields[0].split()[0], fields[-2],
+                                int(agent in ("upstream-ops", "sub2api-route-check"))))
+            except (ValueError, IndexError):
+                errors["access"] += 1
+    pairs = db.execute("""
+        WITH p AS (SELECT * FROM perf GROUP BY site,at,route,status,sent HAVING count(*)=1),
+        m AS (SELECT rowid AS seq,*,count(*) OVER (PARTITION BY site,at,route,status,sent) n FROM main)
+        SELECT m.seq,m.at,m.site,m.status,m.sent,m.peer,m.ip,m.automation,
+               p.host,p.pop,p.rid,p.size,p.received FROM m LEFT JOIN p
+        ON m.n=1 AND (p.site,p.at,p.route,p.status,p.sent)=(m.site,m.at,m.route,m.status,m.sent)
+    """)
+    for seq, at, site, status, sent, peer, ip, automation, host, pop, rid, size, received in pairs:
+        row = dict(_at=at, host=host or site, status=status, sent=sent, peer_ip=peer, client_ip=ip,
+                   automation=automation, join_id=rid or "", ingress_id=f"old:{seq}", edge=pop,
+                   cdn="cloudflare" if re.fullmatch("[A-Z]{3}", pop or "") else "unknown",
+                   size=size or "unknown", received=received or 0)
+        ingest(db, snapshot, lookup, salt, row, legacy=True)
+    db.execute("DROP TABLE temp.main")
+    db.execute("DROP TABLE temp.perf")
 
 
 def expire(db, end):
@@ -184,17 +202,30 @@ def expire(db, end):
         db.execute(f"DELETE FROM {table} WHERE day<?", (day - days * DAY,))
 
 
+def verify_coverage(db, snapshot, start, end):
+    expected = snapshot.execute("""SELECT at,sum(requests) FROM traffic
+        WHERE at>=? AND at<? GROUP BY at ORDER BY at""", (start, end))
+    actual = db.execute("""SELECT at,count(*) FROM sources
+        WHERE at>=? AND at<? GROUP BY at ORDER BY at""", (start, end))
+    from itertools import zip_longest
+    if any(a != b for a, b in zip_longest(expected, actual)):
+        raise ValueError("Incomplete ingress coverage; keeping previous watermark")
+
+
 def publish(args, tmp):
     lookup = Lookup(args.geo)
     if args.output.exists():
         shutil.copyfile(args.output, tmp)
     with closing(sqlite3.connect(args.snapshot.as_uri() + "?mode=ro&immutable=1", uri=True)) as snapshot, \
             closing(sqlite3.connect(tmp)) as db, db:
-        _, end, salt = snapshot.execute("SELECT start,until,salt FROM metadata").fetchone()
+        db.execute("PRAGMA secure_delete=ON")
+        db.execute("PRAGMA temp_store=FILE")
+        timing_start, end, salt = snapshot.execute("SELECT start,until,salt FROM metadata").fetchone()
+        errors = Counter()
         if not args.output.exists():
             db.executescript(SCHEMA)
             if args.backfill:
-                backfill(db, snapshot, lookup, salt, args.backfill, args.live_since)
+                backfill(db, snapshot, lookup, salt, args.backfill, args.live_since, errors)
             since = db.execute("SELECT min(at) FROM sources").fetchone()[0] or args.live_since
             last = args.live_since
         else:
@@ -203,7 +234,6 @@ def publish(args, tmp):
                 raise ValueError("Timing snapshot identity or time regressed")
         if end < args.live_since:
             raise ValueError("Awaiting first timing snapshot")
-        errors = Counter()
         start = max(args.live_since, last - 3600)
         logs = args.log.parent.glob(args.log.name + "*")
         rows = records(logs, datetime.fromtimestamp(start, timezone.utc),
@@ -213,6 +243,7 @@ def publish(args, tmp):
                 errors["ingress"] += 1
                 continue
             ingest(db, snapshot, lookup, salt, row)
+        verify_coverage(db, snapshot, max(start, timing_start), end)
         if sum(errors.values()) > 5:
             raise ValueError("Excessive source log errors")
         expire(db, end)

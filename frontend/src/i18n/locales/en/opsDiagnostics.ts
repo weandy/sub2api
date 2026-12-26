@@ -2,7 +2,7 @@ export default {
   sources: {
     title: 'Access sources',
     optional: 'Leave blank for all users',
-    switches: 'User {id} · {n} observed exit changes across the window',
+    switches: 'User {id} · {n} verified within-session exit changes across the window',
     truncated: 'Showing the latest 1,000 groups. Narrow the time window for complete coverage.',
     search: 'Search region, provider, ASN, host or CDN',
     traffic: 'Traffic type',

@@ -49,6 +49,11 @@ func RequestDiagnostics(shape bool, largeRate float64, peer string) gin.HandlerF
 			return
 		}
 		ingress := takeIngressID(c.Request, trusted)
+		if trusted.IsValid() {
+			// A configured ingress owns metadata resolution. Missing or malformed
+			// attribution must not re-enable caller-controlled forwarding headers.
+			ip.SetUsageVisitor(c, "")
+		}
 		if ingress != "" && len(visitors) == 1 {
 			addr, err := netip.ParseAddr(visitors[0])
 			addr = addr.Unmap()

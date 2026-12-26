@@ -173,7 +173,7 @@ Session comparisons use successful verified single sends, isolated by instance, 
 
 ## 访问来源诊断
 
-管理员在「运维监控 → 访问来源诊断」查看 Responses 出口地区、网络类型估计、CDN、回源地区、大小分组和收包分位数。查询单个用户时显示该用户独有的出口代号。出口是实际公网访问点，可能属于代理。全站和用户级分别使用新权限 ops.diagnostics.sources.read、ops.diagnostics.exits.read，接口为 GET /api/v1/admin/ops/diagnostics/sources 和 /user-sources?user_id=…，支持相对时间 1h、6h、24h、7d、30d、60d。用户级依赖 uploads，限成功且可关联的请求。自动化标识基于 UA，仅用于展示筛选。
+管理员在「运维监控 → 访问来源诊断」查看 Responses 出口地区、网络类型估计、CDN、回源地区、大小分组和收包分位数。查询单个用户时显示该用户独有的出口代号。出口是实际公网访问点，可能属于代理。只比较同一已验证会话内相隔不超过 30 分钟的可信出口，同秒歧义会中止比较。全站和用户级分别使用新权限 ops.diagnostics.sources.read、ops.diagnostics.exits.read，接口为 GET /api/v1/admin/ops/diagnostics/sources 和 /user-sources?user_id=…，支持相对时间 1h、6h、24h、7d、30d、60d。用户级依赖 uploads，限成功且可关联的请求。自动化标识基于 UA，仅用于展示筛选。
 
 部署时将 diagnostics-http.conf 和 diagnostics-visitor.conf 与原有可信入口规则一起更新，在包含三个 Responses 路径的每个代理 location 覆盖 X-Sub2api-Visitor。Dooki 三条已校验入口规则须用 client_ip 令牌覆盖 X-S2-Client-IP，Cloudflare 从可信节点和专属标记取 CF-Connecting-IP。内部地址头仅由配置中的直连代理配合有效 ingress ID 传入，供用量元数据使用。代理须独占可信地址。日志、密钥与 CDN 标识均按私有文件管理。
 

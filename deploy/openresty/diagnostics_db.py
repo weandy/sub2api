@@ -508,7 +508,8 @@ def carry_history(db, output, start, end, *, rebuild=False):
         if until >= end:
             raise ValueError("snapshot time has not advanced")
         if until <= start:
-            return start, start, secrets.token_bytes(32)
+            # Long-term source history uses this salt for user joins across gaps.
+            return start, start, salt
         since = max(since, start)
         if has_table(old, "listener_tcp"):
             db.executemany("INSERT INTO listener_tcp VALUES (?,?,?,?,?,?,?,?)",

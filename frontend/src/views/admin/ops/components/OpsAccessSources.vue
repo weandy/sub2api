@@ -113,7 +113,10 @@ function metric(row: SourceGroup, name: string, stat: 'p50' | 'p95' = 'p50') {
       <p v-if="busy" role="status">{{ t('opsDiagnostics.loading') }}</p>
       <template v-if="snapshot">
         <p class="text-sm text-gray-500">
-          {{ time(snapshot.start) }} – {{ time(snapshot.end) }} · {{ t('opsDiagnostics.autoRefresh') }}
+          <span v-if="snapshot.outside">{{ t('opsDiagnostics.empty') }}</span>
+          <span v-else-if="snapshot.partial">{{ t('opsDiagnostics.partial', { time: time(snapshot.start) + ' – ' + time(snapshot.end) }) }}</span>
+          <span v-else>{{ time(snapshot.start) }} – {{ time(snapshot.end) }}</span>
+          · {{ t('opsDiagnostics.updated', { time: time(snapshot.until) }) }} · {{ t('opsDiagnostics.autoRefresh') }}
           <span v-if="appliedUser"> · {{ t('opsDiagnostics.sources.switches', { id: appliedUser, n: snapshot.data.switches }) }}</span>
         </p>
         <p v-if="snapshot.data.truncated" class="text-amber-600">{{ label('truncated') }}</p>
