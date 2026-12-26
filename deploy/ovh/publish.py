@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Promote verified releases. Unfinished transactions recover to their baseline."""
 
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -125,19 +126,21 @@ def recover(lock):
 
 
 def rollback_binary(old, staged):
-    try:
-        checksum = installed()
-    except sp.CalledProcessError:
-        # docker exec cannot inspect a stopped or restarting container.
-        # A daemon error or a different project must not trigger replacement.
-        if not run("docker", "ps", "-aq", "--filter", "name=^/sub2api$"):
-            return None
-        state = run("docker", "inspect", "-f", "{{.State.Status}}", "sub2api")
-        require(
-            state in ("exited", "dead", "restarting", "created"),
-            "Cannot verify running container",
-        )
-        return None
+    for attempt in range(3):
+        try:
+            checksum = installed()
+            break
+        except sp.CalledProcessError:
+            if not run("docker", "ps", "-aq", "--filter", "name=^/sub2api$"):
+                return None
+            state = run("docker", "inspect", "-f", "{{.State.Status}}", "sub2api")
+            if state in ("exited", "dead", "restarting", "created"):
+                return None
+            # A restart can finish between exec and inspect. Retry against
+            # the new process, but never accept an unknown running binary.
+            if state != "running" or attempt == 2:
+                raise
+            time.sleep(0.2)
     require(
         checksum in (old["binary"], staged["binary"]), "Unexpected installed binary"
     )
@@ -213,7 +216,10 @@ def restore(folder, staged, old, before, after, lock):
         try:
             runtime.sync_resources(old)
             if installed() != old["binary"] or not serving(old["binary"]):
-                swap(prior, old["sha"], lock)
+                with watch_health() as abort:
+                    swap(prior, old["sha"], lock, abort)
+        except HealthFailure:
+            recreate(old, before, lock)
         except sp.CalledProcessError:
             if rollback_binary(old, staged) is not None and not unhealthy():
                 raise
@@ -273,45 +279,57 @@ def promote(sha, manual, lock):
         restore(folder, staged, old, before, after, lock)
         return
 
+    begin(record, "publish")
+    try:
+        with watch_health() as abort:
+            setcompose(after, before, sha)
+            runtime.sync_resources(staged)
+            require(not abort.exists(), "Three consecutive health probes failed")
+            swap(folder / "sub2api", sha, lock, abort)
+            verify_artifact(old)
+            require(manifest(old["sha"]) == old, "Rollback metadata changed")
+            verify_live(staged, after)
+    except BaseException:
+        recover(lock)
+        raise
+    finish(folder, "live")
+    print("Published", sha)
+
+
+class HealthFailure(RuntimeError):
+    pass
+
+
+@contextmanager
+def watch_health():
     checks = []
     stop = threading.Event()
 
     def monitor(abort):
-        while not stop.is_set():
+        while True:
             checks.append(bool(boot_id()))
             if not probes_ok(checks[-3:]):
                 abort.touch()
                 return
-            stop.wait(0.2)
+            if stop.wait(0.2):
+                return
 
     with tempfile.TemporaryDirectory(prefix="ovh-probe-") as tmp:
         abort = Path(tmp) / "abort"
         worker = threading.Thread(target=monitor, args=(abort,), daemon=True)
         worker.start()
         try:
-            begin(record, "publish")
-            try:
-                setcompose(after, before, sha)
-                runtime.sync_resources(staged)
-                require(not abort.exists(), "Three consecutive health probes failed")
-                swap(folder / "sub2api", sha, lock, abort)
-                verify_artifact(old)
-                require(manifest(old["sha"]) == old, "Rollback metadata changed")
-                verify_live(staged, after)
-                stop.set()
-                worker.join()
-                require(probes_ok(checks), "Three consecutive health probes failed")
-            except BaseException:
-                stop.set()
-                worker.join()
-                recover(lock)
-                raise
-            finish(folder, "live")
-            print("Published", sha)
+            yield abort
+        except sp.CalledProcessError as exc:
+            if abort.exists():
+                raise HealthFailure("Health probes interrupted swap") from exc
+            raise
         finally:
             stop.set()
             worker.join()
             print("probes", len(checks), "unsuccessful", checks.count(False))
+        if not probes_ok(checks):
+            raise HealthFailure("Three consecutive health probes failed")
 
 
 if __name__ == "__main__":

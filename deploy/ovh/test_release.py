@@ -536,11 +536,46 @@ class ReleaseTests(unittest.TestCase):
             raise pub.sp.CalledProcessError(1, "swap")
 
         self.swap.side_effect = blocked
-        with patch.object(pub, "boot_id", side_effect=[None, None, None, "healthy"]):
-            with self.assertRaises(pub.sp.CalledProcessError):
+        with patch.object(pub, "boot_id", side_effect=[None, None, None, "healthy", "healthy"]):
+            with self.assertRaises(pub.HealthFailure):
                 pub.promote(B, False, None)
         self.assertEqual(rel.current(), A)
         self.assertFalse(self.journal.exists())
+
+    def test_restart_between_exec_and_inspect(self):
+        old = rel.manifest(A)
+        staged = rel.manifest(B)
+        with (
+            patch.object(
+                pub,
+                "installed",
+                side_effect=[pub.sp.CalledProcessError(1, "docker"), old["binary"]],
+            ),
+            patch.object(pub, "run", side_effect=["id", "running"]),
+        ):
+            self.assertEqual(pub.rollback_binary(old, staged), old["binary"])
+
+    def test_recovery_swap_interrupted_by_health_failure(self):
+        pub.promote(B, False, None)
+
+        def blocked(binary, sha, lock, abort):
+            end = time.monotonic() + 3
+            while not abort.exists() and time.monotonic() < end:
+                time.sleep(0.02)
+            self.assertTrue(abort.exists())
+            raise pub.sp.CalledProcessError(1, "swap")
+
+        self.swap.side_effect = blocked
+        with (
+            patch.object(pub, "boot_id", side_effect=["healthy", None, None, None]),
+            patch.object(
+                pub, "recreate", side_effect=lambda *_: self.activate(A)
+            ) as cold,
+        ):
+            pub.promote(B, True, None)
+            cold.assert_called_once()
+        self.assertFalse(self.journal.exists())
+        self.assertEqual(rel.current(), A)
 
     def test_gc_with_unexpected_workers(self):
         self.history()
