@@ -5,8 +5,27 @@ import (
 	"strings"
 )
 
-// Workload contains only constant labels, never the original model or usage.
+type accountAdmission struct {
+	account       int64
+	active, limit int
+}
+
+// AccountSlot records occupancy at the atomic grant, including this request.
+// Never publish the account identifier or use a different account's grant.
+func (d *Trace) AccountSlot(account int64, active, limit int) {
+	if d == nil || account <= 0 || active <= 0 || limit <= 0 {
+		return
+	}
+	d.mu.Lock()
+	d.admission = accountAdmission{account, active, limit}
+	d.mu.Unlock()
+}
+
+// Workload uses allowlisted labels and numeric measurements only.
 type Workload struct {
+	UncachedTokens  *int   `json:"uncached_tokens,omitempty"`
+	AccountActive   int    `json:"account_active,omitempty"`
+	AccountLimit    int    `json:"account_limit,omitempty"`
 	Model           string `json:"model"`
 	RequestedEffort string `json:"requested_effort"`
 	Effort          string `json:"effort"`
@@ -102,14 +121,19 @@ func (d *Trace) Workload(accountID int64, model string, requested, effective, se
 	if len(responseModel) == 1 && responseModel[0] != "" {
 		d.responseModel = maphash.String(observationSeed, responseModel[0])
 	}
-	if read >= 0 && read <= input && input > 0 {
-		d.cache = new(int(float64(read) / float64(input) * 10000))
-	}
 	d.report.Workload = &Workload{
 		Model: label(model, "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol",
 			"gpt-6-sol", "gpt-6-luna", "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.5-pro",
 			"gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex", "gpt-5.3-codex-spark", "gpt-5.2", "gpt-5.2-codex", "codex-auto-review"),
 		RequestedEffort: effort(requested), Effort: effort(effective), Tier: tier(sent), ObservedTier: tier(&observed), Stream: stream,
 		Input: tokens(input), Output: tokens(output), Read: tokens(read), Creation: tokens(creation), Ratio: cacheRatio(input, read),
+	}
+	if read >= 0 && read <= input && input > 0 {
+		d.cache = new(int(float64(read) / float64(input) * 10000))
+		d.report.Workload.UncachedTokens = new(input - read)
+	}
+	if d.admission.account == accountID {
+		d.report.Workload.AccountActive = d.admission.active
+		d.report.Workload.AccountLimit = d.admission.limit
 	}
 }

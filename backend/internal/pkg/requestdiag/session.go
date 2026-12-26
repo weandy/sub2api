@@ -45,6 +45,7 @@ func repeatedBytes(previous, current []itemKey) int {
 }
 
 type SessionObservation struct {
+	PreviousWaitMS       *int64 `json:"previous_wait_ms,omitempty"`
 	ResponseModelChanged *bool  `json:"response_model_changed,omitempty"`
 	Tag                  string `json:"tag"`
 	Bytes                int    `json:"bytes"`
@@ -61,6 +62,9 @@ type SessionObservation struct {
 }
 
 type sessionPoint struct {
+	wait          *int64
+	effort, tier  string
+	stream        bool
 	responseModel uint64
 	tag           string
 	finished      time.Time
@@ -100,7 +104,8 @@ func (d *Trace) observeSession(account int64) {
 	default:
 		return
 	}
-	cur := sessionPoint{tag: d.session, responseModel: d.responseModel, size: d.decoded, sample: d.sample, cache: d.cache,
+	cur := sessionPoint{wait: r.Attempts[0].WaitByteMS, effort: r.Workload.Effort, tier: r.Workload.Tier, stream: r.Workload.Stream,
+		tag: d.session, responseModel: d.responseModel, size: d.decoded, sample: d.sample, cache: d.cache,
 		account: account, model: d.model, route: r.Attempts[0].route}
 	o := &SessionObservation{Tag: cur.tag, Bytes: cur.size, Cache: cur.cache}
 	r.Session = o
@@ -131,6 +136,10 @@ func (d *Trace) observeSession(account int64) {
 	}
 	o.RouteChanged = new(prev.route != cur.route)
 	o.PreviousCache = prev.cache
+	if cur.wait != nil && prev.account == cur.account && prev.model == cur.model && prev.route == cur.route &&
+		prev.responseModel == cur.responseModel && prev.effort == cur.effort && prev.tier == cur.tier && prev.stream == cur.stream {
+		o.PreviousWaitMS = prev.wait
+	}
 	if prev.sample != nil && cur.sample != nil {
 		o.ToolsChanged = new(prev.sample.tools != cur.sample.tools)
 		o.ToolDelta = new(cur.sample.toolBytes - prev.sample.toolBytes)

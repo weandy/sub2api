@@ -7,6 +7,37 @@ import (
 	"testing"
 )
 
+func TestSessionObservationContinuous(t *testing.T) {
+	body := []byte(`{"input":[{"type":"function_call_output","output":"private"}]}`)
+	turn := func(ms int64, effort string, original bool) *SessionObservation {
+		_, d := Begin(context.Background(), "identity", true, .5)
+		d.draw = .99
+		d.Decoded(len(body))
+		d.ObserveShape(body, original)
+		d.ObserveSessionInput(body, original)
+		if d.report.Shape != nil || d.report.Structure != nil {
+			t.Fatal("unexpected shape")
+		}
+		d.TagSession(1, 42, t.Name())
+		d.ScopeKey(1)
+		d.report.Sends = 1
+		d.report.Attempts = []Attempt{{accountID: 9, Status: 200, Connections: 1, WaitHeaderMS: &ms, WaitByteMS: &ms}}
+		d.report.Quality.Terminal = "completed"
+		d.Workload(9, "test", nil, &effort, nil, "", true, 100, 10, 20, 0)
+		report, _ := d.FinishForAccount(200, false, 9)
+		return report.Session
+	}
+	turn(0, "high", true)
+	s := turn(1500, "high", true)
+	if s.PreviousWaitMS == nil || *s.PreviousWaitMS != 0 || s.RepeatedBytes == nil || *s.RepeatedBytes != *s.ToolBytes || *s.ToolBytes == 0 {
+		t.Fatalf("%+v", s)
+	}
+	s = turn(50, "low", false)
+	if s.PreviousWaitMS != nil || s.RepeatedBytes != nil {
+		t.Fatal("changed effort or rewritten body")
+	}
+}
+
 func TestSessionObservation(t *testing.T) {
 	turn := func(user, account int64, body string, read int, sampled bool) Report {
 		_, d := Begin(context.Background(), "identity", true, 1)

@@ -4,11 +4,13 @@ import { useI18n } from 'vue-i18n'
 import { formatDateTimeLocalInput, parseDateTimeLocalInput } from '@/utils/format'
 import { getDiagnostics, type DiagnosticSnapshot, type RequestTiming, type Stages, type UploadOverview, type UploadProfile, type UploadTotals, type Views } from '@/api/admin/opsDiagnostics'
 
+import OpsWaitFactors from './OpsWaitFactors.vue'
+
 type LookupMode = 'users' | 'upstreams'
 const props = defineProps<{ initialLookup?: { mode: LookupMode; id: string } }>()
 const { t, locale } = useI18n()
 const label = (key: string) => t('opsDiagnostics.' + key)
-const tabs = ['stages', 'speed', 'hoursTab', 'failures', 'edges', 'sizes', 'requests', 'lookup'] as const
+const tabs = ['stages', 'firstByte', 'speed', 'hoursTab', 'failures', 'edges', 'sizes', 'requests', 'lookup'] as const
 const tab = ref<typeof tabs[number]>(props.initialLookup ? 'lookup' : 'stages')
 const range = ref('24h')
 const draftStart = ref('')
@@ -45,6 +47,7 @@ const mode = ref<LookupMode>(props.initialLookup?.mode ?? 'users')
 const target = ref(props.initialLookup?.id ?? '')
 const submitted = ref(!!props.initialLookup)
 const lookupCount = ref<number>()
+const accountFactors = ref<UploadOverview['wait_factors']>()
 const userProfiles = ref<UploadProfile[]>([])
 const lookupError = ref(false)
 const stageNames = ['body_read', 'body_decode', 'body_parse', 'auth', 'security_audit', 'user_wait', 'account_wait', 'scheduler', 'connect', 'write', 'wait_header', 'wait_byte', 'header_read', 'header_to_frame', 'frame_to_visible', 'output', 'body_max_gap_ms', 'tail_wait_ms']
@@ -108,6 +111,7 @@ function applyCustomRange() {
 
 function clearLookup() {
   lookupCount.value = undefined
+  accountFactors.value = undefined
   userProfiles.value = []
   lookupError.value = false
   stages.value = {}
@@ -166,6 +170,7 @@ async function load(retry = true) {
           if (signal.aborted) return
           stages.value = result.stages
           if ('large' in result) userProfiles.value = result.profiles ?? []
+          else accountFactors.value = result.wait_factors
           lookupCount.value = 'large' in result ? result.large.requests : result.requests
         }
         break
@@ -276,6 +281,7 @@ onBeforeUnmount(() => {
             <p v-if="lookupError" class="w-full text-amber-600">{{ label('lookupError') }}</p>
             <p v-if="lookupCount !== undefined" class="hint w-full">{{ t('opsDiagnostics.count', { n: lookupCount }) }} · {{ label('limited') }}</p>
           </form>
+          <OpsWaitFactors v-if="!loading && tab === 'lookup' && accountFactors" :data="accountFactors" class="mb-6" />
           <section v-if="!loading && tab === 'edges' && edgeSnapshot?.cdn_pairs?.length" class="mb-6">
             <h3 class="font-semibold">{{ label('pairTitle') }}</h3>
             <p class="hint mt-1">{{ label('pairRule') }}</p>
@@ -361,6 +367,7 @@ onBeforeUnmount(() => {
             <h3 v-if="tab === 'lookup' && stageRows.length" class="mb-2 font-semibold">{{ label('largeStages') }}</h3>
           </template>
           <p v-if="loading" class="hint mt-4" role="status">{{ label('loading') }}</p>
+          <OpsWaitFactors v-else-if="tab === 'firstByte'" :data="overview.wait_factors" />
           <template v-else-if="tab === 'stages' || (tab === 'lookup' && lookupCount !== undefined)">
             <table v-if="stageRows.length">
               <thead><tr>

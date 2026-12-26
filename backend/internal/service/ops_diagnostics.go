@@ -462,6 +462,9 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 	}
 	if err == nil && !result.Outside && (view == "upstreams" || (view == "overview" && !restricted)) {
 		err = addWorkloads(ctx, conn, &result, targetTag, restricted)
+		if err == nil && business && !restricted {
+			err = addWaitFactors(ctx, conn, &result, targetTag)
+		}
 	}
 	return &result, err
 }

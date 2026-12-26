@@ -44,6 +44,54 @@ func TestOpsDiagnosticsProfileCoverage(t *testing.T) {
 	require.NotContains(t, string(raw), "sender")
 }
 
+func TestOpsDiagnosticsWaitFactors(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", ":memory:")
+	require.NoError(t, err)
+	defer db.Close()
+	conn, err := db.Conn(ctx)
+	require.NoError(t, err)
+	defer conn.Close()
+	_, err = conn.ExecContext(ctx, `
+        CREATE TABLE probes(at,event_tag);
+        CREATE TABLE workloads(at,event_tag,account_tag,is_large);
+        CREATE TABLE transfers(at,event_tag,phases);
+        INSERT INTO workloads VALUES (1,1,x'01',1),(1,2,x'01',1),(1,3,x'01',0),
+            (1,4,x'02',1),(2,5,x'01',1),(1,6,x'01',0);
+        INSERT INTO probes VALUES (1,2);
+        INSERT INTO transfers SELECT at,event_tag,'{"wait_byte":0}' FROM workloads WHERE event_tag!=3;
+        INSERT INTO transfers VALUES (1,3,'{"wait_header":500}');`)
+	require.NoError(t, err)
+	active, err := businessViews(ctx, conn)
+	require.NoError(t, err)
+	require.True(t, active)
+	result := DiagnosticsResult{Start: 1, End: 2, Data: map[string]any{}}
+	require.NoError(t, addWaitFactors(ctx, conn, &result, nil))
+	require.Empty(t, result.Data)
+	_, err = conn.ExecContext(ctx, `CREATE TABLE wait_factors(at,event_tag,uncached,active,capacity,previous_ms,growth_bytes,repeated_bp);
+        INSERT INTO wait_factors VALUES (1,1,0,5,10,101,0,9000),(1,2,88,9,10,0,-1,0),
+            (1,3,12,1,1,0,5,10),(1,4,8000,1,20,NULL,NULL,NULL),(2,6,1,5,10,0,0,0);`)
+	require.NoError(t, err)
+	require.NoError(t, addWaitFactors(ctx, conn, &result, []byte{1}))
+	raw, err := json.Marshal(result.Data)
+	require.NoError(t, err)
+	for key, want := range map[string]int64{
+		"large.samples": 1, "all.samples": 2,
+		"large.groups.uncached.0.metrics.wait_ms.n":   1,
+		"all.groups.occupancy.1.metrics.value.p50":    5000,
+		"large.groups.active.2.metrics.value.p50":     5,
+		"large.groups.repeat.3.metrics.change_ms.p50": -101,
+		"all.groups.growth.1.metrics.wait_ms.n":       1,
+	} {
+		require.Equal(t, want, gjson.GetBytes(raw, "wait_factors."+key).Int(), key)
+	}
+	require.False(t, gjson.GetBytes(raw, "wait_factors.all.groups.uncached.1.metrics.wait_ms").Exists())
+	require.NoError(t, addWaitFactors(ctx, conn, &result, nil))
+	raw, err = json.Marshal(result.Data)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, gjson.GetBytes(raw, "wait_factors.large.samples").Int())
+}
+
 func TestOpsDiagnosticsCurveSummary(t *testing.T) {
 	key := uploadTransport{Protocol: "HTTP/2.0", RTT: "lt10", Generation: "v1", Complete: true}
 	g := &curveGroup{Transport: key, values: map[string][]int64{}}

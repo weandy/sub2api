@@ -13,6 +13,7 @@ import (
 type traceKey struct{}
 
 type Trace struct {
+	admission     accountAdmission
 	responseModel uint64
 	session       string
 	sample        *inputSample

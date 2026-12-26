@@ -111,6 +111,7 @@ func TestRequestDiagWorkload(t *testing.T) {
 	d.report.Attempts = []Attempt{{accountID: 8, Connections: 1, Status: 200, WaitHeaderMS: &wait}}
 	secret := "private-name"
 	record := func(id int64) { d.Workload(id, secret, &secret, nil, &secret, secret, true, 128000, 512, 115200, -1) }
+	d.AccountSlot(7, 4, 10)
 	record(7)
 	if d.report.Workload != nil {
 		t.Fatal("mismatched owner")
@@ -125,6 +126,18 @@ func TestRequestDiagWorkload(t *testing.T) {
 	p := d.report.Workload
 	if p == nil || p.Ratio != "ge90" || p.Creation != "unknown" || p.Input != "128-256k" || p.Output != "lt1k" {
 		t.Fatal(p)
+	}
+	if p.UncachedTokens == nil || *p.UncachedTokens != 12800 || p.AccountActive != 0 {
+		t.Fatal(p)
+	}
+	d.AccountSlot(8, 3, 10)
+	for read, expected := range map[int]int{-1: -1, 0: 100, 100: 0, 101: -1} {
+		d.Workload(8, secret, nil, nil, nil, "", true, 100, 2, read, 7)
+		w := d.report.Workload
+		if w.AccountActive != 3 || w.AccountLimit != 10 || (w.UncachedTokens == nil) != (expected < 0) ||
+			(expected >= 0 && *w.UncachedTokens != expected) {
+			t.Fatal(read, w)
+		}
 	}
 	for _, v := range []any{d.report, d.report.Compact()} {
 		b, err := json.Marshal(v)

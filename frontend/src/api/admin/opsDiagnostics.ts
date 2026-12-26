@@ -90,7 +90,15 @@ export interface CDNComparison {
   delta_pct: number | null
 }
 
+export type WaitDimension = 'uncached' | 'active' | 'occupancy' | 'growth' | 'repeat'
+export interface WaitFactors {
+  samples: number
+  groups: Record<WaitDimension, Array<{ from: number; metrics: Stages }>>
+}
+export type WaitScopes = Record<'all' | 'large', WaitFactors>
+
 export interface UploadOverview {
+  wait_factors?: WaitScopes
   excluded_probes?: { all: number; large: number }
   upload_coverage?: { linked: number; measured: number; users: number; measured_users: number; since: number; compact_since: number }
   large: UploadTotals
@@ -210,7 +218,7 @@ export interface Views {
   failures: Record<string, number>
   requests: RequestTiming[]
   users: { large: UploadTotals; stages: Stages; profiles?: UploadProfile[] | null }
-  upstreams: { requests: number; stages: Stages }
+  upstreams: { requests: number; stages: Stages; wait_factors?: WaitScopes }
 }
 
 export const ACCESS_FILTER_IP_HEADER = 'X-Access-Filter-IP'

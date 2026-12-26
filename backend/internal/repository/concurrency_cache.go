@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestdiag"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
 )
@@ -92,7 +93,7 @@ var (
 		if exists ~= false then
 			redis.call('ZADD', key, now, requestID)
 			redis.call('EXPIRE', key, ttl)
-			return {1, now}
+			return {1, now, redis.call('ZCARD', key) + redis.call('ZCARD', liveKey)}
 		end
 
 		-- 检查是否达到并发上限
@@ -100,7 +101,7 @@ var (
 		if count < maxConcurrency then
 			redis.call('ZADD', key, now, requestID)
 			redis.call('EXPIRE', key, ttl)
-			return {1, now}
+			return {1, now, count + 1}
 		end
 
 		return {0, now}
@@ -615,6 +616,10 @@ func runScriptInt64Pair(ctx context.Context, rdb *redis.Client, script *redis.Sc
 	if err != nil {
 		return 0, 0, err
 	}
+	return scriptInt64Pair(raw)
+}
+
+func scriptInt64Pair(raw any) (int64, int64, error) {
 	first, err := redisScriptInt64At(raw, 0)
 	if err != nil {
 		return 0, 0, fmt.Errorf("parse script value 0: %w", err)
@@ -631,11 +636,20 @@ func runScriptInt64Pair(ctx context.Context, rdb *redis.Client, script *redis.Sc
 func (c *concurrencyCache) AcquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int, requestID string) (bool, error) {
 	key := accountSlotKey(accountID)
 	// 时间戳在 Lua 脚本内使用 Redis TIME 命令获取，确保多实例时钟一致
-	result, now, err := runScriptInt64Pair(ctx, c.rdb, acquireScript, []string{key, liveAccountSlotKey(accountID)}, maxConcurrency, c.slotTTLSeconds, requestID)
+	raw, err := acquireScript.Run(ctx, c.rdb, []string{key, liveAccountSlotKey(accountID)}, maxConcurrency, c.slotTTLSeconds, requestID).Result()
+	if err != nil {
+		return false, err
+	}
+	result, now, err := scriptInt64Pair(raw)
 	if err != nil {
 		return false, err
 	}
 	if result == 1 {
+		if diag := requestdiag.From(ctx); diag != nil {
+			if active, err := redisScriptInt64At(raw, 2); err == nil {
+				diag.AccountSlot(accountID, int(active), maxConcurrency)
+			}
+		}
 		// 成功占槽后标记活跃账号，后台清理即可从索引定位候选账号。
 		c.touchActiveIndexAt(ctx, accountActiveIndexKey, accountID, now+int64(c.slotTTLSeconds))
 	}

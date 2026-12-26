@@ -133,6 +133,34 @@ func (d *Trace) FailureShape(body []byte, original bool) (string, *Structure) {
 	return d.report.ShapeStatus, d.report.Structure
 }
 
+// ObserveSessionInput fills gaps between random shape samples. Only keep
+// in-memory item fingerprints, never increase the detailed logging rate.
+func (d *Trace) ObserveSessionInput(body []byte, original bool) {
+	if d == nil || !d.sampleShape || !original || d.report.ShapeStatus != "unsampled" ||
+		len(body) != d.decoded || len(body) > 64<<20 {
+		return
+	}
+	select {
+	case scanSlot <- struct{}{}:
+		defer func() { <-scanSlot }()
+	default:
+		return
+	}
+	start := time.Now()
+	defer d.Add("shape_scan", start)
+	defer func() {
+		if recover() != nil {
+			d.sample = nil
+		}
+	}()
+	sample := &inputSample{}
+	deadline := start.Add(25 * time.Millisecond)
+	_, status := inspectSample(body, deadline, nil, sample)
+	if status == "ok" && len(sample.items) <= 2048 && time.Now().Before(deadline) {
+		d.sample = sample
+	}
+}
+
 func (d *Trace) collectShape(body []byte) {
 	if len(body) > 64<<20 {
 		d.report.ShapeStatus = "size"
@@ -284,10 +312,10 @@ func inspectSample(b []byte, deadline time.Time, summary *Structure, sample *inp
 		return totals{}, "invalid"
 	}
 	t[other].bytes = remaining
+	if sample != nil {
+		sample.toolBytes = t[result].bytes
+	}
 	if summary != nil {
-		if sample != nil {
-			sample.toolBytes = t[result].bytes
-		}
 		s.finishStructure()
 		s.checkDeadline()
 		if s.status != "" {

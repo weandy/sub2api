@@ -27,6 +27,9 @@ CREATE TABLE probes (at INTEGER, event_tag BLOB PRIMARY KEY, size TEXT, large IN
 CREATE INDEX probes_time ON probes(at,size);
 CREATE TABLE transfers (at INTEGER, event_tag BLOB PRIMARY KEY, body_bytes INTEGER, phases TEXT);
 CREATE INDEX transfers_time ON transfers(at);
+CREATE TABLE wait_factors (at INTEGER, event_tag BLOB PRIMARY KEY, uncached INTEGER,
+ active INTEGER, capacity INTEGER, previous_ms INTEGER, growth_bytes INTEGER, repeated_bp INTEGER);
+CREATE INDEX wait_factors_time ON wait_factors(at);
 CREATE TABLE network (at INTEGER, event_tag BLOB PRIMARY KEY, path TEXT, edge TEXT, size TEXT,
                       status INTEGER, protocol TEXT, rtt TEXT, rttvar TEXT, reuse TEXT);
 CREATE INDEX network_by_time ON network(at);
@@ -271,6 +274,35 @@ def workload(event, summary):
             bucket("ratio", RATIOS), stream, timing["wait_header"], elapsed, int(rate) if rate else None)
 
 
+def wait_factors(event, turn):
+    """No raw session keys or fingerprints. Missing measurements stay NULL."""
+    source = event.get("diagnostics") or event["lifecycle"]
+    profile = source["workload"]
+
+    def number(value, minimum=0):
+        if type(value) is int and minimum <= value < 2**31:
+            return value
+
+    uncached = number(profile.get("uncached_tokens"))
+    active = number(profile.get("account_active"), 1)
+    capacity = number(profile.get("account_limit"), 1)
+    if active is None or capacity is None:
+        active = capacity = None
+    previous = growth = repeated = None
+    if turn:
+        session = source["session"]
+        previous = number(session.get("previous_wait_ms"))
+        # The gateway only emits a comparison for a matching execution profile.
+        if previous is not None and turn[2] is not None and turn[8:11] == (False, False, False):
+            growth = turn[2]
+            if turn[5] is not None:
+                repeated = turn[5] * 10000 // turn[1]
+        else:
+            previous = None
+    if uncached is not None or active is not None or previous is not None:
+        return uncached, active, capacity, previous, growth, repeated
+
+
 def build(db, app_events, edge_events, salt, cutoff, listener=None):
     db.execute("CREATE TEMP TABLE IF NOT EXISTS linked (at INTEGER, token BLOB, PRIMARY KEY(at,token))")
     turns = {}
@@ -293,11 +325,13 @@ def build(db, app_events, edge_events, salt, cutoff, listener=None):
             once(by_ingress, proxy, key)
             once(app_proxy, key, proxy or "")
             summary = lifecycle(event)
+            turns[key] = observations.session(event, salt)
             if summary:
-                summaries[key] = (event.get("status"), summary, workload(event, summary), transfer(event, summary))
+                profile = workload(event, summary)
+                factors = wait_factors(event, turns[key]) if profile else None
+                summaries[key] = (event.get("status"), summary, profile, transfer(event, summary), factors)
             app_counts[key] += 1
             timings[key] = upload_timing(event)
-            turns[key] = observations.session(event, salt)
             if "upload_ms" in event and "_at" in event and event["_at"] >= cutoff:
                 first_compact = min(first_compact or event["_at"], event["_at"])
         if not isinstance(diag, dict):
@@ -362,12 +396,14 @@ def build(db, app_events, edge_events, salt, cutoff, listener=None):
         user = users.get(key)
         eligible = at >= cutoff and key and joins[key] == 1 and app_counts[key] <= 1
         if eligible and key in summaries:
-            app_status, summary, profile, measurement = summaries[key]
+            app_status, summary, profile, measurement, factors = summaries[key]
             if unique and status == app_status == 200:
                 db.execute("INSERT INTO transfers VALUES (?,?,?,?)", (at, token, *measurement))
             if profile and status == 200 and accounts.get(key):
                 db.execute("INSERT INTO workloads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            (at, token, accounts[key], *profile, size in LARGE or key in diagnostics))
+                if unique and factors:
+                    db.execute("INSERT INTO wait_factors VALUES (?,?,?,?,?,?,?,?)", (at, token, *factors))
             db.execute("INSERT INTO lifecycle VALUES (?,?,?,?,?)", (at, token, status, app_status, summary))
         if eligible and key not in users:
             # A long stream can outlive the audit lookback. Reuse a verified
@@ -460,7 +496,7 @@ def verify_overlap(db, output, cutoff):
             row = db.execute("SELECT requests FROM traffic WHERE at=? AND size=?", (at, size)).fetchone()
             if not row or row[0] < n:
                 raise ValueError("incomplete ingress log overlap")
-        for table in ("transfers", "probes"):
+        for table in ("transfers", "probes", "wait_factors"):
             if has_table(old, table):
                 for prior in old.execute(f"SELECT * FROM {table} WHERE at>=?", (cutoff,)):
                     current = db.execute(f"SELECT * FROM {table} WHERE event_tag=?", (prior[1],)).fetchone()
@@ -579,9 +615,10 @@ def carry_history(db, output, start, end, *, rebuild=False):
             return since, since, salt
         cutoff = max(since, until - 3600)
         window = (since, cutoff)
-        for table in ("transfers", "probes"):
+        for table, fields in (("transfers", 4), ("probes", 4), ("wait_factors", 8)):
             if has_table(old, table):
-                db.executemany(f"INSERT INTO {table} VALUES (?,?,?,?)",
+                placeholders = ",".join(["?"] * fields)
+                db.executemany(f"INSERT INTO {table} VALUES ({placeholders})",
                                old.execute(f"SELECT * FROM {table} WHERE at>=? AND at<?", window))
         if has_table(old, "observations"):
             db.executemany("INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",

@@ -293,12 +293,17 @@ class SnapshotTest(unittest.TestCase):
     def test_workload_scope_and_curve(self):
         quality = dict(terminal_state="completed", output_tokens_per_second=83.7)
         profile = dict(model="gpt-6.3-astra", requested_effort="private", effort="high", stream=True,
+                       uncached_tokens=0, account_active=3, account_limit=10,
                        input="32-128k", output="lt1k", ratio="ge90", read="private", creation="0")
         curve = dict(at_512kb_ms=0, longest_slow_ms=33000, private=1234, tail_kbps=-1)
-        diag = dict(quality=quality, workload=profile, sends=1, declared_size="10-20MB",
+        session = dict(tag="a"*24, bytes=100, delta=-10, repeated_bytes=70, previous_wait_ms=0,
+                       route_changed=False, model_changed=False, account_changed=False)
+        diag = dict(quality=quality, workload=profile, session=session, sends=1, declared_size="10-20MB",
                     attempts=[dict(status=200, wait_header_ms=140, start_ms=60000, elapsed_ms=210)],
                     offsets_ms=dict(first_visible_output=60500), body_progress=dict(curve=curve, complete=True))
-        summary = dict(quality=quality, workload=profile, sends=1, send=100, wait_header=0, first_visible_output=501)
+        compact = dict(profile, uncached_tokens=27, account_active=True)
+        summary = dict(quality=quality, workload=compact, session=dict(session, route_changed=True),
+                       sends=1, send=100, wait_header=0, first_visible_output=501)
         access = dict(component="http.access", method="POST", path="/responses", account_id=17)
         app, edges = [], []
         for i, case in enumerate(("full", "compact", "duplicate", "unverified", "retry", "disconnect",
@@ -335,6 +340,9 @@ class SnapshotTest(unittest.TestCase):
                 owner = tag(b"salt", "account", 17)
                 self.assertEqual(rows, [(owner, 140, 500, 1), (owner, 0, 401, 0)])
                 self.assertNotIn("private", str(db.execute("SELECT * FROM workloads").fetchall()))
+                self.assertEqual(db.execute("SELECT uncached,active,capacity,previous_ms,growth_bytes,repeated_bp "
+                                            "FROM wait_factors ORDER BY at").fetchall(),
+                                 [(0, 3, 10, 0, -10, 7000), (27, None, None, None, None, None)])
                 data = json.loads(db.execute("SELECT data FROM large").fetchone()[0])
                 self.assertEqual(data["curve"], {"at_512kb_ms": 0, "longest_slow_ms": 33000})
                 self.assertEqual(data["transport"]["peer_rtt"], "100-200")
@@ -346,6 +354,10 @@ class SnapshotTest(unittest.TestCase):
                 self.assertEqual(cutoff, 101)
                 build(db, app, edges, salt, cutoff)
                 verify_overlap(db, previous, 0)
+                db.execute("UPDATE wait_factors SET uncached=42 WHERE at=101")
+                with self.assertRaisesRegex(ValueError, "incomplete wait_factors"):
+                    verify_overlap(db, previous, cutoff)
+                db.execute("UPDATE wait_factors SET uncached=27 WHERE at=101")
                 db.execute("DELETE FROM workloads WHERE at=101")
                 with self.assertRaisesRegex(ValueError, "incomplete workload"):
                     verify_overlap(db, previous, cutoff)
@@ -356,6 +368,7 @@ class SnapshotTest(unittest.TestCase):
             with closing(sqlite3.connect(previous)) as old:
                 old.executescript(SCHEMA)
                 old.execute("DROP TABLE workloads")
+                old.execute("DROP TABLE wait_factors")
                 old.execute("DROP TABLE network")
                 old.execute("DROP TABLE listener_tcp")
                 old.execute("INSERT INTO metadata VALUES (0,5000,?,0)", (b"salt",))

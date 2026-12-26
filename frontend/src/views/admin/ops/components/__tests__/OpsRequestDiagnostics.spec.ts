@@ -41,6 +41,32 @@ beforeEach(() => {
   })
 })
 
+it('shows measured zero, missing data and paired wait changes independently', async () => {
+  const snapshot = { since: 1, start: 1, end: 200, until: 200 }
+  const metric = { n: 1, p50: 0, p95: 0, max: 0 }
+  const groups = {
+    uncached: [{ from: 0, metrics: { wait_ms: metric, value: metric } }, { from: 1, metrics: {} }],
+    repeat: [{ from: 9000, metrics: { wait_ms: metric, value: { ...metric, p50: 9750 }, change_ms: { ...metric, p50: -352 } } }]
+  }
+  const data = { large: { requests: 3 }, sizes: {}, wait_factors: { large: { samples: 2, groups }, all: { samples: 5, groups } } }
+  const wrapper = render()
+  await flushPromises()
+  fetchView.mockResolvedValueOnce({ ...snapshot, data })
+  const click = async (name: string) => {
+    await wrapper.findAll('button').find(b => b.text() === name)!.trigger('click')
+    await flushPromises()
+  }
+  await click(opsDiagnostics.firstByte)
+  expect(wrapper.text()).toContain('可用 1 笔 / 有首字节计时 2 笔')
+  expect(wrapper.get('tbody tr').findAll('td')[4].text()).toBe('0')
+  expect(wrapper.text()).toContain('—')
+  await click(opsDiagnostics.factors.repeat)
+  expect(wrapper.text()).toContain('97.5%')
+  expect(wrapper.text()).toContain('-352 (1)')
+  await click(opsDiagnostics.factors.all)
+  expect(wrapper.text()).toContain('有首字节计时 5 笔')
+})
+
 it('shows probe counts, paired changes and missing pairs separately', async () => {
   const snapshot = { since: 1, start: 1, end: 200, until: 200 }
   const data = { large: { requests: 1 }, sizes: {}, excluded_probes: { all: 86, large: 85 } }

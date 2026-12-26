@@ -51,6 +51,31 @@ func TestLiveLeaseReplacesRegularSlotsAndCountsTowardLimits(t *testing.T) {
 	require.True(t, accountAcquired)
 }
 
+func TestRequestDiagSlotCountsLiveAndRefresh(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	defer client.Close()
+	ctx := context.Background()
+	cache := NewConcurrencyCache(client, 15, 900)
+	ok, err := cache.(service.LiveConcurrencyCache).AcquireLiveLease(ctx, 10, 3, 20, 3, 30, "live", false)
+	require.NoError(t, err)
+	require.True(t, ok)
+	for _, id := range []string{"a", "a", "b", "c"} {
+		raw, err := acquireScript.Run(ctx, client, []string{accountSlotKey(10), liveAccountSlotKey(10)}, 3, 900, id).Result()
+		require.NoError(t, err)
+		granted, _, err := scriptInt64Pair(raw)
+		require.NoError(t, err)
+		if id == "c" {
+			require.Zero(t, granted)
+			continue
+		}
+		require.EqualValues(t, 1, granted)
+		active, err := redisScriptInt64At(raw, 2)
+		require.NoError(t, err)
+		require.EqualValues(t, map[string]int{"a": 2, "b": 3}[id], active)
+	}
+}
+
 func TestLiveLeaseExpiresWithoutRefresh(t *testing.T) {
 	redisServer := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
