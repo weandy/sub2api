@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily cleanup of OVH Sub2API build files
+
+[Timer]
+OnCalendar=*-*-* 20:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
