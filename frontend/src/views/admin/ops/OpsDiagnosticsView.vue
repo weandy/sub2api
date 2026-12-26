@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { useAdminSettingsStore } from '@/stores'
+import OpsAccessSources from './components/OpsAccessSources.vue'
 import OpsRequestDiagnostics from './components/OpsRequestDiagnostics.vue'
 
 const route = useRoute()
@@ -25,6 +26,7 @@ watch([ready, () => settings.opsMonitoringEnabled], ([loaded, enabled]) => {
 const lookup = computed(() => {
   const { user_id: user, account_id: account } = route.query
   if (user === undefined && account === undefined) return undefined
+  if (route.name === 'AdminOpsSources' && account !== undefined) return null
   if (user !== undefined && account !== undefined) return null
   const id = user === undefined ? account : user
   if (typeof id !== 'string' || !/^[1-9]\d{0,18}$/.test(id)) return null
@@ -41,6 +43,11 @@ const lookup = computed(() => {
         {{ t('opsDiagnostics.invalidLink') }}
         <RouterLink class="text-primary-600" to="/admin/ops/diagnostics">{{ t('opsDiagnostics.title') }}</RouterLink>
       </div>
+      <OpsAccessSources
+        v-else-if="route.name === 'AdminOpsSources'"
+        :key="route.fullPath"
+        :initial-user="lookup?.id"
+      />
       <OpsRequestDiagnostics
         v-else
         :key="route.fullPath"

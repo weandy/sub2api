@@ -9,6 +9,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestdiag"
 	"github.com/gin-gonic/gin"
@@ -35,6 +36,8 @@ func takeIngressID(r *http.Request, trusted netip.Addr) string {
 func RequestDiagnostics(shape bool, largeRate float64, peer string) gin.HandlerFunc {
 	trusted, _ := netip.ParseAddr(peer)
 	return func(c *gin.Context) {
+		visitors := c.Request.Header.Values("X-Sub2api-Visitor")
+		c.Request.Header.Del("X-Sub2api-Visitor")
 		if c.Request.Method != http.MethodPost {
 			c.Next()
 			return
@@ -46,6 +49,13 @@ func RequestDiagnostics(shape bool, largeRate float64, peer string) gin.HandlerF
 			return
 		}
 		ingress := takeIngressID(c.Request, trusted)
+		if ingress != "" && len(visitors) == 1 {
+			addr, err := netip.ParseAddr(visitors[0])
+			addr = addr.Unmap()
+			if err == nil && addr.Zone() == "" && addr.IsGlobalUnicast() && !addr.IsPrivate() {
+				ip.SetUsageVisitor(c, addr.String())
+			}
+		}
 		encoding := httputil.RequestContentEncodingCategory(c.GetHeader("Content-Encoding"))
 		ctx, diag := requestdiag.Begin(c.Request.Context(), encoding, shape, largeRate)
 		diag.DeclareLength(c.Request.ContentLength)

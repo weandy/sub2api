@@ -451,6 +451,17 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/ops/sources',
+    name: 'AdminOpsSources',
+    component: () => import('@/views/admin/ops/OpsDiagnosticsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Access sources',
+      titleKey: 'opsDiagnostics.sources.title'
+    }
+  },
+  {
     path: '/admin/ops/diagnostics',
     name: 'AdminOpsDiagnostics',
     component: () => import('@/views/admin/ops/OpsDiagnosticsView.vue'),

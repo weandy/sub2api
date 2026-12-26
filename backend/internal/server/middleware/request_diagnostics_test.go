@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestdiag"
 	"github.com/gin-gonic/gin"
 )
@@ -109,5 +110,31 @@ func TestRequestDiagTrustedIngress(t *testing.T) {
 		if got := takeIngressID(req, trusted); got != tc.want || req.Header.Get(ingressHeader) != "" {
 			t.Fatalf("peer %s: %q", tc.peer, got)
 		}
+	}
+}
+
+func TestVisitorOnlyAffectsUsage(t *testing.T) {
+	for _, tc := range []struct {
+		peer, visitor string
+		trusted       bool
+	}{
+		{"172.17.0.1:80", "8.8.8.8", true},
+		{"172.17.0.1:80", "2001:4860:4860::8888", true},
+		{"172.17.0.1:80", "10.0.0.1", false},
+		{"172.17.0.1:80", "8.8.8.8,1.1.1.1", false},
+		{"172.17.0.2:80", "8.8.8.8", false},
+	} {
+		router := gin.New()
+		router.Use(RequestDiagnostics(false, 0, "172.17.0.1"))
+		router.POST("/v1/responses", func(c *gin.Context) {
+			if (ip.UsageClientIP(c) == tc.visitor) != tc.trusted || ip.GetClientIP(c) == tc.visitor || c.GetHeader("X-Sub2api-Visitor") != "" {
+				t.Fatalf("unexpected visitor handling: %+v", tc)
+			}
+		})
+		req := httptest.NewRequest("POST", "/v1/responses", nil)
+		req.RemoteAddr = tc.peer
+		req.Header.Set(ingressHeader, strings.Repeat("a", 32))
+		req.Header.Set("X-Sub2api-Visitor", tc.visitor)
+		router.ServeHTTP(httptest.NewRecorder(), req)
 	}
 }

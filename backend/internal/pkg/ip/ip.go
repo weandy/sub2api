@@ -8,6 +8,21 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const usageVisitorKey = "sub2api.usage_visitor"
+
+// SetUsageVisitor is called only after the gateway verifies its direct ingress.
+// This address must never participate in ACLs, rate limiting or session routing.
+func SetUsageVisitor(c *gin.Context, address string) {
+	c.Set(usageVisitorKey, address)
+}
+
+func UsageClientIP(c *gin.Context) string {
+	if address := c.GetString(usageVisitorKey); address != "" {
+		return address
+	}
+	return GetClientIP(c)
+}
+
 const forwardedIPSettingsKey = "sub2api.forwarded_ip_settings"
 
 type forwardedIPSettings struct {

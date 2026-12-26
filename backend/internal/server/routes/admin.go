@@ -220,7 +220,7 @@ func registerOpsRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	ops := admin.Group("/ops")
 	{
 		diagnostics := ops.Group("/diagnostics")
-		for _, view := range []string{"overview", "body-sizes", "stages", "edges", "upstreams", "shapes", "failures", "requests", "users"} {
+		for _, view := range []string{"overview", "body-sizes", "stages", "edges", "upstreams", "shapes", "failures", "requests", "users", "sources", "user-sources"} {
 			diagnostics.GET("/"+view, h.Admin.Ops.RequestDiagnostics(view))
 		}
 

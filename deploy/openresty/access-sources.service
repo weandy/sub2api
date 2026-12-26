@@ -1,0 +1,22 @@
+[Unit]
+Description=Publish private network origin statistics for Responses
+After=sub2api-responses-diagnostics.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sub2api-sources.env
+ExecStart=/usr/bin/python3 -B -E -s ${SOURCE_SCRIPT} --log ${SOURCE_LOG} --geo ${GEO_DIR} --snapshot ${TIMING_DB} --output ${SOURCE_DB} --live-since ${LIVE_SINCE} --backfill ${SITES}
+UMask=0077
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/root/sub2api-deploy/data-legacy
+ReadOnlyPaths=/root/sub2api-deploy/data-legacy/logs
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=50%
+MemoryMax=384M
+TimeoutStartSec=210

@@ -225,7 +225,13 @@ func (s *OpsService) RequestDiagnostics(ctx context.Context, view string, start,
 	if err := s.RequireMonitoringEnabled(ctx); err != nil {
 		return nil, err
 	}
-	if !start.Before(end) || end.Sub(start) > 7*24*time.Hour {
+	file := "responses-diagnostics.sqlite"
+	limit := 7 * 24 * time.Hour
+	if view == "sources" || view == "user-sources" {
+		file = "responses-sources.sqlite"
+		limit = 60 * 24 * time.Hour
+	}
+	if !start.Before(end) || end.Sub(start) > limit {
 		return nil, infraerrors.BadRequest("DIAGNOSTICS_RANGE", "Invalid diagnostics window")
 	}
 	if p := adminaccess.RestrictedFromContext(ctx); p != nil && !adminaccess.RouteAllowed(p.Policy, "GET", "/api/v1/admin/ops/diagnostics/"+view) {
@@ -242,7 +248,7 @@ func (s *OpsService) RequestDiagnostics(ctx context.Context, view string, start,
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	result, err := readDiagnostics(ctx, filepath.Join(dir, "responses-diagnostics.sqlite"), view, start.Unix(), end.Unix(), target, relative)
+	result, err := readDiagnostics(ctx, filepath.Join(dir, file), view, start.Unix(), end.Unix(), target, relative)
 	if err != nil {
 		return nil, infraerrors.ServiceUnavailable("DIAGNOSTICS_UNAVAILABLE", "Responses diagnostics snapshot unavailable")
 	}
@@ -296,6 +302,10 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 		result.Start, result.End = 0, 0
 	}
 	start, end = result.Start, result.End
+	if view == "sources" || view == "user-sources" {
+		result.Data, err = readAccessSources(ctx, conn, start, end, salt, view, target, restricted)
+		return &result, err
+	}
 	if view != "overview" {
 		result.ParseErrors = 0
 	}

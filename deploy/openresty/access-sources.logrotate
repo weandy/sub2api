@@ -1,0 +1,13 @@
+/opt/1panel/apps/openresty/openresty/log/sub2api-sources.jsonl /opt/1panel/www/sites/ai.shengqian.de/log/access.log /opt/1panel/www/sites/api.shengqian.de/log/access.log /opt/1panel/www/sites/ai.shengqian.de/log/perf.log /opt/1panel/www/sites/api.shengqian.de/log/perf.log {
+    daily
+    rotate 29
+    maxage 30
+    missingok
+    compress
+    delaycompress
+    create 0600 root root
+    sharedscripts
+    postrotate
+        /usr/bin/docker exec @OPENRESTY_CONTAINER@ openresty -s reopen
+    endscript
+}

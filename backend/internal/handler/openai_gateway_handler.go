@@ -1152,7 +1152,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				res.RecordDiagnosticWorkload(diag, account.ID)
 			}
 			userAgent := c.GetHeader("User-Agent")
-			clientIP := ip.GetClientIP(c)
+			clientIP := ip.UsageClientIP(c)
 			requestPayloadHash := getRequestPayloadHash()
 			inboundEndpoint := GetInboundEndpoint(c)
 			upstreamEndpoint := resolveOpenAIUpstreamEndpoint(c, account, res)

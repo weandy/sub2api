@@ -109,7 +109,44 @@ export interface RequestTiming {
 }
 
 export type Stages = Record<string, { n: number; p50: number; p95: number; max: number }>
+export interface SourceGroup {
+  host: string
+  cdn: string
+  edge: string
+  peer_country: string
+  country: string
+  province: string
+  city: string
+  exit?: string
+  source: 'verified' | 'historical' | 'unknown'
+  version: number
+  isp: string
+  asn: number
+  kind: string
+  automation: boolean
+  size: string
+  first: number
+  last: number
+  requests: number
+  non_200: number
+  slow: number
+  received: number
+  sent: number
+  metrics: Stages
+}
+
+export interface SourceReport {
+  requests: number
+  verified: number
+  matched: number
+  switches: number
+  groups: SourceGroup[]
+  truncated: boolean
+}
+
 export interface Views {
+  sources: SourceReport
+  'user-sources': SourceReport
   overview: UploadOverview
   'body-sizes': Record<string, number>
   stages: Stages

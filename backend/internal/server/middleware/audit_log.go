@@ -112,6 +112,8 @@ func truncateAuditExtraString(value string, limit int) string {
 // auditSensitiveReads 需要审计的敏感 GET 读取（method+FullPath → 动作名）。
 var auditSensitiveReads = map[string]string{
 	"GET /api/v1/admin/ops/diagnostics/requests":               "admin.ops.diagnostics.requests.read",
+	"GET /api/v1/admin/ops/diagnostics/sources":                "admin.ops.diagnostics.sources.read",
+	"GET /api/v1/admin/ops/diagnostics/user-sources":           "admin.ops.diagnostics.user_sources.read",
 	"GET /api/v1/admin/ops/diagnostics/users":                  "admin.ops.diagnostics.users.read",
 	"GET /api/v1/admin/ops/diagnostics/upstreams":              "admin.ops.diagnostics.upstreams.read",
 	"GET /api/v1/admin/settings/notification-channels":         "admin.notification_channels.read",

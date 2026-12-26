@@ -22,6 +22,8 @@ type permissionDefinition struct {
 var definitions = []permissionDefinition{
 	{Permission{"ops.diagnostics.read", "读取全站请求链路汇总与失败阶段", "监控", "global"}, []string{"GET /ops/diagnostics/overview", "GET /ops/diagnostics/body-sizes", "GET /ops/diagnostics/stages", "GET /ops/diagnostics/failures"}},
 	{Permission{"ops.diagnostics.edges.read", "读取全站回源节点汇总", "监控", "global"}, []string{"GET /ops/diagnostics/edges"}},
+	{Permission{"ops.diagnostics.sources.read", "读取访问来源及网络质量（敏感）", "监控", "global"}, []string{"GET /ops/diagnostics/sources"}},
+	{Permission{"ops.diagnostics.exits.read", "查询指定用户的网络出口变化（敏感）", "监控", "global"}, []string{"GET /ops/diagnostics/user-sources"}},
 	{Permission{"ops.diagnostics.shapes.read", "读取全站匿名请求结构分布", "监控", "global"}, []string{"GET /ops/diagnostics/shapes"}},
 	{Permission{"ops.diagnostics.details.read", "读取单次请求计时（敏感）", "监控", "global"}, []string{"GET /ops/diagnostics/requests"}},
 	{Permission{"ops.diagnostics.users.read", "按用户查询请求链路汇总（敏感）", "监控", "global"}, []string{"GET /ops/diagnostics/users"}},

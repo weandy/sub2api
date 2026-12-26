@@ -22,19 +22,28 @@ func (h *OpsHandler) RequestDiagnostics(view string) gin.HandlerFunc {
 			response.ErrorFrom(c, err)
 			return
 		}
-		if v := c.Query("time_range"); v != "" {
-			if duration, ok := parseOpsDuration(v); !ok || duration > 7*24*time.Hour {
+		limit := 7 * 24 * time.Hour
+		if view == "sources" || view == "user-sources" {
+			limit = 60 * 24 * time.Hour
+		}
+		relative := c.Query("start_time") == "" && c.Query("end_time") == ""
+		sixtyDays := relative && limit == 60*24*time.Hour && c.Query("time_range") == "60d"
+		if v := c.Query("time_range"); v != "" && !sixtyDays {
+			if duration, ok := parseOpsDuration(v); !ok || duration > limit {
 				response.BadRequest(c, "Invalid diagnostics time range")
 				return
 			}
 		}
 		start, end, err := parseOpsTimeRange(c, "24h")
-		if err != nil || !start.Before(end) || end.Sub(start) > 7*24*time.Hour {
-			response.BadRequest(c, "Select a time range of up to 7 days")
+		if sixtyDays {
+			start = end.Add(-limit)
+		}
+		if err != nil || !start.Before(end) || end.Sub(start) > limit {
+			response.BadRequest(c, "Invalid diagnostics window")
 			return
 		}
 		var target int64
-		param := map[string]string{"users": "user_id", "upstreams": "account_id"}[view]
+		param := map[string]string{"users": "user_id", "user-sources": "user_id", "upstreams": "account_id"}[view]
 		if param != "" {
 			target, err = strconv.ParseInt(c.Query(param), 10, 64)
 			if err != nil || target <= 0 {
@@ -52,7 +61,6 @@ func (h *OpsHandler) RequestDiagnostics(view string) gin.HandlerFunc {
 			response.BadRequest(c, "Unsupported diagnostics filter")
 			return
 		}
-		relative := c.Query("start_time") == "" && c.Query("end_time") == ""
 		scope := map[string]any{"start": start.Unix(), "end": end.Unix(), "relative": relative}
 		if target > 0 {
 			scope[param] = target

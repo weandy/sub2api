@@ -298,6 +298,8 @@ export default {
       "label": "读取全站请求链路汇总与失败阶段",
       "category": "监控"
     },
+    "ops_ddiagnostics_dsources_dread": {"label": "读取访问来源及网络质量（敏感）", "category": "监控"},
+    "ops_ddiagnostics_dexits_dread": {"label": "查询指定用户的网络出口变化（敏感）", "category": "监控"},
     "ops_ddiagnostics_dedges_dread": {
       "label": "读取全站回源节点汇总",
       "category": "监控"

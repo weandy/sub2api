@@ -50,7 +50,7 @@ func TestOpsDiagnosticsScopeAndCoverage(t *testing.T) {
 		return svc.RequestDiagnostics(ctx, view, time.Unix(0, 0), time.Unix(300, 0), target, false)
 	}
 	ctx := adminaccess.WithPrincipal(context.Background(), &adminaccess.Principal{Policy: adminaccess.Policy{GlobalPermissions: []string{"ops.diagnostics.read"}}})
-	for _, view := range []string{"edges", "shapes", "requests", "users", "upstreams"} {
+	for _, view := range []string{"edges", "shapes", "requests", "users", "upstreams", "sources", "user-sources"} {
 		_, err = read(ctx, view, 1)
 		require.Equal(t, 403, infraerrors.Code(err), view)
 	}
@@ -294,4 +294,43 @@ func TestOpsDiagnosticsLifecycle(t *testing.T) {
 	stages := summary["http_200_stages"].(map[string]map[string]int64)
 	require.Equal(t, int64(104), stages["total"]["max"])
 	require.Equal(t, int64(1), stages["first_content_flush"]["n"])
+}
+
+func TestOpsAccessSources(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("DATA_DIR", root)
+	db, err := sql.Open("sqlite", filepath.Join(root, "responses-sources.sqlite"))
+	require.NoError(t, err)
+	defer db.Close()
+	mac := hmac.New(sha256.New, []byte("salt"))
+	mac.Write([]byte("user:7"))
+	_, err = db.Exec(`
+ CREATE TABLE metadata(start,until,salt,parse_errors);
+ INSERT INTO metadata VALUES(0,3600,'salt',0);
+ CREATE TABLE sources(at,host,cdn,edge,peer_country,source,user_tag,exit_tag,country,province,city,isp,asn,kind,version,automation,size,status,read_ms,kbps,visible_ms,received,sent);
+ INSERT INTO sources VALUES(1200,'api.example','cloudflare','HKG','HK','verified',?1,'FIRST','CN','','','ISP',1,'carrier',4,0,'>10MB',200,31000,420,36000,12000000,78),
+ (1400,'ai.example','dooki','','JP','verified',?1,'SECOND','CN','','','ISP',1,'carrier',4,0,'>10MB',200,3000,4000,11000,12000000,78),
+ (1500,'ai.example','dooki','','JP','verified',null,'SECOND','CN','','','ISP',1,'carrier',4,0,'>10MB',499,null,null,null,1000000,0);`, mac.Sum(nil))
+	require.NoError(t, err)
+	s := &OpsService{}
+	read := func(ctx context.Context, view string, target int64) (*DiagnosticsResult, error) {
+		return s.RequestDiagnostics(ctx, view, time.Unix(0, 0), time.Unix(3600, 0), target, false)
+	}
+	result, err := read(context.Background(), "user-sources", 7)
+	require.NoError(t, err)
+	report := result.Data.(*sourceReport)
+	require.Equal(t, 2, report.Requests)
+	require.Equal(t, 1, report.Switches)
+	require.NotEmpty(t, report.Groups[0].Exit)
+	require.NotEqual(t, "SECOND", report.Groups[0].Exit)
+	require.Equal(t, 1, report.Groups[1].Slow)
+	key := adminaccess.WithPrincipal(context.Background(), &adminaccess.Principal{Policy: adminaccess.Policy{GlobalPermissions: []string{"ops.diagnostics.sources.read"}}})
+	_, err = read(key, "user-sources", 7)
+	require.Equal(t, 403, infraerrors.Code(err))
+	result, err = read(key, "sources", 0)
+	require.NoError(t, err)
+	report = result.Data.(*sourceReport)
+	require.Equal(t, 3, report.Requests)
+	require.Empty(t, report.Groups[0].Exit)
+	require.Empty(t, report.Groups[0].Metrics)
 }

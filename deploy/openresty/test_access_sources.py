@@ -1,0 +1,55 @@
+import ipaddress
+import sqlite3
+import unittest
+from unittest.mock import Mock
+
+import access_sources as sources
+import source_geo
+
+
+class AccessSourcesTest(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.executescript(sources.SCHEMA)
+        self.db.executescript("""
+            CREATE TABLE uploads(event_tag,at,user_tag,read_ms,kbps);
+            CREATE TABLE lifecycle(event_tag,at,data);
+            CREATE TABLE observations(event_tag,at,large);
+        """)
+        self.row = dict(_at=123, host="ai.example", cdn="dooki", peer_ip="1.1.1.1", client_ip="8.8.8.8",
+                        ingress_id="a"*32, join_id="request", automation=0, size="1-5MB",
+                        status=200, received=1345000, sent=4321)
+        self.lookup = Mock()
+        self.lookup.locate.return_value = ("US", "", "", "Example", 15169, "unknown", 4)
+
+    def insert(self, **fields):
+        sources.ingest(self.db, self.db, self.lookup, b"secret", {**self.row, **fields})
+
+    def test_no_forged_or_ambiguous_address(self):
+        for addr in ["10.1.2.3", "1.1.1.1,8.8.8.8", "fe80::1", "127.0.0.1", "", "ff02::1"]:
+            self.assertIsNone(sources.address(addr))
+        self.assertEqual(sources.address("::ffff:8.8.8.8"), ipaddress.ip_address("8.8.8.8"))
+        for cdn in ("unknown", "axisnow", "direct"):
+            self.insert(cdn=cdn)
+            self.assertEqual(self.db.execute("SELECT source,exit_tag FROM sources").fetchone(), ("unknown", None))
+
+    def test_reload_and_compaction(self):
+        self.insert()
+        token = sources.hmac.digest(b"secret", b"ingress:request", "sha256")
+        self.db.execute("INSERT INTO uploads VALUES(?,123,'user',33000,81)", (token,))
+        self.db.execute("""INSERT INTO lifecycle VALUES(?,123,'{"first_tool":36000}')""", (token,))
+        self.insert()
+        self.assertEqual(self.db.execute("SELECT count(*),source,kbps,visible_ms FROM sources").fetchone(),
+                         (1, "verified", 81, 36000))
+        self.assertNotIn("8.8.8.8", str(self.db.execute("SELECT * FROM sources").fetchall()))
+        for days, counts in ((59, (1, 0, 0, 0)), (61, (0, 1, 1, 1)), (91, (0, 0, 1, 1)),
+                             (181, (0, 0, 0, 1)), (366, (0, 0, 0, 0))):
+            sources.expire(self.db, days * sources.DAY)
+            self.assertEqual(tuple(self.db.execute("SELECT count(*) FROM " + table).fetchone()[0]
+                                   for table in ("sources", "exits", "regions", "daily")), counts)
+
+    def test_asn_and_classification(self):
+        data = source_geo.ASN.pack(b"\x04\x08\x08\x08\0", b"\x04\x08\x08\x08\xff", 15169, b"Test")
+        self.assertEqual(source_geo.network(data, b"\x08"*4), (15169, "Test"))
+        self.assertEqual(source_geo.classify("", "CERNET"), "education")

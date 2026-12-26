@@ -800,6 +800,7 @@ const adminNavItems = computed((): NavItem[] => {
       children: [
         { path: '/admin/ops', label: t('admin.ops.title'), icon: ChartIcon },
         { path: '/admin/ops/diagnostics', label: t('opsDiagnostics.title'), icon: SignalIcon },
+        { path: '/admin/ops/sources', label: t('opsDiagnostics.sources.title'), icon: GlobeIcon },
       ],
     },
     { path: '/admin/users', label: t('nav.users'), icon: UsersIcon, hideInSimpleMode: true },
