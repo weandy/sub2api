@@ -1,0 +1,254 @@
+"""Fault injection for the OVH tools; never run Docker or change real releases."""
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+if sys.platform == "win32":
+    sys.modules.setdefault("fcntl", Mock())
+
+import publish as pub
+import release as rel
+
+A = "764813cba"
+B = "bbbbbbbbb"
+C = "ccccccccc"
+D = "ddddddddd"
+
+
+class WorkerTests(unittest.TestCase):
+    def test_ambiguous_workers_and_replaced_boot(self):
+        with patch.object(rel, "worker_pids", return_value=["42", "57"]):
+            self.assertIsNone(rel.serving("old"))
+        with (
+            patch.object(rel, "worker_pids", return_value=["42"]),
+            patch.object(rel, "digest", return_value="old"),
+            patch.object(rel, "boot_id", side_effect=["a", "b", "b", "b"]),
+        ):
+            self.assertIsNone(rel.serving("old"))
+            self.assertEqual(rel.serving("old"), "b")
+
+
+class ReleaseTests(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        root = Path(tmp).resolve()
+        self.compose = root / "compose"
+        self.managed = root / "managed"
+        self.managed.mkdir()
+        self.journal = root / "transaction"
+        self.tags = {}
+        self.hashes = {}
+        self.removed = []
+        self.swap = Mock(side_effect=self.switch)
+        for module in (rel, pub):
+            for key, value in dict(
+                COMPOSE=self.compose,
+                MANAGED=self.managed,
+                TRANSACTION=self.journal,
+                run=self.run_command,
+                boot_id=lambda: "stable",
+                installed=lambda: self.disk,
+                serving=lambda checksum: self.workers == [checksum],
+            ).items():
+                self.enterContext(patch.object(module, key, value))
+        self.enterContext(patch.object(pub, "swap", self.swap))
+        if sys.platform == "win32":
+            for module in (pub, rel):
+                self.enterContext(patch.object(module, "sync_dir"))
+        self.make(A, A, 1)
+        self.make(B, A)
+        self.activate(A)
+
+    def run_command(self, *args):
+        if args[:2] == ("docker", "compose"):
+            return json.dumps(
+                {"services": {"sub2api": {"image": self.compose.read_text()}}}
+            )
+        if args[:2] == ("docker", "cp"):
+            Path(args[-1]).write_bytes(
+                (self.managed / rel.current() / "sub2api").read_bytes()
+            )
+            return ""
+        if args[:2] == ("docker", "run"):
+            return self.hashes[args[-2]]
+        if args[:2] == ("docker", "tag"):
+            self.tags[args[-1]] = args[-2]
+            return ""
+        if args[:3] == ("docker", "image", "inspect"):
+            return json.dumps([{"Id": self.tags[args[-1]]}])
+        if args[:3] == ("docker", "image", "ls"):
+            return self.tags.get(args[-1], "")
+        if args[:3] == ("docker", "image", "rm"):
+            self.removed.append(self.tags.pop(args[-1]))
+            return ""
+        if args[:2] == ("docker", "ps"):
+            return ""
+        raise AssertionError(args)
+
+    def make(self, sha, previous, when=None):
+        folder = self.managed / sha
+        folder.mkdir()
+        binary = folder / "sub2api"
+        binary.write_bytes(sha.encode())
+        image = "sha256:" + rel.digest(binary)
+        self.tags[rel.TAG + sha] = image
+        self.hashes[image] = rel.digest(binary)
+        data = dict(sha=sha, previous=previous, image=image, binary=rel.digest(binary))
+        (folder / "manifest.json").write_text(json.dumps(data))
+        (folder / "qa.log").write_text("QA PASSED\n")
+        if when:
+            (folder / "live").write_text(str(when))
+            if sha != previous:
+                backup = folder / "rollback"
+                backup.mkdir()
+                (backup / "sub2api").write_bytes(previous.encode())
+                (backup / "docker-compose.yml").write_text(rel.TAG + previous)
+
+    def switch(self, binary, sha, lock):
+        self.disk = rel.digest(binary)
+        self.workers = [self.disk]
+
+    def activate(self, sha):
+        self.compose.write_text(rel.TAG + sha)
+        self.switch(self.managed / sha / "sub2api", sha, None)
+
+    def test_publish_and_rollback(self):
+        pub.promote(B, False, None)
+        self.assertEqual(rel.current(), B)
+        pub.promote(B, True, None)
+        self.assertEqual(rel.current(), A)
+        self.assertFalse(self.journal.exists())
+        pub.promote(B, False, None)
+
+    def test_late_ready_or_draining_cannot_certify_rollback(self):
+        pub.promote(B, False, None)
+        self.disk = rel.manifest(A)["binary"]
+        self.workers.append(self.disk)
+        self.swap.side_effect = None
+        with self.assertRaises(RuntimeError):
+            pub.promote(B, True, None)
+        self.assertFalse((self.managed / B / "rolled-back").exists())
+        self.assertTrue(self.journal.exists())
+        self.workers = [rel.manifest(B)["binary"]]
+        self.swap.side_effect = self.switch
+        pub.recover(None)
+        self.assertEqual(self.workers, [self.disk])
+        self.assertFalse(self.journal.exists())
+
+    def test_interrupted_after_swap(self):
+        with patch.object(pub, "finish", side_effect=OSError):
+            with self.assertRaises(OSError):
+                pub.promote(B, False, None)
+        self.assertEqual(rel.current(), B)
+        with self.assertRaises(RuntimeError):
+            rel.cleanup()
+        pub.recover(None)
+        pub.recover(None)
+        self.assertEqual(rel.current(), A)
+        self.assertFalse(self.journal.exists())
+
+    def test_failure_during_swap_and_restore(self):
+        def fail(binary, sha, lock):
+            if sha == B:
+                self.switch(binary, sha, lock)
+            raise OSError
+
+        self.swap.side_effect = fail
+        with self.assertRaises(OSError):
+            pub.promote(B, False, None)
+        self.assertTrue(self.journal.is_file())
+        self.swap.side_effect = self.switch
+        pub.recover(None)
+        self.assertEqual(self.disk, rel.manifest(A)["binary"])
+
+    def test_external_compose_edit(self):
+        def race(binary, sha, lock):
+            self.switch(binary, sha, lock)
+            self.compose.write_text(rel.TAG + C)
+
+        self.swap.side_effect = race
+        with self.assertRaises(RuntimeError):
+            pub.promote(B, False, None)
+        self.assertEqual(rel.current(), C)
+        self.assertTrue(self.journal.exists())
+        self.assertFalse((self.managed / B / "live").exists())
+
+    def test_changed_rollback_tag(self):
+        pub.promote(B, False, None)
+        self.tags[rel.TAG + A] = "sha256:" + "0" * 64
+        with self.assertRaises(RuntimeError):
+            pub.promote(B, True, None)
+        self.assertEqual(rel.current(), B)
+
+    def test_other_service_tag(self):
+        services = {"sub2api": {"image": "other"}, "sidecar": {"image": rel.TAG + A}}
+        with patch.object(rel, "run", return_value=json.dumps({"services": services})):
+            with self.assertRaises(RuntimeError):
+                rel.current()
+
+    def test_resume_tag_failure(self):
+        pending = self.managed / (".staged-" + B)
+        (self.managed / B).rename(pending)
+        del self.tags[rel.TAG + B]
+
+        def fail_tag(*args):
+            if args[:2] == ("docker", "tag"):
+                raise OSError
+            return self.run_command(*args)
+
+        with patch.object(rel, "run", side_effect=fail_tag):
+            with self.assertRaises(OSError):
+                rel.stage(B, self.managed, False)
+        self.assertTrue(pending.is_dir())
+        rel.stage(B, self.managed, False)
+        rel.stage(B, self.managed, False)
+        self.assertEqual(self.tags[rel.TAG + B], rel.manifest(B)["image"])
+
+    def history(self, previous=C):
+        pub.promote(B, False, None)
+        (self.managed / B / "live").write_text("2")
+        self.make(C, B, 3)
+        self.make(D, previous, 4)
+        self.activate(D)
+
+    def test_missing_manifest_blocks_all_gc(self):
+        self.history(A)
+        (self.managed / D / "manifest.json").unlink()
+        with self.assertRaises(FileNotFoundError):
+            rel.cleanup()
+        self.assertFalse(self.removed)
+
+    def test_missing_second_rollback_image(self):
+        self.history()
+        self.tags[rel.TAG + B] = "changed"
+        with self.assertRaises(RuntimeError):
+            rel.cleanup()
+        self.assertFalse(self.removed)
+
+    def test_gc_with_unexpected_workers(self):
+        self.history()
+        self.workers.append(rel.manifest(A)["binary"])
+        with self.assertRaises(RuntimeError):
+            rel.cleanup()
+        self.assertFalse(self.removed)
+
+    def test_gc_branch_preserves_direct_dependency(self):
+        self.history(A)
+        rel.cleanup()
+        self.assertFalse(self.removed)
+
+    def test_gc_dry_run_then_repeat(self):
+        self.history()
+        rel.cleanup(dry_run=True)
+        self.assertFalse(self.removed)
+        rel.cleanup()
+        rel.cleanup()
+        self.assertEqual(self.removed, [rel.manifest(A)["image"]])
+
+
+if __name__ == "__main__":
+    unittest.main()
