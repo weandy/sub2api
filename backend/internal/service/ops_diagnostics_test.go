@@ -305,6 +305,7 @@ func TestPrivateAccessLog(t *testing.T) {
 	_, err = db.Exec(`CREATE TABLE metadata(start,until,salt,parse_errors);
  INSERT INTO metadata VALUES(0,3600,'salt',0);
  CREATE TABLE publication(generation); INSERT INTO publication VALUES(1);
+ CREATE TABLE log_identity(epoch); INSERT INTO log_identity VALUES('0123456789abcdef0123456789abcdef');
  CREATE TABLE entries(id INTEGER PRIMARY KEY,at,host,cdn,client_ip,country,province,city,isp,asn,automation,size,status,read_ms,visible_ms);
  WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<51)
  INSERT INTO entries SELECT n,1200,'api.example','cloudflare','192.0.2.1','CN','GD','SZ','ISP',1,0,'>10MB',200,1100,NULL FROM seq;
@@ -350,7 +351,11 @@ func TestPrivateAccessLog(t *testing.T) {
 	require.Len(t, short.Data.(*accessPage).Entries, 1)
 	_, err = s.RequestDiagnostics(ctx, "access-log", time.Unix(1399, 0), time.Unix(1401, 0), 0, false, filter)
 	require.Equal(t, 409, infraerrors.Code(err))
-	_, err = db.Exec("DELETE FROM entries WHERE id=?", filter.Before)
+	_, err = db.Exec("UPDATE log_identity SET epoch='abcdef0123456789abcdef0123456789'")
+	require.NoError(t, err)
+	_, err = read(access, filter)
+	require.Equal(t, 409, infraerrors.Code(err))
+	_, err = db.Exec("UPDATE log_identity SET epoch='0123456789abcdef0123456789abcdef'; DELETE FROM entries WHERE id=2")
 	require.NoError(t, err)
 	_, err = read(access, filter)
 	require.Equal(t, 409, infraerrors.Code(err))

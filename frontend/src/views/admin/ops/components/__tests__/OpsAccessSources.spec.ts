@@ -75,7 +75,7 @@ it('keeps the selected endpoint when opening raw logs and resets pagination on f
     const entries = params.host === 'ai.example'
       ? [params.before ? { ...sample, id: 1, client_ip: '192.0.2.1' } : sample]
       : []
-    return { hosts, start: 20, end: 120, until: params.before ? 420 : 120, partial: true, data: { entries, next: params.before ? undefined : 2 } }
+    return { hosts, start: 20, end: 120, until: params.before ? 420 : 120, partial: true, data: { entries, next: params.before ? undefined : '0123456789abcdef0123456789abcdef.2' } }
   })
   const wrapper = mount(OpsAccessSources, {
     global: { plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { opsDiagnostics } } })] }
@@ -98,7 +98,7 @@ it('keeps the selected endpoint when opening raw logs and resets pagination on f
   expect(wrapper.text()).toContain('192.0.2.1')
   expect(wrapper.text()).toContain('仅部分覆盖')
   expect(fetchView).toHaveBeenLastCalledWith('access-log', {
-    host: 'ai.example', traffic: 'business', before: '2',
+    host: 'ai.example', traffic: 'business', before: '0123456789abcdef0123456789abcdef.2',
     start_time: '1970-01-01T00:00:20.000Z', end_time: '1970-01-01T00:02:00.000Z'
   }, expect.anything())
   await host.setValue('api.example')

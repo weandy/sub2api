@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+var accessCursor = regexp.MustCompile(`^[0-9a-f]{32}\.[1-9][0-9]{0,18}$`)
 var endpointHost = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
 
 // Each view is bound to a literal route so the Admin Key catalog can grant
@@ -82,8 +83,8 @@ func (h *OpsHandler) RequestDiagnostics(view string) gin.HandlerFunc {
 					filter.Size = value
 					continue
 				case key == "before":
-					filter.Before, err = strconv.ParseInt(value, 10, 64)
-					if err == nil && filter.Before > 0 && c.Query("start_time") != "" && c.Query("end_time") != "" {
+					if accessCursor.MatchString(value) && c.Query("start_time") != "" && c.Query("end_time") != "" {
+						filter.Before = value
 						continue
 					}
 				}

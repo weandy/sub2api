@@ -164,7 +164,7 @@ export interface AccessEntry {
 }
 
 export interface Views {
-  'access-log': { entries: AccessEntry[]; next?: number }
+  'access-log': { entries: AccessEntry[]; next?: string }
   sources: SourceReport
   'user-sources': SourceReport
   overview: UploadOverview

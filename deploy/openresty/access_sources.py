@@ -246,9 +246,14 @@ def build_sources(args, tmp):
             since, last, previous = db.execute("SELECT start,until,salt FROM metadata").fetchone()
             if salt != previous or end < last:
                 raise ValueError("Timing snapshot identity or time regressed")
-        if not args.backfill and since < args.live_since:
+        db.execute("CREATE TABLE IF NOT EXISTS live_baseline(since INTEGER)")
+        if args.backfill:
+            db.execute("DELETE FROM live_baseline")
+        elif not db.execute("SELECT 1 FROM live_baseline WHERE since=?", (args.live_since,)).fetchone():
             remove_history(db, args.live_since)
-            since = args.live_since
+            since = max(since, args.live_since)
+            db.execute("DELETE FROM live_baseline")
+            db.execute("INSERT INTO live_baseline VALUES(?)", (args.live_since,))
         db.execute("CREATE INDEX IF NOT EXISTS source_host ON sources(host,at)")
         db.execute("CREATE TABLE IF NOT EXISTS publication(generation BLOB)")
         db.execute("DELETE FROM publication")
@@ -290,6 +295,8 @@ def build_access(args, source, output, path):
         log.execute("ATTACH DATABASE ? AS live", (source.as_uri() + "?mode=ro&immutable=1",))
         log.executescript("""
             CREATE TABLE IF NOT EXISTS main.metadata(start INTEGER, until INTEGER, salt BLOB, parse_errors INTEGER);
+            CREATE TABLE IF NOT EXISTS log_identity(epoch TEXT);
+            INSERT INTO log_identity SELECT lower(hex(randomblob(16))) WHERE NOT EXISTS (SELECT 1 FROM log_identity);
             CREATE TABLE IF NOT EXISTS entries(
                 id INTEGER PRIMARY KEY, event BLOB UNIQUE, at INTEGER, host TEXT, cdn TEXT,
                 client_ip TEXT, country TEXT, province TEXT, city TEXT, isp TEXT, asn INTEGER,
@@ -332,9 +339,19 @@ def build_access(args, source, output, path):
             if not written.rowcount and log.execute(
                     "SELECT 1 FROM entries WHERE event=?", (event,)).fetchone():
                 raise ValueError("Access log identity changed")
+        # A rotation between scans can hide an existing row from the second pass.
+        # Refresh derived fields from the validated source snapshot even in that case.
+        log.execute("""UPDATE entries AS e SET
+            (country,province,city,isp,asn,read_ms,visible_ms,size)=
+            (s.country,s.province,s.city,s.isp,s.asn,s.read_ms,s.visible_ms,s.size)
+            FROM live.sources AS s WHERE e.event=s.event AND s.at>=? AND s.at<?""", (replay, end))
         missing = log.execute("""SELECT 1 FROM live.sources s LEFT JOIN entries e ON s.event=e.event
             WHERE s.at>=? AND s.at<? AND s.source!='historical'
-            AND (e.id IS NULL OR (s.source='verified' AND e.client_ip='')) LIMIT 1""", (replay, end)).fetchone()
+            AND (e.id IS NULL OR (s.source='verified')!=(e.client_ip!='') OR
+                 (s.at,s.host,s.cdn,s.status,s.automation,s.country,s.province,s.city,s.isp,s.asn,
+                  s.read_ms,s.visible_ms,s.size) IS NOT
+                 (e.at,e.host,e.cdn,e.status,e.automation,e.country,e.province,e.city,e.isp,e.asn,
+                  e.read_ms,e.visible_ms,e.size)) LIMIT 1""", (replay, end)).fetchone()
         if missing:
             raise ValueError("Missing private access entries")
         log.execute("DELETE FROM main.metadata")

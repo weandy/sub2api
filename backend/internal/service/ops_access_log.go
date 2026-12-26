@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
+	"strings"
 )
 
 type AccessFilter struct {
@@ -11,7 +13,7 @@ type AccessFilter struct {
 	Origin  string
 	Traffic string
 	Size    string
-	Before  int64
+	Before  string
 }
 
 type accessEntry struct {
@@ -34,7 +36,7 @@ type accessEntry struct {
 
 type accessPage struct {
 	Entries []accessEntry `json:"entries"`
-	Next    int64         `json:"next,omitempty"`
+	Next    string        `json:"next,omitempty"`
 }
 
 var errAccessCursor = errors.New("access log cursor expired")
@@ -65,6 +67,10 @@ func endpointHosts(ctx context.Context, conn *sql.Conn, start, end int64, log bo
 }
 
 func readAccessLog(ctx context.Context, conn *sql.Conn, start, end int64, filter AccessFilter) (*accessPage, error) {
+	var epoch string
+	if err := conn.QueryRowContext(ctx, "SELECT epoch FROM main.log_identity").Scan(&epoch); err != nil {
+		return nil, err
+	}
 	query := `SELECT id,at,host,cdn,client_ip,country,province,city,isp,asn,
  automation,size,status,read_ms,visible_ms FROM entries WHERE at>=? AND at<?`
 	args := []any{start, end}
@@ -87,10 +93,15 @@ func readAccessLog(ctx context.Context, conn *sql.Conn, start, end int64, filter
 		args = append(args, filter.Size)
 	}
 	// The anchor must still belong to the same window and filters after replay.
-	if filter.Before > 0 {
+	if filter.Before != "" {
+		identity, rawID, ok := strings.Cut(filter.Before, ".")
+		id, err := strconv.ParseInt(rawID, 10, 64)
+		if !ok || identity != epoch || err != nil || id <= 0 {
+			return nil, errAccessCursor
+		}
 		var at int64
 		anchor := "SELECT at FROM (" + query + " AND id=?)"
-		err := conn.QueryRowContext(ctx, anchor, append(args, filter.Before)...).Scan(&at)
+		err = conn.QueryRowContext(ctx, anchor, append(args, id)...).Scan(&at)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, errAccessCursor
 		}
@@ -98,7 +109,7 @@ func readAccessLog(ctx context.Context, conn *sql.Conn, start, end int64, filter
 			return nil, err
 		}
 		query += " AND (at,id)<(?,?)"
-		args = append(args, at, filter.Before)
+		args = append(args, at, id)
 	}
 	rows, err := conn.QueryContext(ctx, query+" ORDER BY at DESC,id DESC LIMIT 51", args...)
 	if err != nil {
@@ -108,7 +119,7 @@ func readAccessLog(ctx context.Context, conn *sql.Conn, start, end int64, filter
 	page := &accessPage{Entries: []accessEntry{}}
 	for rows.Next() {
 		if len(page.Entries) == 50 {
-			page.Next = page.Entries[49].ID
+			page.Next = epoch + "." + strconv.FormatInt(page.Entries[49].ID, 10)
 			break
 		}
 		var e accessEntry

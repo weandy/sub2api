@@ -12,7 +12,7 @@ const origin = ref('')
 const traffic = ref('business')
 const size = ref('')
 const entries = ref<AccessEntry[]>([])
-const next = ref<number>()
+const next = ref<string>()
 const windowInfo = ref<{ start: number; end: number; until: number; partial: boolean; outside: boolean }>()
 const iso = (seconds: number) => new Date(seconds * 1000).toISOString()
 const busy = ref(false)
@@ -23,7 +23,7 @@ const timestamp = (seconds: number) => new Date(seconds * 1000).toLocaleString(l
 })
 const seconds = (ms: number | null) => ms == null ? '—' : (ms / 1000).toFixed(2) + 's'
 
-async function load(before?: number) {
+async function load(before?: string) {
   controller?.abort()
   const current = new AbortController()
   controller = current
@@ -39,7 +39,7 @@ async function load(before?: number) {
     if (before && windowInfo.value) {
       params.start_time = iso(windowInfo.value.start)
       params.end_time = iso(windowInfo.value.end)
-      params.before = String(before)
+      params.before = before
     } else {
       params.time_range = props.range
     }

@@ -327,7 +327,7 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 		if len(filters) > 0 {
 			filter = filters[0]
 		}
-		if view == "access-log" && filter.Before > 0 && result.Partial {
+		if view == "access-log" && filter.Before != "" && result.Partial {
 			return nil, errAccessCursor
 		}
 		var userKey []byte

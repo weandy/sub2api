@@ -70,7 +70,7 @@ class AccessSourcesTest(unittest.TestCase):
                 self.db.backup(snapshot)
             sources.ingest(self.db, self.db, self.lookup, b"secret",
                            {**self.row, "_at": 50, "ingress_id": "c"*32}, legacy=True)
-            self.db.execute("UPDATE metadata SET until=120")
+            self.db.execute("UPDATE metadata SET start=120,until=120")
             self.db.execute("INSERT INTO daily(day) VALUES(0),(86400)")
             self.db.commit()
             with closing(sqlite3.connect(public)) as dest:
@@ -94,6 +94,15 @@ class AccessSourcesTest(unittest.TestCase):
                                      main.execute("SELECT generation FROM publication").fetchone())
                     self.assertEqual(main.execute("SELECT count(*) FROM sources").fetchone(), (2,))
                     self.assertEqual(main.execute("SELECT day FROM daily").fetchall(), [(86400,)])
+            with closing(sqlite3.connect(private)) as log:
+                epoch = log.execute("SELECT epoch FROM log_identity").fetchone()
+            self.lookup.locate.return_value = ("CN", "", "", "Moved", 1234, "unknown", 4)
+            # Rotation removes the row from the second scan after the first saw it.
+            with patch.object(sources, "records", side_effect=[rows, []]):
+                sources.publish(args)
+            with closing(sqlite3.connect(private)) as log:
+                self.assertEqual(log.execute("SELECT epoch FROM log_identity").fetchone(), epoch)
+                self.assertEqual(log.execute("SELECT DISTINCT isp,asn FROM entries").fetchall(), [("Moved", 1234)])
             old_pair = public.read_bytes(), private.read_bytes()
             replace = sources.os.replace
 
