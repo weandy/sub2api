@@ -8,6 +8,7 @@ const fetchView = vi.hoisted(() => vi.fn())
 vi.mock('@/api/admin/opsDiagnostics', () => ({ getDiagnostics: fetchView }))
 
 it('isolates targeted queries and filters network groups without exposing raw IPs', async () => {
+  fetchView.mockClear()
   const group = {
     first: 10, last: 100, source: 'verified', country: 'CN', province: '浙江',
     host: 'ai.example', cdn: 'dooki', peer_country: 'JP', exit: 'abc123', kind: 'education',
@@ -30,5 +31,35 @@ it('isolates targeted queries and filters network groups without exposing raw IP
   await wrapper.get('form').trigger('submit')
   expect(fetchView).toHaveBeenCalledTimes(1)
   expect(wrapper.text()).toContain(opsDiagnostics.invalidLink)
+  wrapper.unmount()
+})
+
+it('keeps totals, charts and details aligned with the large and verified filters', async () => {
+  const group = {
+    first: 10, last: 100, country: 'CN', province: '浙江', city: '杭州', isp: 'CERNET',
+    host: 'ai.example', cdn: 'dooki', source: 'verified', peer_country: 'JP', kind: 'education',
+    automation: false, requests: 9, non_200: 1, slow: 2, metrics: { read: { n: 8, p50: 2500, p95: 33000 } },
+    size: '>10MB'
+  }
+  fetchView.mockResolvedValue({ start: 10, end: 100, until: 100, data: { groups: [
+    group, { ...group, cdn: 'cloudflare', source: 'historical', size: '1-5MB', requests: 12 }
+  ] } })
+  const wrapper = mount(OpsAccessSources, {
+    global: { plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { opsDiagnostics } } })] }
+  })
+  await flushPromises()
+  expect(wrapper.get('dl').text()).toContain('21')
+  await wrapper.get('button.filter-chip').trigger('click')
+  expect(wrapper.get('dl').text()).toContain('25%')
+  expect(wrapper.get('.distribution').text()).not.toContain('Cloudflare')
+  expect(wrapper.findAll('tbody')).toHaveLength(1)
+  await wrapper.get('button.expand').trigger('click')
+  expect(wrapper.get('.detail').text()).toContain('JP')
+  await wrapper.get('.filters .action').trigger('click')
+  expect(wrapper.find('.detail').exists()).toBe(false)
+  expect(wrapper.findAll('tbody')).toHaveLength(2)
+  await wrapper.get('input[type=checkbox]').setValue(true)
+  expect(wrapper.get('.distribution').text()).not.toContain('Cloudflare')
+  expect(wrapper.findAll('tbody')).toHaveLength(1)
   wrapper.unmount()
 })

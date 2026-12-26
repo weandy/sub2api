@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import Icon from '@/components/icons/Icon.vue'
 import { getDiagnostics, type DiagnosticSnapshot, type SourceGroup, type SourceReport } from '@/api/admin/opsDiagnostics'
+import SourceDistribution from './SourceDistribution.vue'
 
 const props = defineProps<{ initialUser?: string }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const label = (key: string) => t('opsDiagnostics.sources.' + key)
 const user = ref(props.initialUser ?? '')
 const range = ref('24h')
@@ -18,6 +20,8 @@ const appliedUser = ref('')
 const busy = ref(false)
 const error = ref('')
 const limit = ref(50)
+const expanded = ref<SourceGroup>()
+const changedUser = computed(() => appliedUser.value !== user.value.trim())
 let controller: AbortController | undefined
 let timer: ReturnType<typeof setInterval>
 
@@ -28,7 +32,7 @@ async function load() {
   controller = current
   error.value = ''
   busy.value = false
-  snapshot.value = undefined
+  if (changedUser.value) snapshot.value = undefined
   if (id && (!/^[1-9]\d{0,18}$/.test(id) || (id.length === 19 && id > '9223372036854775807'))) {
     error.value = t('opsDiagnostics.invalidLink')
     return
@@ -48,133 +52,331 @@ async function load() {
   }
 }
 
+function changeRange(value: string) {
+  if (range.value === value) return
+  range.value = value
+  snapshot.value = undefined
+  void load()
+}
+
 onMounted(() => {
   void load()
   timer = setInterval(() => {
-    if (!document.hidden && !busy.value && appliedUser.value === user.value.trim()) void load()
+    if (!document.hidden && !busy.value && !changedUser.value) void load()
   }, 300000)
 })
 onUnmounted(() => {
   controller?.abort()
   clearInterval(timer)
 })
+
+const filtered = computed(() => Boolean(keyword.value || verified.value || size.value || traffic.value !== 'business'))
+function resetFilters() {
+  keyword.value = ''
+  size.value = ''
+  verified.value = false
+  traffic.value = 'business'
+}
+
 const rows = computed(() => {
   const query = keyword.value.toLowerCase().trim()
-  const groups = snapshot.value?.data.groups.filter(row =>
+  return snapshot.value?.data.groups.filter(row =>
     (!size.value || row.size === size.value) &&
     (!verified.value || row.source === 'verified') &&
     (traffic.value === 'all' || row.automation === (traffic.value === 'automation')) &&
     [row.host, row.cdn, row.edge, row.country, row.province, row.city, row.isp,
       row.exit, 'AS' + row.asn].join(' ').toLowerCase().includes(query)
   ) ?? []
+})
+const visibleRows = computed(() => {
+  const groups = rows.value.slice()
   if (sort.value === 'last') groups.sort((a, b) => b.last - a.last)
   if (sort.value === 'slow') groups.sort((a, b) => b.slow - a.slow)
-  return groups
+  return groups.slice(0, limit.value)
 })
-watch(rows, () => { limit.value = 50 })
+watch([rows, sort], () => {
+  limit.value = 50
+  expanded.value = undefined
+})
+
 const totals = computed(() => rows.value.reduce((sum, row) => ({
   n: sum.n + row.requests,
+  large: sum.large + (row.size === '>10MB' ? row.requests : 0),
   verified: sum.verified + (row.source === 'verified' ? row.requests : 0),
   timed: sum.timed + (row.metrics.read?.n ?? 0),
   slow: sum.slow + row.slow,
   errors: sum.errors + row.non_200
-}), { n: 0, verified: 0, timed: 0, slow: 0, errors: 0 }))
-function distribution(field: 'province' | 'isp' | 'cdn') {
-  const counts = new Map<string, number>()
-  for (const row of rows.value) {
-    const key = row[field] || (field === 'province' && row.country) || 'unknown'
-    counts.set(key, (counts.get(key) ?? 0) + row.requests)
-  }
-  return [...counts].sort((a, b) => b[1] - a[1]).slice(0, 5)
-}
-const time = (seconds: number) => new Date(seconds * 1000).toLocaleString()
+}), { n: 0, large: 0, verified: 0, timed: 0, slow: 0, errors: 0 }))
+
+const number = (n: number) => n.toLocaleString(locale.value)
+const percent = (n: number, total: number) => total ? (n / total).toLocaleString(locale.value, {
+  style: 'percent', maximumFractionDigits: 2
+}) : '—'
+const time = (seconds: number) => new Date(seconds * 1000).toLocaleString(locale.value, {
+  month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false
+})
+const stats = computed(() => {
+  const { n, large, verified, timed, slow, errors } = totals.value
+  return [
+    { icon: 'chart', tone: 'text-primary-600 dark:text-primary-400', title: t('opsDiagnostics.total'),
+      count: n, detail: t('opsDiagnostics.sources.verifiedCount', { n: number(verified) }) },
+    { icon: 'upload', tone: 'text-blue-600 dark:text-blue-400', title: label('large'),
+      count: large, detail: t('opsDiagnostics.sources.share', { value: percent(large, n) }) },
+    { icon: 'clock', tone: 'text-amber-600 dark:text-amber-400', title: label('slowCount'),
+      count: slow, detail: t('opsDiagnostics.sources.timed', { n: number(timed), value: percent(slow, timed) }) },
+    { icon: 'exclamationCircle', tone: 'text-rose-600 dark:text-rose-400', title: label('non200'),
+      count: errors, detail: t('opsDiagnostics.sources.share', { value: percent(errors, n) }) }
+  ] as const
+})
 function metric(row: SourceGroup, name: string, stat: 'p50' | 'p95' = 'p50') {
   const value = row.metrics[name]?.[stat]
   return value === undefined ? '—' : (value / 1000).toFixed(2)
 }
+function bucket(value: string) {
+  if (value === 'unknown') return label('unknown')
+  if (value === '0') return '0 B'
+  return value.replace('>', '> ').replace('-', '–').replace('MB', ' MB')
+}
 </script>
 
 <template>
-  <section class="space-y-4">
-    <div class="card space-y-3 p-5">
-      <h1 class="text-xl font-semibold">{{ label('title') }}</h1>
-      <form class="flex flex-wrap items-end gap-3" @submit.prevent="load">
-        <label>{{ t('opsDiagnostics.range') }}
-          <select v-model="range" class="input mt-1" @change="load">
-            <option v-for="r in ['1h','6h','24h','7d','30d','60d']" :key="r">{{ r }}</option>
-          </select>
-        </label>
-        <label>{{ t('opsDiagnostics.users') }}
-          <input v-model="user" class="input mt-1" inputmode="numeric" :placeholder="label('optional')" />
-        </label>
-        <button class="btn btn-primary" :disabled="busy">{{ t('opsDiagnostics.refresh') }}</button>
-      </form>
-      <p v-if="error" role="alert">{{ error }}</p>
-      <p v-if="busy" role="status">{{ t('opsDiagnostics.loading') }}</p>
-      <template v-if="snapshot">
-        <p class="text-sm text-gray-500">
-          <span v-if="snapshot.outside">{{ t('opsDiagnostics.empty') }}</span>
-          <span v-else-if="snapshot.partial">{{ t('opsDiagnostics.partial', { time: time(snapshot.start) + ' – ' + time(snapshot.end) }) }}</span>
-          <span v-else>{{ time(snapshot.start) }} – {{ time(snapshot.end) }}</span>
-          · {{ t('opsDiagnostics.updated', { time: time(snapshot.until) }) }} · {{ t('opsDiagnostics.autoRefresh') }}
-          <span v-if="appliedUser"> · {{ t('opsDiagnostics.sources.switches', { id: appliedUser, n: snapshot.data.switches }) }}</span>
-        </p>
-        <p v-if="snapshot.data.truncated" class="text-amber-600">{{ label('truncated') }}</p>
-        <p v-if="snapshot.parse_errors">{{ t('opsDiagnostics.parse', { n: snapshot.parse_errors }) }}</p>
-        <div class="flex flex-wrap items-center gap-3">
-          <input v-model="keyword" type="search" class="input flex-1" :placeholder="label('search')" :aria-label="label('search')" />
-          <select v-model="traffic" class="input !w-auto" :aria-label="label('traffic')">
-            <option v-for="key in ['business','automation','all']" :key="key" :value="key">{{ label(key) }}</option>
-          </select>
-          <select v-model="size" class="input !w-auto" :aria-label="t('opsDiagnostics.sizeBucket')">
-            <option value="">{{ label('sizes') }}</option>
-            <option v-for="key in ['>10MB','5-10MB','1-5MB','0-1MB','0','unknown']" :key="key">{{ key }}</option>
-          </select>
-          <select v-model="sort" class="input !w-auto" :aria-label="label('order')">
-            <option v-for="key in ['requests','slow','last']" :key="key" :value="key">{{ label(key) }}</option>
-          </select>
-          <label><input v-model="verified" type="checkbox" /> {{ label('onlyVerified') }}</label>
-        </div>
-        <p class="text-sm tabular-nums">{{ t('opsDiagnostics.sources.summary', totals) }}</p>
-      </template>
-    </div>
-    <template v-if="snapshot">
-      <div v-if="rows.length" class="grid gap-4 md:grid-cols-3">
-        <div v-for="field in (['province','isp','cdn'] as const)" :key="field" class="card space-y-2 p-4">
-          <h2 class="font-semibold">{{ label(field) }}</h2>
-          <div v-for="[key, count] in distribution(field)" :key="key" class="text-sm">
-            <div class="flex justify-between gap-2"><span class="truncate" :title="key">{{ key }}</span><span>{{ count.toLocaleString() }}</span></div>
-            <div class="mt-1 h-1 rounded bg-gray-100 dark:bg-gray-700"><div class="h-1 rounded bg-primary-500" :style="{ width: count / totals.n * 100 + '%' }" /></div>
-          </div>
+  <section class="sources space-y-4 pb-6 text-sm tabular-nums">
+    <header class="flex flex-wrap items-center justify-between gap-4">
+      <div>
+        <h1 class="text-xl font-semibold tracking-tight">{{ label('title') }}</h1>
+        <div class="hint mt-1 flex flex-wrap items-center gap-x-2">
+          <span v-if="snapshot">{{ t('opsDiagnostics.updated', { time: time(snapshot.until) }) }}</span>
+          <span v-if="snapshot" aria-hidden="true">·</span>
+          {{ t('opsDiagnostics.autoRefresh') }}
         </div>
       </div>
-      <div class="card p-4">
-        <p class="mb-4 text-sm text-gray-500">{{ label('note') }}</p>
-        <p v-if="!rows.length">{{ t('opsDiagnostics.empty') }}</p>
-        <div v-else class="overflow-x-auto">
-          <table class="w-full whitespace-nowrap text-left text-sm tabular-nums">
-            <thead><tr><th v-for="key in ['origin','network','route','volume','read','speed','visible','last']" :key="key">{{ label(key) }}</th></tr></thead>
-            <tbody>
-              <tr v-for="(row, index) in rows.slice(0,limit)" :key="index" class="border-t border-gray-200 dark:border-gray-700">
-                <td>{{ [row.country,row.province,row.city].filter(Boolean).join(' · ') || '—' }}<small>{{ label(row.source) }} {{ row.exit ? '#' + row.exit : '' }}</small></td>
-                <td>{{ row.isp || '—' }}<small>{{ row.asn ? 'AS' + row.asn : '—' }} · {{ label(row.kind) }} {{ row.version ? 'IPv' + row.version : '' }}</small></td>
-                <td>{{ row.host }}<small>{{ row.cdn }} {{ row.edge }} · {{ label('peer') }} {{ row.peer_country || '—' }}</small></td>
-                <td>{{ row.requests }} / {{ row.non_200 }}<small>{{ row.size }} · {{ label(row.automation ? 'automation' : 'business') }}</small></td>
-                <td>{{ metric(row,'read') }} / {{ metric(row,'read','p95') }}<small>≥30s {{ row.slow }} / {{ row.metrics.read?.n ?? 0 }}</small></td>
-                <td>{{ metric(row,'kbps') }}<small>n={{ row.metrics.kbps?.n ?? 0 }}</small></td>
-                <td>{{ metric(row,'visible') }}<small>n={{ row.metrics.visible?.n ?? 0 }}</small></td>
-                <td>{{ time(row.last) }}<small>{{ time(row.first) }}</small></td>
-              </tr>
-            </tbody>
-          </table>
-          <button v-if="limit < rows.length" class="btn btn-secondary mt-3" @click="limit += 50">{{ label('more') }}</button>
+      <form class="query flex flex-wrap items-center gap-2" @submit.prevent="load">
+        <div class="segment" role="group" :aria-label="t('opsDiagnostics.range')">
+          <button v-for="r in ['1h','6h','24h','7d','30d','60d']" :key="r" type="button"
+            :aria-pressed="range === r" @click="changeRange(r)">{{ r }}</button>
         </div>
+        <label class="relative min-w-0 flex-1">
+          <Icon name="user" size="sm" class="field-icon" />
+          <input v-model="user" class="input !pl-8" inputmode="numeric" :aria-label="t('opsDiagnostics.users')"
+            :placeholder="label('optional')" />
+        </label>
+        <button class="btn btn-primary !h-9 !gap-1.5 !px-3" :disabled="busy">
+          <Icon :name="busy || !changedUser ? 'refresh' : 'search'" size="sm" :class="{ 'animate-spin': busy }" />
+          {{ label(changedUser ? 'query' : 'refresh') }}
+        </button>
+      </form>
+    </header>
+    <p v-if="error" class="notice" role="alert">{{ error }}</p>
+    <div v-if="busy && !snapshot" class="card p-10 text-center" role="status">{{ t('opsDiagnostics.loading') }}</div>
+    <template v-if="snapshot">
+      <p v-if="appliedUser" class="font-medium text-primary-700 dark:text-primary-300">
+        {{ t('opsDiagnostics.sources.switches', { id: appliedUser, n: snapshot.data.switches }) }}
+      </p>
+      <p v-if="snapshot.partial && !snapshot.outside" class="notice">
+        {{ t('opsDiagnostics.partial', { time: time(snapshot.start) + ' – ' + time(snapshot.end) }) }}
+      </p>
+      <p v-if="snapshot.data.truncated" class="notice">{{ label('truncated') }}</p>
+      <p v-if="snapshot.parse_errors" class="notice">{{ t('opsDiagnostics.parse', { n: snapshot.parse_errors }) }}</p>
+      <div class="card overflow-hidden">
+        <div class="filters flex flex-wrap items-center gap-3 border-b px-4 py-3">
+          <label class="relative min-w-0 flex-1">
+            <Icon name="search" size="sm" class="field-icon" />
+            <input v-model="keyword" type="search" class="input !pl-8" :placeholder="label('search')" :aria-label="label('search')" />
+          </label>
+          <div class="selects flex gap-3">
+            <select v-model="traffic" class="input" :aria-label="label('traffic')">
+              <option v-for="key in ['business','automation','all']" :key="key" :value="key">{{ label(key) }}</option>
+            </select>
+            <select v-model="size" class="input" :aria-label="t('opsDiagnostics.sizeBucket')">
+              <option value="">{{ label('sizes') }}</option>
+              <option v-for="key in ['>10MB','5-10MB','1-5MB','0-1MB','0','unknown']" :key="key" :value="key">{{ bucket(key) }}</option>
+            </select>
+          </div>
+          <button class="filter-chip" :aria-pressed="size === '>10MB'" @click="size = size === '>10MB' ? '' : '>10MB'">
+            &gt; 10 MB
+          </button>
+          <label class="flex cursor-pointer items-center gap-2 whitespace-nowrap">
+            <input v-model="verified" type="checkbox" class="sr-only" />
+            <span aria-hidden="true" class="toggle"></span>
+            {{ label('onlyVerified') }}
+          </label>
+          <button v-if="filtered" class="action" @click="resetFilters">{{ label('reset') }}</button>
+        </div>
+        <dl class="stats grid grid-cols-2">
+          <div v-for="stat in stats" :key="stat.icon" class="px-5 py-4">
+            <dt class="flex items-center gap-2 font-medium text-gray-600 dark:text-dark-300">
+              <Icon :name="stat.icon" size="sm" :class="stat.tone" :stroke-width="2" />{{ stat.title }}
+            </dt>
+            <dd class="mt-1.5 text-[1.75rem] font-semibold leading-tight tracking-tight">{{ number(stat.count) }}</dd>
+            <dd class="hint mt-1">{{ stat.detail }}</dd>
+          </div>
+        </dl>
+      </div>
+
+      <SourceDistribution v-if="rows.length" :rows="rows" :total="totals.n" />
+
+      <div class="card overflow-hidden">
+        <div class="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+          <h2 class="flex items-center gap-2 text-base font-semibold">
+            {{ label('groups') }} <span class="hint font-normal">{{ number(rows.length) }}</span>
+          </h2>
+          <div class="flex flex-wrap items-center gap-3">
+            <details class="hint">
+              <summary class="cursor-pointer">{{ label('method') }}</summary>
+              <p class="mt-2 max-w-lg leading-5">{{ label('note') }}</p>
+              <p v-if="!snapshot.outside" class="mt-1">{{ time(snapshot.start) }} – {{ time(snapshot.end) }}</p>
+            </details>
+            <select v-model="sort" class="input" :aria-label="label('order')">
+              <option v-for="key in ['requests','slow','last']" :key="key" :value="key">{{ label(key) }}</option>
+            </select>
+          </div>
+        </div>
+        <div v-if="!rows.length" class="flex flex-col items-center gap-3 border-t py-12 text-gray-500 dark:text-dark-400">
+          <Icon name="inbox" size="xl" />
+          <p role="status">{{ t('opsDiagnostics.empty') }}</p>
+          <button v-if="filtered" class="action" @click="resetFilters">{{ label('reset') }}</button>
+        </div>
+        <table v-else class="w-full table-fixed text-left">
+          <thead class="bg-gray-50 text-xs text-gray-500 dark:bg-dark-900/60 dark:text-dark-300">
+            <tr>
+              <th class="w-[23%]">{{ label('origin') }}</th>
+              <th class="w-[20%]">{{ label('route') }}</th>
+              <th>{{ label('volume') }}</th>
+              <th>{{ label('read') }}</th>
+              <th>{{ label('speed') }}</th>
+              <th>{{ label('visible') }}</th>
+              <th class="w-12"><span class="sr-only">{{ label('details') }}</span></th>
+            </tr>
+          </thead>
+          <tbody v-for="(row, index) in visibleRows" :key="index">
+            <tr class="group-row" :class="{ active: expanded === row }">
+              <td>
+                <div class="flex items-center gap-2">
+                  <span class="font-medium">{{ [row.country,row.province,row.city].filter(Boolean).join(' · ') || '—' }}</span>
+                  <span class="source" :class="{ verified: row.source === 'verified' }">{{ label(row.source) }}</span>
+                </div>
+                <small>{{ row.isp || '—' }} {{ row.asn ? '· AS' + row.asn : '' }}</small>
+                <small v-if="row.exit" class="font-mono">#{{ row.exit }}</small>
+              </td>
+              <td>
+                <div class="font-medium">{{ row.host || '—' }}</div>
+                <small>{{ label(row.cdn) }} {{ row.edge }} · {{ bucket(row.size) }}</small>
+                <small v-if="sort === 'last'">{{ time(row.last) }}</small>
+              </td>
+              <td :data-label="label('volume')">
+                <span class="font-medium">{{ number(row.requests) }}</span>
+                <small :class="{ failure: row.non_200 }">{{ label('non200') }} · {{ number(row.non_200) }}</small>
+              </td>
+              <td :data-label="label('read')">
+                {{ metric(row,'read') }} <span class="text-gray-400">/</span> {{ metric(row,'read','p95') }}
+                <small :class="{ slow: row.slow }">≥30s · {{ number(row.slow) }} / {{ number(row.metrics.read?.n ?? 0) }}</small>
+              </td>
+              <td :data-label="label('speed')">
+                {{ metric(row,'kbps') }}
+                <small>n = {{ number(row.metrics.kbps?.n ?? 0) }}</small>
+              </td>
+              <td :data-label="label('visible')">
+                {{ metric(row,'visible') }}
+                <small>n = {{ number(row.metrics.visible?.n ?? 0) }}</small>
+              </td>
+              <td>
+                <button class="expand" :aria-label="label('details') + ' ' + row.host" :aria-expanded="expanded === row"
+                  :aria-controls="'source-detail-' + index" @click="expanded = expanded === row ? undefined : row">
+                  <Icon name="chevronDown" size="sm" :class="{ 'rotate-180': expanded === row }" />
+                </button>
+              </td>
+            </tr>
+            <tr v-if="expanded === row" :id="'source-detail-' + index" class="detail">
+              <td colspan="7">
+                <div class="flex flex-wrap gap-x-6 gap-y-2">
+                  <span>{{ label(row.kind) }} {{ row.version ? '· IPv' + row.version : '' }}</span>
+                  <span>{{ label('peer') }} · {{ row.peer_country || '—' }}</span>
+                  <span>{{ label(row.automation ? 'automation' : 'business') }}</span>
+                  <span>{{ label('first') }} · {{ time(row.first) }}</span>
+                  <span>{{ label('last') }} · {{ time(row.last) }}</span>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <button v-if="limit < rows.length" class="action w-full border-t py-4" @click="limit += 50">{{ label('more') }}</button>
       </div>
     </template>
   </section>
 </template>
 
 <style scoped>
-th, td { padding: 0.75rem 1rem 0.75rem 0; }
-small { display: block; margin-top: 0.25rem; opacity: 0.72; }
+.sources { container-type: inline-size; }
+.hint, small { @apply text-xs text-gray-500 dark:text-dark-400; }
+small { @apply mt-1 block; }
+small.failure { @apply text-rose-600 dark:text-rose-400; }
+small.slow { @apply text-amber-700 dark:text-amber-400; }
+.notice { @apply rounded-lg bg-amber-50 px-4 py-2 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300; }
+.action { @apply font-medium text-primary-700 hover:underline dark:text-primary-300; }
+.query { width: min(100%, 35rem); }
+.input { @apply h-9 rounded-lg px-3 py-1 text-sm; }
+select.input { @apply w-auto cursor-pointer pr-2; }
+.field-icon { @apply pointer-events-none absolute left-2.5 top-2.5 text-gray-400; }
+.segment { @apply flex rounded-lg border bg-gray-100 p-0.5 dark:bg-dark-900; }
+.segment button { @apply flex-1 rounded-md px-2.5 py-1 text-[13px] font-medium text-gray-600 hover:text-primary-700 dark:text-dark-300; }
+.segment button[aria-pressed=true] { @apply bg-white text-primary-700 shadow-sm dark:bg-dark-700 dark:text-primary-300; }
+.filter-chip { @apply h-9 rounded-lg border px-3 font-medium hover:border-primary-500; }
+.filter-chip[aria-pressed=true] { @apply border-primary-300 bg-primary-50 text-primary-700 dark:border-primary-600 dark:bg-primary-900/40 dark:text-primary-300; }
+.toggle { @apply flex h-5 w-9 shrink-0 items-center rounded-full bg-gray-300 px-0.5 transition-colors dark:bg-dark-600; }
+.toggle::before { content: ''; @apply h-4 w-4 rounded-full bg-white shadow-sm transition-transform; }
+input:checked + .toggle { @apply bg-primary-600; }
+input:checked + .toggle::before { transform: translateX(1rem); }
+input:focus-visible + .toggle { @apply ring-2 ring-primary-500 ring-offset-2; }
+.stats > div + div { @apply border-l; }
+th, td { @apply border-t px-2 py-3 align-middle; overflow-wrap: anywhere; }
+th { @apply font-medium; }
+th:first-child, td:first-child { @apply pl-5; }
+th:nth-child(n+3), td:nth-child(n+3) { @apply text-right; }
+.source { @apply shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600 dark:bg-dark-700 dark:text-dark-300; }
+.source.verified { @apply bg-primary-50 text-primary-700 dark:bg-primary-900/50 dark:text-primary-300; }
+.expand { @apply grid h-8 w-8 place-items-center rounded-lg text-gray-500 hover:bg-primary-50 hover:text-primary-700 dark:text-dark-300 dark:hover:bg-dark-700; }
+.group-row:hover, .group-row.active, .detail { @apply bg-gray-50/80 dark:bg-dark-900/50; }
+.detail td { @apply border-0 pb-4 pt-1 text-xs text-gray-600 dark:text-dark-300; }
+@container (min-width: 45rem) {
+  .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container (max-width: 53rem) {
+  .filters label:first-child { flex-basis: 100%; }
+  .query { width: 100%; }
+  table, tbody, .detail, .detail td { display: block; }
+  thead { display: none; }
+  .group-row { @apply relative grid grid-cols-4 gap-3 border-t p-4; }
+  .group-row td { @apply border-none p-0 text-left; }
+  .group-row td:nth-child(-n+2) { @apply col-span-2; }
+  .group-row td:nth-child(2) { @apply pr-9; }
+  .group-row td:last-child { @apply absolute right-3 top-3; }
+  td[data-label]::before { content: attr(data-label); @apply mb-1 block text-xs text-gray-500 dark:text-dark-400; }
+}
+@container (max-width: 44.99rem) {
+  .stats > div { @apply px-4 py-3; }
+  .stats > div:nth-child(odd) { border-left: 0; }
+  .stats > div:nth-child(n+3) { @apply border-t; }
+}
+@container (max-width: 34rem) {
+  .segment { width: 100%; }
+  .segment button { @apply px-1; }
+  .filters { @apply grid grid-cols-[auto_1fr_auto] gap-2 p-3; }
+  .filters label:first-child { grid-column: 1 / -1; }
+  .selects { @apply col-span-full gap-2; }
+  .filters select { @apply min-w-0 flex-1 px-1 text-[13px]; }
+  .filters select:first-of-type { flex-grow: 1.35; }
+  .filters .action { @apply justify-self-end text-xs; }
+  .filters label:last-of-type { @apply text-xs; }
+  .filters .filter-chip { @apply px-2 text-xs; }
+  .stats > div { @apply p-3; }
+  .stats dt { @apply gap-1 text-xs; }
+  .group-row { @apply grid-cols-2; }
+  .group-row td:first-child { @apply pr-8; }
+  .group-row td:nth-child(2) { @apply flex flex-wrap items-baseline gap-x-2; }
+}
+@container (max-width: 20rem) {
+  .filters .action { grid-column: 1 / -1; }
+  .selects { flex-wrap: wrap; }
+  .filters select { flex-basis: 100%; }
+}
 </style>
