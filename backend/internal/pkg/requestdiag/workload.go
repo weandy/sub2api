@@ -8,6 +8,7 @@ import (
 // Retain the raw execution choices only as ephemeral, keyed fingerprints.
 // Two different values coalesced into the same reporting bucket must not pair.
 type executionProfile struct {
+	verified                             bool
 	requested, effective, sent, observed uint64
 }
 
@@ -130,7 +131,6 @@ func (d *Trace) Workload(accountID int64, model string, requested, effective, se
 	if a.Status != 200 || a.Connections != 1 || a.WriteError || a.WaitHeaderMS == nil {
 		return
 	}
-	d.profile = executionProfile{choiceHash(requested), choiceHash(effective), choiceHash(sent), choiceHash(&observed)}
 	if model != "" {
 		d.model = maphash.String(observationSeed, model)
 	}
@@ -143,6 +143,15 @@ func (d *Trace) Workload(accountID int64, model string, requested, effective, se
 			"gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex", "gpt-5.3-codex-spark", "gpt-5.2", "gpt-5.2-codex", "codex-auto-review"),
 		RequestedEffort: effort(requested), Effort: effort(effective), Tier: tier(sent), ObservedTier: tier(&observed), Stream: stream,
 		Input: tokens(input), Output: tokens(output), Read: tokens(read), Creation: tokens(creation), Ratio: cacheRatio(input, read),
+	}
+	// Normalization can collapse unsupported effort and response tiers to nil
+	// or "". An omitted request tier is valid (explicit tiers are validated
+	// at ingress), but always require an actual reported upstream tier.
+	w := d.report.Workload
+	known := func(s string) bool { return s != "unknown" && s != "other" }
+	d.profile = executionProfile{
+		verified:  known(w.RequestedEffort) && known(w.Effort) && known(w.ObservedTier) && (sent == nil || known(w.Tier)),
+		requested: choiceHash(requested), effective: choiceHash(effective), sent: choiceHash(sent), observed: choiceHash(&observed),
 	}
 	if read >= 0 && read <= input && input > 0 {
 		d.cache = new(int(float64(read) / float64(input) * 10000))

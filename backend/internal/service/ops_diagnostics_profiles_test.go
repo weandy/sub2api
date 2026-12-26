@@ -6,6 +6,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"net/http"
+	"net/http/httptrace"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestdiag"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -106,6 +110,42 @@ func TestOpsDiagnosticsCurveSummary(t *testing.T) {
 	require.Equal(t, int64(1200), out[0].Metrics["slow_ms"]["p50"])
 	require.NotContains(t, out[0].Metrics, "gap_lt50")
 	require.NotContains(t, out[0].Metrics, "tail_kbps")
+}
+
+func TestRequestDiagNormalizedWaitPair(t *testing.T) {
+	turn := func(effort, tier string) *requestdiag.SessionObservation {
+		ctx, d := requestdiag.Begin(context.Background(), "identity", false, 0)
+		body := []byte(`{"reasoning":{"effort":"` + effort + `"}}`)
+		d.Decoded(len(body))
+		d.AuditInput(len(body), false)
+		d.TagSession(11, 22, t.Name())
+		d.ScopeKey(33)
+		req, err := http.NewRequestWithContext(ctx, "POST", "https://example.invalid/responses", nil)
+		require.NoError(t, err)
+		req, done := requestdiag.TraceHTTP(requestdiag.UpstreamForAccount(req, 44))
+		hooks := httptrace.ContextClientTrace(req.Context())
+		hooks.GotConn(httptrace.GotConnInfo{})
+		hooks.WroteRequest(httptrace.WroteRequestInfo{})
+		hooks.GotFirstResponseByte()
+		done(&http.Response{StatusCode: 200})
+		result := OpenAIForwardResult{
+			Model: "gpt-5.5", UpstreamResponseModel: "gpt-5.5",
+			RequestedReasoningEffort:    CanonicalRequestedReasoningEffort(body),
+			ReasoningEffort:             extractOpenAIReasoningEffortFromBody(body, "gpt-5.5"),
+			UpstreamResponseServiceTier: normalizeObservedOpenAIServiceTier(tier),
+			Usage:                       OpenAIUsage{InputTokens: 100, CacheReadInputTokens: 80}, diagnosticComplete: true,
+		}
+		result.RecordDiagnosticWorkload(d, 44)
+		report, _ := d.FinishForAccount(200, false, 44)
+		require.NotNil(t, report.Session)
+		return report.Session
+	}
+	turn("high", "default")
+	require.NotNil(t, turn("high", "default").PreviousWaitMS)
+	turn("unknown-a", "default")
+	require.Nil(t, turn("unknown-b", "default").PreviousWaitMS)
+	turn("high", "unknown-a")
+	require.Nil(t, turn("high", "unknown-b").PreviousWaitMS)
 }
 
 func TestRequestDiagExplicitCacheZero(t *testing.T) {

@@ -24,7 +24,7 @@ func TestSessionObservationContinuous(t *testing.T) {
 		d.report.Sends = 1
 		d.report.Attempts = []Attempt{{accountID: 9, route: 1, Status: 200, Connections: 1, WaitHeaderMS: &ms, WaitByteMS: &ms}}
 		d.report.Quality.Terminal = "completed"
-		d.Workload(9, "test", nil, &effort, nil, "", true, 100, 10, 20, 0, response)
+		d.Workload(9, "test", &effort, &effort, nil, "default", true, 100, 10, 20, 0, response)
 		report, _ := d.FinishForAccount(200, false, 9)
 		return report.Session
 	}

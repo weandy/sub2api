@@ -136,7 +136,7 @@ func (d *Trace) observeSession(account int64) {
 	}
 	o.RouteChanged = new(prev.route != cur.route)
 	o.PreviousCache = prev.cache
-	if cur.wait != nil && cur.model != 0 && cur.route != 0 && cur.responseModel != 0 &&
+	if cur.wait != nil && cur.profile.verified && cur.model != 0 && cur.route != 0 && cur.responseModel != 0 &&
 		prev.account == cur.account && prev.model == cur.model && prev.route == cur.route &&
 		prev.responseModel == cur.responseModel && prev.profile == cur.profile && prev.stream == cur.stream {
 		o.PreviousWaitMS = prev.wait
