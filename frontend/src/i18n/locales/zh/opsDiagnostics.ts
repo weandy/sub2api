@@ -1,4 +1,5 @@
 export default {
+  visitorCoverage: '本窗口首条入口观测 {since} · 共 {n} 笔',
   visitorTitle: '入口协议与会话变化',
   visitorNode: '线路 · 节点 · 大小',
   visitorProtocol: '访客 HTTP · TLS',
@@ -9,10 +10,10 @@ export default {
   growth: '平均增量 MB（对数）· 正文 / 工具结果',
   repeatInput: '重复输入占正文',
   cacheDrop: '缓存骤降 / 可比',
-  changeFactors: '骤降伴随变化 · 账号 / 模型 / 路由 / 工具',
+  changeFactors: '骤降伴随变化 · 账号 / 发送模型 / 响应模型 / 路由 / 工具',
   otherSizes: '其他大小',
   visitorNote: 'unknown 表示缺少可信访客数据。节点为 CF 机房或匿名回源节点。会话按实例、UTC 日和密钥去重。每行独立计数。',
-  comparisonNote: '按当前请求分组，对比 30 分钟内上次可核验的同会话请求。工具增量和逐项字节重复率需两次均有结构采样。缓存从 ≥90% 降至 <50% 计为骤降。各项变化可重叠，工具列为变化数 / 可比数。',
+  comparisonNote: '按当前请求分组，对比 30 分钟内上次可核验的同会话请求。工具增量和逐项字节重复率需两次均有结构采样。缓存从 ≥90% 降至 <50% 计为骤降。各项变化可重叠，响应模型和工具列为变化数 / 可比数。',
   title: '请求链路诊断',
   scope: 'Responses 请求链路诊断',
   allCoverage: '全尺寸 · 成功关联 {linked} 笔，测速 {measured} 笔 · {users} 位用户中 {measured_users} 位有测速数据',

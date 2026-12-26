@@ -16,6 +16,7 @@ const draftEnd = ref('')
 const invalidRange = ref(false)
 const timeParams = ref<Record<string, string>>({ time_range: '24h' })
 const snapshot = ref<DiagnosticSnapshot<UploadOverview>>()
+const edgeSnapshot = ref<DiagnosticSnapshot<Views['edges']>>()
 const overview = computed(() => snapshot.value?.data)
 const totals = computed(() => overview.value?.large)
 const upload = computed(() => totals.value?.upload)
@@ -125,6 +126,7 @@ async function load(retry = true) {
   error.value = ''
   expanded.value = -1
   clearLookup()
+  edgeSnapshot.value = undefined
   let queryingTarget = false
   loading.value = true
   try {
@@ -137,6 +139,7 @@ async function load(retry = true) {
       if (signal.aborted || result.until !== current.until || result.start !== current.start || result.end !== current.end) {
         throw new Error('snapshot changed')
       }
+      if (view === 'edges') edgeSnapshot.value = result as DiagnosticSnapshot<Views['edges']>
       return result.data
     }
     switch (tab.value) {
@@ -270,8 +273,9 @@ onBeforeUnmount(() => {
             <p v-if="lookupError" class="w-full text-amber-600">{{ label('lookupError') }}</p>
             <p v-if="lookupCount !== undefined" class="hint w-full">{{ t('opsDiagnostics.count', { n: lookupCount }) }} · {{ label('limited') }}</p>
           </form>
-          <template v-if="!loading && tab === 'edges' && overview.observations?.length">
+          <template v-if="!loading && tab === 'edges' && edgeSnapshot?.observations?.length">
             <h3 class="mb-2 font-semibold">{{ label('visitorTitle') }}</h3>
+            <p v-if="edgeSnapshot.observations_since" class="hint mb-2">{{ t('opsDiagnostics.visitorCoverage', { since: time(edgeSnapshot.observations_since), n: edgeSnapshot.observations.reduce((n, row) => n + row.requests, 0) }) }}</p>
             <table>
               <thead><tr>
                 <th>{{ label('visitorNode') }}</th><th>{{ label('visitorProtocol') }}</th>
@@ -280,7 +284,7 @@ onBeforeUnmount(() => {
                 <th>{{ label('growth') }}</th><th>{{ label('repeatInput') }}</th>
                 <th>{{ label('cacheDrop') }}</th><th>{{ label('changeFactors') }}</th>
               </tr></thead>
-              <tbody><tr v-for="(row, i) in overview.observations" :key="i">
+              <tbody><tr v-for="(row, i) in edgeSnapshot.observations" :key="i">
                 <td>{{ row.cdn }} {{ row.node }} · {{ row.large ? '>10 MB' : label('otherSizes') }}</td>
                 <td>{{ row.http }} · {{ row.tls }}</td><td>{{ row.origin }}</td>
                 <td>{{ row.requests }} / {{ row.non_200 }}</td><td>{{ row.users }} / {{ row.sessions }}</td>
@@ -288,7 +292,7 @@ onBeforeUnmount(() => {
                 <td>{{ deltaMB(row.delta) }} ({{ row.paired }}) / {{ deltaMB(row.tool_delta) }} ({{ row.shape_pairs }})</td>
                 <td>{{ row.repeated_pct == null ? '—' : row.repeated_pct.toFixed(1) + '%' }}</td>
                 <td>{{ row.drops }} / {{ row.cache_pairs }}</td>
-                <td>{{ row.account_changes }} · {{ row.model_changes }} · {{ row.route_changes }} · {{ row.tool_changes }}/{{ row.known_tools }}</td>
+                <td>{{ row.account_changes }} · {{ row.model_changes }} · {{ row.response_changes }}/{{ row.known_responses }} · {{ row.route_changes }} · {{ row.tool_changes }}/{{ row.known_tools }}</td>
               </tr></tbody>
             </table>
             <p class="hint mt-2">{{ label('visitorNote') }}</p>

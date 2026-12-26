@@ -41,7 +41,7 @@ local function link()
     end
     local tuple = remote .. packed(v.server_addr) .. v.realip_remote_port .. ":443"
     local exit
-    if v.sub2api_diag_path == "direct" then
+    if v.sub2api_diag_path == "direct" and v.sub2api_cdn == "direct" then
         exit = remote
     elseif v.sub2api_diag_path == "cloudflare" then
         exit = packed(v.http_cf_connecting_ip)

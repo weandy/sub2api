@@ -72,10 +72,11 @@ export interface IngressObservation {
   route_changes: number
   tool_changes: number
   known_tools: number
+  response_changes: number
+  known_responses: number
 }
 
 export interface UploadOverview {
-  observations?: IngressObservation[]
   upload_coverage?: { linked: number; measured: number; users: number; measured_users: number; since: number; compact_since: number }
   large: UploadTotals
   hours: Record<string, UploadTotals>
@@ -87,6 +88,8 @@ export interface UploadOverview {
 }
 
 export interface DiagnosticSnapshot<T> {
+  observations?: IngressObservation[]
+  observations_since?: number
   start: number
   end: number
   since: number

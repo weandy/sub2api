@@ -13,7 +13,7 @@ from diagnostics_db import SCHEMA, build, carry_history, verify_overlap
 
 class ObservationTest(unittest.TestCase):
     def test_allowlist_and_compact_session(self):
-        edge = dict(_at=100, network_version='v2', peer_path='unverified', cdn='dooki',
+        edge = dict(_at=100, network_version='v2', peer_path='direct', cdn='dooki',
                     protocol='HTTP/2.0', status=200, join_id='ok', visitor_http='HTTP/2',
                     visitor_tls='TLSv1.3', node_tag='aabbccdd', content_length='1-5MB')
         turn = dict(tag='a'*24, bytes=1000, delta=-100, repeated_bytes=900,
@@ -26,6 +26,7 @@ class ObservationTest(unittest.TestCase):
                 db.executescript(SCHEMA)
                 carry_history(db, path.parent/'absent', 0, 200)
                 build(db, [app], [edge], b'salt', 0)
+                self.assertEqual(db.execute('SELECT path FROM network').fetchone(), ('proxy',))
                 row = db.execute('SELECT * FROM observations').fetchone()
                 self.assertEqual(row[2:6], ('dooki', 'aabbccdd', 'unknown', 'unknown'))
                 self.assertEqual(row[9:16], (1000, -100, None, None, 900, 100, 9500))

@@ -20,14 +20,16 @@ import (
 )
 
 type DiagnosticsResult struct {
-	Start       int64 `json:"start"`
-	End         int64 `json:"end"`
-	Since       int64 `json:"since"`
-	Until       int64 `json:"until"`
-	ParseErrors int   `json:"parse_errors,omitempty"`
-	Partial     bool  `json:"partial"`
-	Outside     bool  `json:"outside"`
-	Data        any   `json:"data"`
+	Observations     []ingressObservation `json:"observations,omitempty"`
+	ObservationStart int64                `json:"observations_since,omitempty"`
+	Start            int64                `json:"start"`
+	End              int64                `json:"end"`
+	Since            int64                `json:"since"`
+	Until            int64                `json:"until"`
+	ParseErrors      int                  `json:"parse_errors,omitempty"`
+	Partial          bool                 `json:"partial"`
+	Outside          bool                 `json:"outside"`
+	Data             any                  `json:"data"`
 }
 
 type uploadMetrics struct {
@@ -379,10 +381,10 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 		}
 		if err == nil && view == "overview" {
 			err = addLifecycle(ctx, conn, &result, restricted)
-			if err == nil && !restricted {
-				err = addObservations(ctx, conn, &result)
-			}
 		}
+	}
+	if err == nil && view == "edges" && !restricted && !result.Outside {
+		err = addObservations(ctx, conn, &result)
 	}
 	if err == nil && !result.Outside && (view == "upstreams" || (view == "overview" && !restricted)) {
 		err = addWorkloads(ctx, conn, &result, targetTag, restricted)

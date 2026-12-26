@@ -18,10 +18,11 @@ func TestSessionObservation(t *testing.T) {
 		d.Decoded(len(body))
 		d.ObserveShape([]byte(body), true)
 		d.TagSession(1, user, "private-session")
+		d.ScopeKey(7)
 		d.report.Sends = 1
 		d.report.Attempts = []Attempt{{accountID: account, Status: 200, Connections: 1, WaitHeaderMS: new(int64)}}
 		d.report.Quality.Terminal = "completed"
-		d.Workload(account, "private-model", nil, nil, nil, "", true, 100, 1, read, 0)
+		d.Workload(account, "private-model", nil, nil, nil, "", true, 100, 1, read, 0, "private-response")
 		r, _ := d.FinishForAccount(200, false, account)
 		return r
 	}
@@ -33,7 +34,7 @@ func TestSessionObservation(t *testing.T) {
 	}
 	r := turn(2, 3, next, 5, true)
 	s := r.Session
-	if *s.RepeatedBytes != len(item) || *s.ToolDelta != len(item) || !*s.ToolsChanged || !*s.AccountChanged ||
+	if s.ResponseModelChanged == nil || *s.ResponseModelChanged || *s.RepeatedBytes != len(item) || *s.ToolDelta != len(item) || !*s.ToolsChanged || !*s.AccountChanged ||
 		*s.Cache != 500 || *s.PreviousCache != 9800 || *s.Delta != len(next)-len(first) {
 		t.Fatalf("%+v", s)
 	}

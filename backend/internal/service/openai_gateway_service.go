@@ -375,7 +375,7 @@ func (r *OpenAIForwardResult) RecordDiagnosticWorkload(d *requestdiag.Trace, acc
 	if model == "" {
 		model = r.Model
 	}
-	d.Workload(accountID, model, r.RequestedReasoningEffort, r.ReasoningEffort, r.ServiceTier, r.UpstreamResponseServiceTier, r.Stream, u.InputTokens, output, read, creation)
+	d.Workload(accountID, model, r.RequestedReasoningEffort, r.ReasoningEffort, r.ServiceTier, r.UpstreamResponseServiceTier, r.Stream, u.InputTokens, output, read, creation, r.UpstreamResponseModel)
 }
 
 const openAIResponsesUpstreamEndpoint = "/v1/responses"

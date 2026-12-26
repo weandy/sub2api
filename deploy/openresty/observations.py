@@ -11,7 +11,7 @@ CREATE TABLE observations (
  at INTEGER, event_tag BLOB PRIMARY KEY, cdn TEXT, node TEXT, visitor_http TEXT, visitor_tls TEXT,
  edge_tag TEXT, large INTEGER, session_tag BLOB, bytes INTEGER, delta INTEGER, tool_bytes INTEGER,
  tool_delta INTEGER, repeated INTEGER, cache_bp INTEGER, previous_bp INTEGER,
- account_changed INTEGER, model_changed INTEGER, route_changed INTEGER, tools_changed INTEGER);
+ account_changed INTEGER, model_changed INTEGER, route_changed INTEGER, tools_changed INTEGER, response_model_changed INTEGER);
 CREATE INDEX observations_time ON observations(at);
 CREATE TABLE visitor_export (edge_tag TEXT PRIMARY KEY, protocol TEXT, tls TEXT);
 """
@@ -67,7 +67,7 @@ def session(event, salt):
     return (token, size, number("delta", -2**31), number("tool_bytes", 0, size),
             number("tool_delta", -2**31), number("repeated_bytes", 0, size),
             number("cache_bp", 0, 10000), number("previous_cache_bp", 0, 10000),
-            changed("account"), changed("model"), changed("route"), changed("tools"))
+            changed("account"), changed("model"), changed("route"), changed("tools"), changed("response_model"))
 
 
 def import_visitors(db, source, keyfile):

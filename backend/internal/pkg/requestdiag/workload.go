@@ -88,7 +88,7 @@ func cacheRatio(input, read int) string {
 
 // Negative counters mean unreported. Only unambiguous HTTP exchanges with
 // one completed write can be compared across upstream accounts.
-func (d *Trace) Workload(accountID int64, model string, requested, effective, sent *string, observed string, stream bool, input, output, read, creation int) {
+func (d *Trace) Workload(accountID int64, model string, requested, effective, sent *string, observed string, stream bool, input, output, read, creation int, responseModel ...string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !d.report.SingleSendMatches(accountID) {
@@ -99,6 +99,9 @@ func (d *Trace) Workload(accountID int64, model string, requested, effective, se
 		return
 	}
 	d.model = maphash.String(observationSeed, model)
+	if len(responseModel) == 1 && responseModel[0] != "" {
+		d.responseModel = maphash.String(observationSeed, responseModel[0])
+	}
 	if read >= 0 && read <= input && input > 0 {
 		d.cache = new(int(float64(read) / float64(input) * 10000))
 	}

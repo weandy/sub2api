@@ -1,4 +1,5 @@
 export default {
+  visitorCoverage: 'First ingress observation in range {since} · {n} requests',
   visitorTitle: 'Visitor protocols and session changes',
   visitorNode: 'CDN · node · size',
   visitorProtocol: 'Visitor HTTP · TLS',
@@ -9,10 +10,10 @@ export default {
   growth: 'Mean Δ MB (pairs) · body / tool results',
   repeatInput: 'Repeated input / body',
   cacheDrop: 'Cache drops / pairs',
-  changeFactors: 'Changes on drops · account / model / route / tools',
+  changeFactors: 'Changes on drops · account / sent model / response model / route / tools',
   otherSizes: 'Other sizes',
   visitorNote: 'Unknown indicates missing trusted visitor data. Nodes show a CF location or a pseudonymous origin peer. Sessions are scoped by instance, UTC day and API key. Counts are distinct per row.',
-  comparisonNote: 'Each turn is compared with the previous verified turn within 30 minutes. Tool deltas and byte-identical repeated items require two shape samples. Cache drops go from ≥90% to <50%. Changes may overlap. Tools show changes / comparable drops.',
+  comparisonNote: 'Each turn is compared with the previous verified turn within 30 minutes. Tool deltas and byte-identical repeated items require two shape samples. Cache drops go from ≥90% to <50%. Changes may overlap. Response models and tools show changes / comparable drops.',
   title: 'Request diagnostics',
   scope: 'Responses request diagnostics',
   allCoverage: 'All sizes · {measured} measured / {linked} linked successes · {measured_users} of {users} users measured',

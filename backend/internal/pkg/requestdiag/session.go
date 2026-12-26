@@ -45,28 +45,30 @@ func repeatedBytes(previous, current []itemKey) int {
 }
 
 type SessionObservation struct {
-	Tag            string `json:"tag"`
-	Bytes          int    `json:"bytes"`
-	Delta          *int   `json:"delta,omitempty"`
-	ToolBytes      *int   `json:"tool_bytes,omitempty"`
-	ToolDelta      *int   `json:"tool_delta,omitempty"`
-	RepeatedBytes  *int   `json:"repeated_bytes,omitempty"`
-	Cache          *int   `json:"cache_bp,omitempty"`
-	PreviousCache  *int   `json:"previous_cache_bp,omitempty"`
-	AccountChanged *bool  `json:"account_changed,omitempty"`
-	ModelChanged   *bool  `json:"model_changed,omitempty"`
-	RouteChanged   *bool  `json:"route_changed,omitempty"`
-	ToolsChanged   *bool  `json:"tools_changed,omitempty"`
+	ResponseModelChanged *bool  `json:"response_model_changed,omitempty"`
+	Tag                  string `json:"tag"`
+	Bytes                int    `json:"bytes"`
+	Delta                *int   `json:"delta,omitempty"`
+	ToolBytes            *int   `json:"tool_bytes,omitempty"`
+	ToolDelta            *int   `json:"tool_delta,omitempty"`
+	RepeatedBytes        *int   `json:"repeated_bytes,omitempty"`
+	Cache                *int   `json:"cache_bp,omitempty"`
+	PreviousCache        *int   `json:"previous_cache_bp,omitempty"`
+	AccountChanged       *bool  `json:"account_changed,omitempty"`
+	ModelChanged         *bool  `json:"model_changed,omitempty"`
+	RouteChanged         *bool  `json:"route_changed,omitempty"`
+	ToolsChanged         *bool  `json:"tools_changed,omitempty"`
 }
 
 type sessionPoint struct {
-	tag          string
-	finished     time.Time
-	size         int
-	sample       *inputSample
-	cache        *int
-	account      int64
-	model, route uint64
+	responseModel uint64
+	tag           string
+	finished      time.Time
+	size          int
+	sample        *inputSample
+	cache         *int
+	account       int64
+	model, route  uint64
 }
 
 // Fixed slots bound memory even with adversarial session IDs. A collision
@@ -98,7 +100,7 @@ func (d *Trace) observeSession(account int64) {
 	default:
 		return
 	}
-	cur := sessionPoint{tag: d.session, size: d.decoded, sample: d.sample, cache: d.cache,
+	cur := sessionPoint{tag: d.session, responseModel: d.responseModel, size: d.decoded, sample: d.sample, cache: d.cache,
 		account: account, model: d.model, route: r.Attempts[0].route}
 	o := &SessionObservation{Tag: cur.tag, Bytes: cur.size, Cache: cur.cache}
 	r.Session = o
@@ -124,6 +126,9 @@ func (d *Trace) observeSession(account int64) {
 	o.Delta = new(cur.size - prev.size)
 	o.AccountChanged = new(prev.account != cur.account)
 	o.ModelChanged = new(prev.model != cur.model)
+	if prev.responseModel != 0 && cur.responseModel != 0 {
+		o.ResponseModelChanged = new(prev.responseModel != cur.responseModel)
+	}
 	o.RouteChanged = new(prev.route != cur.route)
 	o.PreviousCache = prev.cache
 	if prev.sample != nil && cur.sample != nil {

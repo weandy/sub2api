@@ -84,7 +84,7 @@ proxy_set_header X-Sub2api-Diag-Id $sub2api_diag_ingress;
 
 ## 5. 运维看板快照
 
-在日志主机使用 Python 3.11+，将同版本的 `diagnostics_db.py`、`upload_summary.py`、`listener_tcp.py`、`upload_links.py` 一起部署到快照脚本目录。以单个 systemd 定时器每五分钟串行执行下列命令，按部署替换路径和启用时间。挂载整个数据目录以便应用看到原子替换后的文件。
+在日志主机使用 Python 3.11+，将同版本的 `diagnostics_db.py`、`upload_summary.py`、`listener_tcp.py`、`upload_links.py`、`observations.py` 一起部署到快照脚本目录。以单个 systemd 定时器每五分钟串行执行下列命令，按部署替换路径和启用时间。挂载整个数据目录以便应用看到原子替换后的文件。
 
 ```sh
 python3 -B -E -s diagnostics_db.py \
@@ -131,7 +131,7 @@ python3 -B -E -s diagnostics_db.py \
 
 ## v2 入口与 TCP 观测
 
-先升级四个快照脚本并确认快照正常发布，再切换入口和应用。`network_version=v2` 单独标记网络观测格式，原有缓冲策略代次 `ingress_generation=v1` 保持与历史曲线兼容。回滚应用或入口时保留新版采集器及其定时任务，防止旧脚本发布时丢弃新增表。若已误用旧脚本，先恢复新版采集器，确认七天日志和监听器库覆盖后用 `--rebuild` 回填，并核对保留期及原有观测。
+先升级五个快照脚本并确认快照正常发布，再切换入口和应用。`network_version=v2` 单独标记网络观测格式，原有缓冲策略代次 `ingress_generation=v1` 保持与历史曲线兼容。回滚应用或入口时保留新版采集器及其定时任务，防止旧脚本发布时丢弃新增表。若已误用旧脚本，先恢复新版采集器，确认七天日志和监听器库覆盖后用 `--rebuild` 回填，并核对保留期及原有观测。
 
 需要 HTTP realip 模块和 Linux TCP_INFO。以 `$realip_remote_addr` 匹配 Cloudflare [IPv4](https://www.cloudflare.com/ips-v4) 和 [IPv6](https://www.cloudflare.com/ips-v6) 清单，只有命中才接受 CF-Ray 的节点提示。定期核对网段。在同一 geo 块中可将经过核实的其他代理专属网段标成 `proxy`。其余对端携带转发声明时归入 `unverified`，无声明归入 `direct`。后者仍可能经由 VPN 或透明代理。旧记录保留原始分组，缺少 v2 观测时不推断路径。
 
@@ -163,9 +163,9 @@ set_by_lua_file $sub2api_diag_link /只读路径/diagnostics-link.lua /只读路
 
 ### Visitor and session observations
 
-The full administrator overview exposes `observations` under the edges tab. Rows group by CDN, node, visitor HTTP/TLS, origin HTTP and the current request's large-body flag. Count HTTP failures separately. Mean read time and slow counts use timed, linked HTTP 200 uploads. Unknown versions are kept separate. Session counts cover verified completed turns and may span multiple rows.
+The full administrator edges response exposes `observations` under the edges tab. Rows group by CDN, node, visitor HTTP/TLS, origin HTTP and the current request's large-body flag. Count HTTP failures separately. Mean read time and slow counts use timed, linked HTTP 200 uploads. Unknown versions are kept separate. Session counts cover verified completed turns and may span multiple rows.
 
-Install `diagnostics-visitor.conf` next to the site's existing proxy headers **before** enabling edge rules. In the nginx configuration directory, install a private `http.d/sub2api-identity/*.map` with exact entries of the form `"cloudflare:HOST:ZONE_RANDOM_MARKER" cloudflare;` or `"direct:HOST:OTHER_RANDOM_MARKER" dooki;`. Replace placeholders with independent high-entropy values. AxisNow relay peers can use `proxy:HOST:MARKER` mapped to `axisnow` after registering their verified TCP peers. DNS steering alone identifies no relay. Keep these values outside Git and logs. Scope the rules to the participating hosts and Responses POST paths, set (overwrite) X-S2-Observer, and overwrite X-S2-Visitor-Http and X-S2-Visitor-Tls at Cloudflare with http.request.version and cf.tls_version. Disable the edge rule before removing the origin header filter.
+Use one `map_hash_bucket_size 128;` directive in http context and validate the final maps with nginx -t. Install `diagnostics-visitor.conf` next to the site's existing proxy headers **before** enabling edge rules. In the nginx configuration directory, install a private `http.d/sub2api-identity/*.map` with exact entries of the form `"cloudflare:HOST:ZONE_RANDOM_MARKER" cloudflare;` or `"direct:HOST:OTHER_RANDOM_MARKER" dooki;`. Replace placeholders with independent high-entropy values. AxisNow relay peers can use `proxy:HOST:MARKER` mapped to `axisnow` after registering their verified TCP peers. DNS steering alone identifies no relay. Keep these values outside Git and logs. Scope the rules to the participating hosts and Responses POST paths, set (overwrite) X-S2-Observer, and overwrite X-S2-Visitor-Http and X-S2-Visitor-Tls at Cloudflare with http.request.version and cf.tls_version. Disable the edge rule before removing the origin header filter.
 
 For Dooki, overwrite X-S2-Edge-Id using the request_id token. For authorized visitor exports, pass `--visitor-log /private/visitor.jsonl --link-key /private/sub2api-link.key` to the snapshot publisher. Supply the retained window as NDJSON containing only request_id, protocol and tls (TLSv1.2 or TLSv1.3). Replace the file atomically and expire it with the seven-day window. Only unique edge matches can supply visitor protocol. Without an export the provider remains visible with unknown visitor protocol.
 

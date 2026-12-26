@@ -13,21 +13,22 @@ import (
 type traceKey struct{}
 
 type Trace struct {
-	session     string
-	sample      *inputSample
-	model       uint64
-	cache       *int
-	start       time.Time
-	sampleShape bool
-	shapeSeen   bool
-	largeRate   float64
-	draw        float64
-	decoded     int
-	declared    int64
-	mu          sync.Mutex
-	report      Report
-	writeTime   time.Duration
-	requestDone <-chan struct{}
+	responseModel uint64
+	session       string
+	sample        *inputSample
+	model         uint64
+	cache         *int
+	start         time.Time
+	sampleShape   bool
+	shapeSeen     bool
+	largeRate     float64
+	draw          float64
+	decoded       int
+	declared      int64
+	mu            sync.Mutex
+	report        Report
+	writeTime     time.Duration
+	requestDone   <-chan struct{}
 }
 
 type Report struct {

@@ -111,6 +111,8 @@ def network_fields(event):
     path = event.get("peer_path")
     if event.get("network_version") != "v2" or path not in ("cloudflare", "proxy", "direct", "unverified"):
         return None
+    if path == "direct" and event.get("cdn") in ("dooki", "axisnow"):
+        path = "proxy"
     peer = transport(event)
     variation, reuse = event.get("peer_rttvar"), event.get("connection_use")
     if peer["protocol"] not in ("HTTP/1.0", "HTTP/1.1", "HTTP/2.0"):
@@ -310,8 +312,8 @@ def build(db, app_events, edge_events, salt, cutoff, listener=None):
             insert_link(db, listener, token, at, tags, report, network)
             if visitor:
                 turn = turns.get(key) if status == 200 and joins[key] == 1 and app_counts[key] == 1 else None
-                db.execute("INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                           (at, token, *visitor, size in LARGE or report is not None, *(turn or (None,) * 12)))
+                db.execute("INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           (at, token, *visitor, size in LARGE or report is not None, *(turn or (None,) * 13)))
         user = users.get(key)
         eligible = at >= cutoff and key and joins[key] == 1 and app_counts[key] <= 1
         if eligible and key in summaries:
@@ -520,7 +522,7 @@ def carry_history(db, output, start, end, *, rebuild=False):
         cutoff = max(since, until - 3600)
         window = (since, cutoff)
         if has_table(old, "observations"):
-            db.executemany("INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            db.executemany("INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            old.execute("SELECT * FROM observations WHERE at>=? AND at<?", window))
         if has_table(old, "upload_links"):
             db.executemany("INSERT INTO upload_links VALUES (?,?,?,?,?)",
