@@ -228,6 +228,19 @@ def image_hash(tag):
     ).split()[0]
 
 
+def verify_adoption(data):
+    resources = data.get("resources")
+    if resources is None:
+        resources = runtime.image_files(data["image"])[1]
+    require(
+        current() == data["sha"]
+        and installed() == data["binary"]
+        and serving(data["binary"])
+        and runtime.live_files() == resources,
+        "Adoption baseline changed",
+    )
+
+
 def finish_stage(pending, sha, adopt):
     data = manifest(sha, pending)
     check_qa(pending, data)
@@ -242,14 +255,8 @@ def finish_stage(pending, sha, adopt):
     existing = image(tag)["Id"] if run("docker", "image", "ls", "-q", tag) else None
     if adopt:
         original = data["original"]
-        require(
-            existing in (original, data["image"])
-            and installed() == data["binary"]
-            and serving(data["binary"])
-            and runtime.live_files()
-            == (data.get("resources") or runtime.image_files(data["image"])[1]),
-            "Adoption baseline changed",
-        )
+        require(existing in (original, data["image"]), "Adoption tag changed")
+        verify_adoption(data)
         backup = "sub2api:legacy-" + sha
         if not run("docker", "image", "ls", "-q", backup):
             run("docker", "tag", original, backup)
@@ -340,6 +347,8 @@ def stage(sha, source, adopt, lock=None):
         else:
             verify_artifact(data)
             check_qa(target, data)
+            if adopt:
+                verify_adoption(data)
             print("Already verified", sha)
             return
     require((old == sha) == adopt, "Only adopt can repackage the current release")
@@ -407,7 +416,7 @@ def stage(sha, source, adopt, lock=None):
                     stderr=sp.STDOUT,
                     check=True,
                 )
-            report.rename(result / "qa.log")
+            shutil.copyfile(report, result / "qa.log")
             require(current() == old, "Production changed during QA")
             metadata = dict(
                 sha=sha,
@@ -427,6 +436,7 @@ def stage(sha, source, adopt, lock=None):
             atomic_write(result / "manifest.json", json.dumps(metadata).encode())
             result.rename(pending)
             sync_dir(MANAGED)
+            report.unlink()
             finish_stage(pending, sha, adopt)
             print("Verified", sha, len(layers), "layers", built["Size"], "bytes")
         finally:

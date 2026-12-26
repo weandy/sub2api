@@ -382,6 +382,15 @@ class ReleaseTests(unittest.TestCase):
             pub.promote(D, True, None)
         self.assertFalse(self.journal.exists())
 
+    def test_repeated_adoption_checks_live_state(self):
+        rel.stage(A, self.managed, True)
+        with patch.object(runtime, "live_files", return_value={"drift": "yes"}):
+            with self.assertRaisesRegex(RuntimeError, "Adoption baseline changed"):
+                rel.stage(A, self.managed, True)
+        self.workers.clear()
+        with self.assertRaisesRegex(RuntimeError, "Adoption baseline changed"):
+            rel.stage(A, self.managed, True)
+
     def test_retry_legacy_adoption(self):
         source = self.managed / "original"
         source.write_bytes(A.encode())
