@@ -210,23 +210,40 @@ def restore(folder, staged, old, before, after, lock):
     )
     checksum = rollback_binary(old, staged)
     setcompose(before, observed, old["sha"])
-    if checksum is None or unhealthy():
+    if checksum is None or not restore_running(old, staged, before, prior, lock):
         recreate(old, before, lock)
-    else:
-        try:
-            runtime.sync_resources(old)
-            if installed() != old["binary"] or not serving(old["binary"]):
-                with watch_health() as abort:
-                    swap(prior, old["sha"], lock, abort)
-        except HealthFailure:
-            recreate(old, before, lock)
-        except sp.CalledProcessError:
-            if rollback_binary(old, staged) is not None and not unhealthy():
-                raise
-            recreate(old, before, lock)
-    verify_live(old, before)
+        verify_live(old, before)
     finish(folder, "rolled-back")
     print("Restored", old["sha"])
+
+
+def restore_running(old, staged, before, prior, lock):
+    if unhealthy():
+        return False
+    for attempt in range(3):
+        try:
+            runtime.sync_resources(old)
+            checksum = rollback_binary(old, staged)
+            if checksum is None:
+                return False
+            if checksum != old["binary"] or not serving(old["binary"]):
+                with watch_health() as abort:
+                    swap(prior, old["sha"], lock, abort)
+            verify_live(old, before)
+            return True
+        except HealthFailure:
+            return False
+        except sp.CalledProcessError:
+            # A restart may interrupt any exec, including the final checks.
+            # Revalidate both the transaction and the actual binary before
+            # retrying the idempotent hot path against a replacement worker.
+            require(COMPOSE.read_bytes() == before, "Recovery configuration changed")
+            checksum = rollback_binary(old, staged)
+            if checksum is None or unhealthy():
+                return False
+            if attempt == 2:
+                raise
+            time.sleep(0.2)
 
 
 def unhealthy():

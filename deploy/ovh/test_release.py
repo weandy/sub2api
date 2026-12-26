@@ -536,7 +536,9 @@ class ReleaseTests(unittest.TestCase):
             raise pub.sp.CalledProcessError(1, "swap")
 
         self.swap.side_effect = blocked
-        with patch.object(pub, "boot_id", side_effect=[None, None, None, "healthy", "healthy"]):
+        with patch.object(
+            pub, "boot_id", side_effect=[None, None, None, "healthy", "healthy"]
+        ):
             with self.assertRaises(pub.HealthFailure):
                 pub.promote(B, False, None)
         self.assertEqual(rel.current(), A)
@@ -554,6 +556,38 @@ class ReleaseTests(unittest.TestCase):
             patch.object(pub, "run", side_effect=["id", "running"]),
         ):
             self.assertEqual(pub.rollback_binary(old, staged), old["binary"])
+
+    def test_restart_after_resource_sync(self):
+        pub.promote(B, False, None)
+        candidate = self.disk
+        with (
+            patch.object(
+                pub,
+                "installed",
+                side_effect=[
+                    candidate,
+                    candidate,
+                    pub.sp.CalledProcessError(1, "docker exec"),
+                    candidate,
+                ],
+            ),
+            patch.object(pub, "run", side_effect=["id", "running"]),
+            patch.object(pub, "recreate") as cold,
+        ):
+            pub.promote(B, True, None)
+            cold.assert_not_called()
+        self.assertEqual(rel.current(), A)
+        self.assertFalse(self.journal.exists())
+
+    def test_restart_during_resource_sync(self):
+        pub.promote(B, False, None)
+        runtime.sync_resources.side_effect = [
+            pub.sp.CalledProcessError(1, "docker exec"),
+            None,
+        ]
+        pub.promote(B, True, None)
+        self.assertFalse(self.journal.exists())
+        self.assertEqual(rel.current(), A)
 
     def test_recovery_swap_interrupted_by_health_failure(self):
         pub.promote(B, False, None)
