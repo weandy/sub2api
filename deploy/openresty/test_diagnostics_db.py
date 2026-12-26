@@ -35,12 +35,33 @@ class SnapshotTest(unittest.TestCase):
             report = summarize(app, edge)
             self.assertEqual(report["ingress"]["excluded_large_probes"], 1)
             self.assertEqual(report["failed_uploads"]["requests"], 1)
+            no_progress = [dict(e, diagnostics={"declared_size": "10-20MB"}) for e in app]
+            self.assertEqual(summarize(no_progress, edge)["large_uploads"]["large_without_progress"], 1)
             with closing(sqlite3.connect(":memory:")) as db:
                 db.executescript(SCHEMA)
                 build(db, app, edge, b"test", 0)
                 self.assertEqual(db.execute("SELECT sum(requests) FROM traffic").fetchone(), (2,))
                 self.assertEqual(db.execute("SELECT count(*) FROM large").fetchone(), (2,))
                 self.assertEqual(db.execute("SELECT large FROM probes").fetchall(), [(1,)])
+
+    def test_late_probe_size_only_allows_completion(self):
+        with tempfile.TemporaryDirectory() as root, closing(sqlite3.connect(":memory:")) as db:
+            previous = Path(root) / "old.sqlite"
+            with closing(sqlite3.connect(previous)) as old:
+                old.executescript(SCHEMA)
+                old.execute("INSERT INTO probes VALUES(100,1,'unknown',0)")
+                old.commit()
+                db.executescript(SCHEMA)
+                db.execute("INSERT INTO probes VALUES(100,1,'unknown',1)")
+                verify_overlap(db, previous, 0)
+                db.execute("UPDATE probes SET at=101")
+                with self.assertRaisesRegex(ValueError, "incomplete probes"):
+                    verify_overlap(db, previous, 0)
+                old.execute("UPDATE probes SET large=1")
+                old.commit()
+                db.execute("UPDATE probes SET at=100,large=0")
+                with self.assertRaisesRegex(ValueError, "incomplete probes"):
+                    verify_overlap(db, previous, 0)
 
     def test_upstream_subintervals(self):
         from diagnostics_db import lifecycle, transfer

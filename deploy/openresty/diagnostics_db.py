@@ -464,6 +464,10 @@ def verify_overlap(db, output, cutoff):
             if has_table(old, table):
                 for prior in old.execute(f"SELECT * FROM {table} WHERE at>=?", (cutoff,)):
                     current = db.execute(f"SELECT * FROM {table} WHERE event_tag=?", (prior[1],)).fetchone()
+                    # A late app report can establish a large wire/decoded
+                    # size for a probe with no declared Content-Length.
+                    if table == "probes" and prior[3] == 0 and current == (*prior[:3], 1):
+                        continue
                     if current != prior:
                         raise ValueError(f"incomplete {table} overlap")
         if has_uploads(old):

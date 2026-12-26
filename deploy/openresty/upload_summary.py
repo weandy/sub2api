@@ -93,6 +93,7 @@ def summarize(app_events, edge_events):
     edges, accounts, reports = {}, {}, {}
     by_ingress, app_proxy, seen = {}, {}, Counter()
     pending = []
+    without_progress = []
     ingress = Counter(requests=0, declared_large=0, declared_large_non_200=0, declared_large_no_join_id=0)
     for event in edge_events:
         probe = is_probe(event)
@@ -132,7 +133,7 @@ def summarize(app_events, edge_events):
         progress = diag.get("body_progress")
         if not progress:
             if diag.get("declared_size") in LARGE:
-                totals["large_without_progress"] += 1
+                without_progress.append(event.get("join_id"))
             continue
         if not any(diag.get(key) in LARGE for key in ("declared_size", "wire_size", "decoded_size")):
             continue
@@ -144,6 +145,11 @@ def summarize(app_events, edge_events):
     for event, label, status in pending:
         if seen[ingress_id(event)] <= 1:
             once(edges, resolve_join(event, by_ingress, app_proxy), (label, status, event["probe"]))
+
+    for key in without_progress:
+        matched = edges.get(key)
+        if not matched or not matched[2]:
+            totals["large_without_progress"] += 1
 
     durations = []
     nodes = defaultdict(Counter)
