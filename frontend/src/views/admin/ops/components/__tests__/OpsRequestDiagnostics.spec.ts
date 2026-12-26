@@ -41,6 +41,27 @@ beforeEach(() => {
   })
 })
 
+it('shows probe counts, paired changes and missing pairs separately', async () => {
+  const snapshot = { since: 1, start: 1, end: 200, until: 200 }
+  const data = { large: { requests: 1 }, sizes: {}, excluded_probes: { all: 86, large: 85 } }
+  fetchView.mockResolvedValueOnce({ ...snapshot, data }).mockResolvedValueOnce({ ...snapshot, data: {
+    wait_byte: { n: 1, p50: 123, p95: 123, max: 123 }
+  } })
+  const wrapper = render()
+  await flushPromises()
+  expect(wrapper.text()).toContain('自动化请求 86 笔')
+  expect(wrapper.text()).toContain('首个响应字节')
+  fetchView.mockResolvedValueOnce({ ...snapshot, data }).mockResolvedValueOnce({ ...snapshot, data: {}, cdn_pairs: [
+    { large: true, pairs: 0, users: 0, delta_pct: null },
+    { large: false, pairs: 2, users: 1, delta_pct: -25 }
+  ] })
+  await wrapper.findAll('button').find(b => b.text() === '回源节点')!.trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain(opsDiagnostics.pairEmpty)
+  expect(wrapper.text()).toContain('-25.0%')
+  expect(wrapper.text()).toContain(opsDiagnostics.pairSmall)
+})
+
 it('shows coverage, fetches sensitive views on demand and clears a previous lookup', async () => {
   const wrapper = render()
   await flushPromises()

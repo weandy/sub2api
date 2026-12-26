@@ -15,6 +15,8 @@ func addLifecycle(ctx context.Context, conn *sql.Conn, result *DiagnosticsResult
 	rows, err := conn.QueryContext(ctx, `SELECT status,app_status,
         json_extract(data,'$.terminal_state'),json_extract(data,'$.disconnect_stage'),
         json_extract(data,'$.body_read'),json_extract(data,'$.wait_header'),
+        json_extract(data,'$.connect'),json_extract(data,'$.wait_byte'),json_extract(data,'$.header_read'),
+        json_extract(data,'$.header_to_frame'),json_extract(data,'$.frame_to_visible'),
         json_extract(data,'$.first_frame'),json_extract(data,'$.first_flush'),
         json_extract(data,'$.first_visible_output'),json_extract(data,'$.first_content_flush'),
         json_extract(data,'$.max_content_gap_ms'),json_extract(data,'$.downstream_write_ms'),
@@ -24,7 +26,7 @@ func addLifecycle(ctx context.Context, conn *sql.Conn, result *DiagnosticsResult
 		return err
 	}
 	defer rows.Close()
-	names := []string{"body_read", "wait_header", "first_frame", "first_flush", "first_visible_output", "first_content_flush", "max_content_gap_ms", "downstream_write_ms", "total"}
+	names := []string{"body_read", "wait_header", "connect", "wait_byte", "header_read", "header_to_frame", "frame_to_visible", "first_frame", "first_flush", "first_visible_output", "first_content_flush", "max_content_gap_ms", "downstream_write_ms", "total"}
 	fields := make([]sql.NullInt64, len(names))
 	var status, appStatus, matched int
 	var terminal, disconnect sql.NullString

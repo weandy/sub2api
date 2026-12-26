@@ -38,6 +38,8 @@ type Attempt struct {
 	ConnectMS     *int64 `json:"connect_ms,omitempty"`
 	WriteMS       *int64 `json:"write_ms,omitempty"`
 	WaitHeaderMS  *int64 `json:"wait_header_ms,omitempty"`
+	WaitByteMS    *int64 `json:"wait_byte_ms,omitempty"`
+	HeaderReadMS  *int64 `json:"header_read_ms,omitempty"`
 	FirstByteMS   *int64 `json:"first_byte_ms,omitempty"`
 	EarlyResponse bool   `json:"early_response,omitempty"`
 	WriteError    bool   `json:"write_error,omitempty"`
@@ -124,6 +126,11 @@ func TraceHTTP(req *http.Request) (*http.Request, func(*http.Response)) {
 				a.EarlyResponse = wrote.IsZero() || end.Before(wrote) || (!first.IsZero() && first.Before(wrote))
 				if !a.EarlyResponse {
 					a.WaitHeaderMS = interval(wrote, end)
+					// The first byte may belong to an informational response.
+					if !first.IsZero() && !first.After(end) {
+						a.WaitByteMS = interval(wrote, first)
+						a.HeaderReadMS = interval(first, end)
+					}
 				}
 			}
 		}

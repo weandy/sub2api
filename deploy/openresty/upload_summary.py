@@ -1,6 +1,7 @@
 """Summarize Responses uploads on the log host. Only aggregates leave memory."""
 import argparse
 import gzip
+import hashlib
 import json
 import math
 import re
@@ -63,14 +64,45 @@ def resolve_join(event, by_ingress, app_proxy):
     return key
 
 
+def legacy_probe_key(event):
+    ingress = ingress_id(event)
+    if ingress:
+        return hashlib.sha256(f"{event['_at']}:{ingress}".encode()).hexdigest()
+
+
+def edge_records(path, start, end, errors):
+    # Optional, one-time migration of previously verified probe IDs. Keep the
+    # index outside the rotation glob. New explicit classifications always win.
+    index = path.with_suffix(".probe-index")
+    keys = set()
+    if index != path and index.is_file() and index.stat().st_mtime >= start.timestamp():
+        keys = set(index.read_text(encoding="ascii").splitlines())
+        if not all(re.fullmatch("[0-9a-f]{64}", k) for k in keys):
+            raise ValueError("invalid legacy probe index")
+    for event in records(path.parent.glob(path.name + "*"), start, end, False, errors):
+        if keys and "automation" not in event and legacy_probe_key(event) in keys:
+            event["automation"] = 1
+        yield event
+
+
+def is_probe(event):
+    return type(event.get("automation")) is int and event["automation"] == 1
+
+
 def summarize(app_events, edge_events):
     edges, accounts, reports = {}, {}, {}
     by_ingress, app_proxy, seen = {}, {}, Counter()
     pending = []
     ingress = Counter(requests=0, declared_large=0, declared_large_non_200=0, declared_large_no_join_id=0)
     for event in edge_events:
-        ingress["requests"] += 1
-        if event.get("content_length") in LARGE:
+        probe = is_probe(event)
+        if probe:
+            ingress["excluded_probes"] += 1
+            if event.get("content_length") in LARGE:
+                ingress["excluded_large_probes"] += 1
+        else:
+            ingress["requests"] += 1
+        if not probe and event.get("content_length") in LARGE:
             ingress["declared_large"] += 1
             if event.get("status") != 200:
                 ingress["declared_large_non_200"] += 1
@@ -81,7 +113,7 @@ def summarize(app_events, edge_events):
         proxy = ingress_id(event)
         if proxy:
             seen[proxy] += 1
-        pending.append((dict(join_id=event.get("join_id"), ingress_id=proxy), label, event.get("status")))
+        pending.append((dict(join_id=event.get("join_id"), ingress_id=proxy, probe=probe), label, event.get("status")))
 
     totals = Counter(large_started=0, incomplete=0, complete_non_200=0, account_matched=0, gap_ge_5s=0)
     for seconds in THRESHOLDS:
@@ -111,7 +143,7 @@ def summarize(app_events, edge_events):
 
     for event, label, status in pending:
         if seen[ingress_id(event)] <= 1:
-            once(edges, resolve_join(event, by_ingress, app_proxy), (label, status))
+            once(edges, resolve_join(event, by_ingress, app_proxy), (label, status, event["probe"]))
 
     durations = []
     nodes = defaultdict(Counter)
@@ -123,7 +155,9 @@ def summarize(app_events, edge_events):
             totals["duplicate_large_ids"] += 1
             continue
         status, elapsed, progress = report
-        label, edge_status = edges.get(key) or ("unmatched", None)
+        label, edge_status, probe = edges.get(key) or ("unmatched", None, False)
+        if probe:
+            continue
         node = nodes[label]
         totals["large_started"] += 1
         node["started"] += 1
@@ -193,7 +227,7 @@ def main():
         parser.error("no completed reporting window")
     errors = Counter()
     app = records(args.app_dir.glob("sub2api*.log*"), start, end, True, errors, include_access=True)
-    edge = records(args.edge_log.parent.glob(args.edge_log.name + "*"), start, end, False, errors)
+    edge = edge_records(args.edge_log, start, end, errors)
     result = summarize(app, edge)
     result.update(start=start.isoformat(), end=end.isoformat(), parse_errors=errors)
     print(json.dumps(result, sort_keys=True))

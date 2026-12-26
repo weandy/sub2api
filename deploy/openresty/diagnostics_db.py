@@ -16,13 +16,17 @@ from pathlib import Path
 
 from listener_tcp import PEERS, TABLE
 from upload_links import insert_link, link_tags, merge_detail, read_listener
-from upload_summary import LARGE, ROUTES, ingress_id, once, records, resolve_join
+from upload_summary import LARGE, ROUTES, edge_records, ingress_id, is_probe, once, records, resolve_join
 
 SIZES = {"unknown", "0", "0-1MB", "1-5MB", "5-10MB", *LARGE}
 CATEGORIES = ("instructions", "text", "inline_image", "inline_file", "reference",
               "tool_schema", "tool_call", "tool_result", "reasoning", "other")
 SHAPE_SIZES = {"0", "0-1KB", "1-16KB", "16-256KB", "256KB-1MB", *SIZES}
 SCHEMA = observations.SCHEMA + TABLE + """;
+CREATE TABLE probes (at INTEGER, event_tag BLOB PRIMARY KEY, size TEXT, large INTEGER);
+CREATE INDEX probes_time ON probes(at,size);
+CREATE TABLE transfers (at INTEGER, event_tag BLOB PRIMARY KEY, body_bytes INTEGER, phases TEXT);
+CREATE INDEX transfers_time ON transfers(at);
 CREATE TABLE network (at INTEGER, event_tag BLOB PRIMARY KEY, path TEXT, edge TEXT, size TEXT,
                       status INTEGER, protocol TEXT, rtt TEXT, rttvar TEXT, reuse TEXT);
 CREATE INDEX network_by_time ON network(at);
@@ -203,6 +207,43 @@ TOKENS = ("0", "lt1k", "1-8k", "8-32k", "32-128k", "128-256k", "ge256k")
 RATIOS = ("0", "lt50", "50-90", "ge90")
 
 
+def transfer(event, summary):
+    """Wire bytes and non-overlapping subintervals, never raw headers or IDs."""
+    diag = event.get("diagnostics")
+    progress = diag.get("body_progress") if diag else event["lifecycle"]
+    received = None
+    if progress and (not diag or progress.get("complete") is True):
+        value = progress.get("body_received_bytes")
+        if type(value) is int and 0 < value < 2**63:
+            received = value
+    timing = json.loads(summary)
+    phases = {}
+    if timing.get("sends") == 1 and "wait_header" in timing and "header" in timing:
+        if diag:
+            attempt = diag["attempts"][0]
+            for name in ("connect", "wait_byte", "header_read"):
+                phases[name] = attempt.get(name + "_ms")
+            # Older full reports measured the first byte from Client.Do start.
+            # Derive the two intervals only when the original clocks agree.
+            first = attempt.get("first_byte_ms")
+            if "wait_byte_ms" not in attempt and type(first) is int and first >= 0:
+                remaining = attempt["elapsed_ms"] - first
+                if 0 <= remaining <= timing["wait_header"]:
+                    phases.update(header_read=remaining, wait_byte=timing["wait_header"] - remaining)
+        else:
+            for name in ("connect", "wait_byte", "header_read"):
+                phases[name] = progress.get(name)
+        header = timing["header"]
+        frame = timing.get("first_frame")
+        visible = timing.get("first_visible_output")
+        if frame is not None and frame >= header:
+            phases["header_to_frame"] = frame - header
+            if visible is not None and visible >= frame:
+                phases["frame_to_visible"] = visible - frame
+    phases = {k: v for k, v in phases.items() if type(v) is int and 0 <= v < 2**63}
+    return received, json.dumps(phases, separators=(",", ":"))
+
+
 def workload(event, summary):
     source = event.get("diagnostics") or event.get("lifecycle") or {}
     profile = source.get("workload")
@@ -253,7 +294,7 @@ def build(db, app_events, edge_events, salt, cutoff, listener=None):
             once(app_proxy, key, proxy or "")
             summary = lifecycle(event)
             if summary:
-                summaries[key] = (event.get("status"), summary, workload(event, summary))
+                summaries[key] = (event.get("status"), summary, workload(event, summary), transfer(event, summary))
             app_counts[key] += 1
             timings[key] = upload_timing(event)
             turns[key] = observations.session(event, salt)
@@ -288,7 +329,7 @@ def build(db, app_events, edge_events, salt, cutoff, listener=None):
         if key:
             joins[key] += 1
         network = network_fields(event) if at >= cutoff else None
-        if size in LARGE or key in diagnostics or (key and at >= cutoff) or network:
+        if size in LARGE or key in diagnostics or (key and at >= cutoff) or network or is_probe(event):
             node = event.get("edge") or ""
             if event.get("network_version") == "v2" and event.get("peer_path") != "cloudflare":
                 node = ""
@@ -297,15 +338,19 @@ def build(db, app_events, edge_events, salt, cutoff, listener=None):
             tags = link_tags(event.get("link"), network[0], salt) if network and network[1] in (
                 "HTTP/1.0", "HTTP/1.1", "HTTP/2.0") else None
             pending.append((key, proxy, identity, at, node if re.fullmatch("[A-Z]{3}", node) else "", status, size,
-                            transport(event) if key in diagnostics else None, network, tags, observations.ingress(event)))
+                            transport(event) if key in diagnostics else None, network, tags, observations.ingress(event), is_probe(event)))
 
     db.executemany("INSERT INTO traffic VALUES (?,?,?)",
                    ((at, size, n) for (at, size), n in traffic.items()))
-    for key, proxy, identity, at, edge, status, size, peer, network, tags, visitor in pending:
+    for key, proxy, identity, at, edge, status, size, peer, network, tags, visitor, probe in pending:
         if proxy and proxy_counts[proxy] != 1:
             key = None
         token = hmac.digest(salt, ("ingress:" + identity).encode(), hashlib.sha256) if identity else None
-        if network and token and identities[identity] == 1 and (not proxy or proxy_counts[proxy] == 1):
+        unique = token and identities[identity] == 1 and (not proxy or proxy_counts[proxy] == 1)
+        if probe and unique and at >= cutoff:
+            db.execute("INSERT INTO probes VALUES (?,?,?,?)",
+                       (at, token, size, size in LARGE or (key in diagnostics and app_counts[key] == joins[key] == 1)))
+        if network and unique:
             db.execute("INSERT INTO network VALUES (?,?,?,?,?,?,?,?,?,?)",
                        (at, token, network[0], edge, size, status, *network[1:]))
             report = diagnostics[key][1] if key in diagnostics and joins[key] == 1 and app_counts[key] == 1 else None
@@ -317,7 +362,9 @@ def build(db, app_events, edge_events, salt, cutoff, listener=None):
         user = users.get(key)
         eligible = at >= cutoff and key and joins[key] == 1 and app_counts[key] <= 1
         if eligible and key in summaries:
-            app_status, summary, profile = summaries[key]
+            app_status, summary, profile, measurement = summaries[key]
+            if unique and status == app_status == 200:
+                db.execute("INSERT INTO transfers VALUES (?,?,?,?)", (at, token, *measurement))
             if profile and status == 200 and accounts.get(key):
                 db.execute("INSERT INTO workloads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            (at, token, accounts[key], *profile, size in LARGE or key in diagnostics))
@@ -413,6 +460,12 @@ def verify_overlap(db, output, cutoff):
             row = db.execute("SELECT requests FROM traffic WHERE at=? AND size=?", (at, size)).fetchone()
             if not row or row[0] < n:
                 raise ValueError("incomplete ingress log overlap")
+        for table in ("transfers", "probes"):
+            if has_table(old, table):
+                for prior in old.execute(f"SELECT * FROM {table} WHERE at>=?", (cutoff,)):
+                    current = db.execute(f"SELECT * FROM {table} WHERE event_tag=?", (prior[1],)).fetchone()
+                    if current != prior:
+                        raise ValueError(f"incomplete {table} overlap")
         if has_uploads(old):
             for token, *prior in old.execute(
                     "SELECT event_tag,at,edge,size,user_tag,read_ms,kbps FROM uploads WHERE at>=?", (cutoff,)):
@@ -522,6 +575,10 @@ def carry_history(db, output, start, end, *, rebuild=False):
             return since, since, salt
         cutoff = max(since, until - 3600)
         window = (since, cutoff)
+        for table in ("transfers", "probes"):
+            if has_table(old, table):
+                db.executemany(f"INSERT INTO {table} VALUES (?,?,?,?)",
+                               old.execute(f"SELECT * FROM {table} WHERE at>=? AND at<?", window))
         if has_table(old, "observations"):
             db.executemany("INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            old.execute("SELECT * FROM observations WHERE at>=? AND at<?", window))
@@ -596,7 +653,7 @@ def main():
             # retention boundary. build() applies cutoff to all published rows.
             read_from = datetime.fromtimestamp(cutoff - 3600, timezone.utc)
             app = records(args.app_dir.glob("sub2api*.log*"), read_from, end, True, errors, include_access=True)
-            edge = records(args.edge_log.parent.glob(args.edge_log.name + "*"), read_from, end, False, errors)
+            edge = edge_records(args.edge_log, read_from, end, errors)
             with read_listener(args.tcp_db) as listener:
                 count = build(db, app, edge, salt, cutoff, listener)
             if sum(errors.values()) > max(5, count // 20) or (not count and errors):

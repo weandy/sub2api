@@ -82,6 +82,9 @@ func (r Report) Compact() map[string]any {
 			out[name] = v
 		}
 	}
+	if p := r.Progress; p != nil && p.Complete && p.ReceivedBytes > 0 {
+		out["body_received_bytes"] = p.ReceivedBytes
+	}
 	if r.Session != nil {
 		out["session"] = r.Session
 	}
@@ -99,6 +102,13 @@ func (r Report) Compact() map[string]any {
 		}
 		if a.WaitHeaderMS != nil {
 			out["wait_header"] = *a.WaitHeaderMS
+			if a.ConnectMS != nil {
+				out["connect"] = *a.ConnectMS
+			}
+			if a.WaitByteMS != nil && a.HeaderReadMS != nil {
+				out["wait_byte"] = *a.WaitByteMS
+				out["header_read"] = *a.HeaderReadMS
+			}
 		}
 	}
 	return out

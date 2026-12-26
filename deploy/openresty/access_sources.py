@@ -266,7 +266,7 @@ def backfill(db, snapshot, lookup, salt, directory, until, errors):
                     agent = fields[5].lower().split("/")[0]
                     db.execute("INSERT INTO main VALUES (?,?,?,?,?,?,?,?)",
                                (site, at, route, status, sent, fields[0].split()[0], fields[-2],
-                                int(agent in ("upstream-ops", "sub2api-route-check"))))
+                                int(agent in ("upstream-ops", "sub2api-route-check", "s2-path-verify", "s2-upload-check"))))
             except (ValueError, IndexError):
                 errors["access"] += 1
     pairs = db.execute("""

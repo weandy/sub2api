@@ -76,7 +76,22 @@ export interface IngressObservation {
   known_responses: number
 }
 
+export interface CDNComparison {
+  large: boolean
+  cloudflare: number
+  dooki: number
+  pairs: number
+  users: number
+  visible_pairs: number
+  cloudflare_ms: number | null
+  dooki_ms: number | null
+  cloudflare_visible: number | null
+  dooki_visible: number | null
+  delta_pct: number | null
+}
+
 export interface UploadOverview {
+  excluded_probes?: { all: number; large: number }
   upload_coverage?: { linked: number; measured: number; users: number; measured_users: number; since: number; compact_since: number }
   large: UploadTotals
   hours: Record<string, UploadTotals>
@@ -89,6 +104,7 @@ export interface UploadOverview {
 
 export interface DiagnosticSnapshot<T> {
   hosts?: string[]
+  cdn_pairs?: CDNComparison[]
   observations?: IngressObservation[]
   observations_since?: number
   start: number

@@ -20,6 +20,7 @@ import (
 )
 
 type DiagnosticsResult struct {
+	CDNPairs         []cdnComparison      `json:"cdn_pairs,omitempty"`
 	Hosts            []string             `json:"hosts,omitempty"`
 	Observations     []ingressObservation `json:"observations,omitempty"`
 	ObservationStart int64                `json:"observations_since,omitempty"`
@@ -45,7 +46,7 @@ type uploadMetrics struct {
 var diagnosticStages = []string{
 	"body_read", "body_1mb", "body_5mb", "body_10mb", "body_15mb", "body_20mb",
 	"auth", "body_decode", "body_parse", "security_audit", "scheduler", "user_wait", "account_wait",
-	"write", "wait_header", "output", "body_max_gap_ms", "tail_wait_ms",
+	"connect", "write", "wait_header", "wait_byte", "header_read", "header_to_frame", "frame_to_visible", "output", "body_max_gap_ms", "tail_wait_ms",
 	"body_stall_1s_count", "body_stall_5s_count", "body_stall_10s_count", "sends",
 }
 
@@ -357,12 +358,16 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 		}
 		return &result, err
 	}
+	business, err := businessViews(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
 	if view != "overview" {
 		result.ParseErrors = 0
 	}
 	if view == "body-sizes" || view == "overview" {
 		sizes := map[string]int{}
-		rows, err := conn.QueryContext(ctx, "SELECT size,sum(requests) FROM traffic WHERE at>=? AND at<? GROUP BY size", start, end)
+		rows, err := conn.QueryContext(ctx, "SELECT size,sum(requests) FROM traffic WHERE at>=? AND at<? AND requests>0 GROUP BY size", start, end)
 		if err != nil {
 			return nil, err
 		}
@@ -435,6 +440,11 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 	}
 	defer rows.Close()
 	result.Data, err = projectDiagnostics(rows, view, result.Data, restricted)
+	if err == nil && business && view == "overview" && !restricted {
+		var all, large int
+		err = conn.QueryRowContext(ctx, "SELECT count(*),coalesce(sum(large),0) FROM probes WHERE at>=? AND at<?", start, end).Scan(&all, &large)
+		result.Data.(map[string]any)["excluded_probes"] = map[string]int{"all": all, "large": large}
+	}
 	if err == nil && !result.Outside && (view == "users" || view == "edges" || view == "overview") {
 		err = addUploadProfiles(ctx, conn, &result, view, targetTag)
 		if err == nil {
@@ -446,6 +456,9 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 	}
 	if err == nil && view == "edges" && !restricted && !result.Outside {
 		err = addObservations(ctx, conn, &result)
+		if err == nil && business {
+			result.CDNPairs, err = compareCDNs(ctx, conn, start, end)
+		}
 	}
 	if err == nil && !result.Outside && (view == "upstreams" || (view == "overview" && !restricted)) {
 		err = addWorkloads(ctx, conn, &result, targetTag, restricted)
@@ -553,8 +566,12 @@ func projectDiagnostics(rows *sql.Rows, view string, sizes any, restricted bool)
 		}
 		if (view == "stages" || view == "users" || view == "upstreams") && code == 200 && m.Complete != nil && *m.Complete {
 			for name, v := range m.Values {
-				if view == "upstreams" && name != "write" && name != "wait_header" && name != "sends" {
-					continue
+				if view == "upstreams" {
+					switch name {
+					case "connect", "write", "wait_header", "wait_byte", "header_read", "header_to_frame", "frame_to_visible", "sends":
+					default:
+						continue
+					}
 				}
 				stages[name] = append(stages[name], v)
 			}

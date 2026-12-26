@@ -156,7 +156,8 @@ func TestRequestDiagLateAndRepeatedCallbacks(t *testing.T) {
 		hooks.GotConn(httptrace.GotConnInfo{})
 	}
 	r, keep := d.Finish(200, false)
-	if !keep || r.Sends != 5 || len(r.Attempts) != 4 || r.Attempts[0].Connections != 1 || r.Attempts[0].WaitHeaderMS == nil || r.Attempts[1].WaitHeaderMS != nil {
+	if !keep || r.Sends != 5 || len(r.Attempts) != 4 || r.Attempts[0].Connections != 1 || r.Attempts[0].WaitHeaderMS == nil || r.Attempts[1].WaitHeaderMS != nil ||
+		r.Attempts[0].WaitByteMS == nil || r.Attempts[0].HeaderReadMS == nil || r.Attempts[1].WaitByteMS != nil {
 		t.Fatalf("%+v", r)
 	}
 }

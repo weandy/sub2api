@@ -183,3 +183,11 @@ Session comparisons use successful verified single sends, isolated by instance, 
 4. 线上从 LIVE_SINCE 开始统计。切换时保留首次采集时间，移除 --backfill，发布时清除来源快照中的旧回填记录。独立的逐请求库保留 30 天，权限 0600。只有入口校验成功且地址与脱敏出口一致才展示完整访客 IP。GET /api/v1/admin/ops/diagnostics/access-log 使用独立敏感权限 ops.diagnostics.access.read，支持 origin、traffic、size、path（规范化前缀）、status（如 429 或 4xx）、region、isp、asn、user_id 和 before 游标。完整 IP 精确筛选用 X-Access-Filter-IP 请求头。受限管理密钥另需 ops.diagnostics.access.users 才能查看和筛选关联账号。具有 access.read 的受限密钥还需该权限才能查询单用户来源和单用户链路汇总，避免通过交叉筛选还原所属账号。traffic 支持 all、ai、user、admin、system、business（ai 与 user）和 automation（自动化 UA），单页 50 条。后续页使用首页返回的 start、end 转为 RFC3339 作为 start_time、end_time，保留原筛选项并将 next 原样传入 before。游标绑定逐请求库，库重建或游标失效返回 409 时刷新。双库构建完成后再逐个替换，第二次替换失败时回退首库。若进程中断导致发布批次不一致，逐请求接口返回 503，重新运行采集服务可恢复。逐请求日志和两类来源统计都支持 host 精确筛选。计时水位断档超过可核对窗口或源快照盐改变会停止发布，恢复原快照后重试，避免错误关联。
 5. 采集服务用 --app-dir 读取 http.access 完成日志，按受信直连代理覆盖的入口 ID、时间、方法与状态匹配已认证用户和路由模板。共享管理员密钥、匿名或歧义请求的账号留空。旧版 Responses 仅在成功计时的用户摘要与审计一致时补充账号。全站采集从代理切换时起生效，旧日志保留原覆盖范围。访问库含完整 IP 和用户 ID，来源库仅保留加盐摘要。
 6. 每轮重读最近一小时，按入口 ID 幂等更新，原子替换快照。按 UTC 整日归档，60 天后将脱敏明细汇总为出口、地区和流量日表，分别保留至 90、180、365 天。daily 统计入口请求字节和响应正文流量。可通过 systemctl status sub2api-access-sources.service 与 metadata 表检查新鲜度、解析错误。停用时先移除 OnSuccess，再恢复原代理配置、CDN Header 规则及应用版本。
+
+
+### Responses 业务口径、上游首响应与 CDN 对照
+
+- 同步更新 diagnostics-http.conf 内的 sub2api_automation 和 sub2api_diag 日志字段。upstream-ops、sub2api-route-check、S2-Path-Verify、S2-Upload-Check 支持不区分大小写的完整名称或斜杠版本后缀。UA 是统计标记，不能作为认证依据。专项库保留原始计数，API 在同一只读连接中过滤唯一匹配的探测记录，概览 excluded_probes 给出剔除笔数。访问日志可按系统流量查看。监听器 TCP 计数仍覆盖整台服务器。
+- 旧记录缺少标记时默认保留。可在首次切换时使用同目录 sub2api-responses.probe-index，仅写入经既有日志核实的 SHA256(十进制完成秒 + 冒号 + 32 位 ingress_id)，每行一个小写十六进制摘要，权限 0600。只对缺标记记录生效。超过增量窗口的旧记录需在副本执行 --rebuild 并通过重叠校验，索引随历史窗口到期移除。
+- 单次发送且写入和响应顺序有效时，wait_header 拆为 wait_byte 与 header_read。首个响应字节可能来自 1xx。旧完整记录由毫秒偏移量推算，存在毫秒取整差异。connect 包含连接池等待与建连，header_to_frame 与 frame_to_visible 仅在事件有序时统计。上游内部执行阶段不可直接观测。
+- 完整管理员可在回源节点视图读取 cdn_pairs。只用已识别 CDN、同用户、两侧均 200、正常终态且实收字节和收包时长为正的样本。按 10 MB 为锚点的 1.1 倍等比档和完成时间排序，24 小时内跨 CDN 先进先出一对一配对。逐对变化为 Dooki 收包时间除以 Cloudflare 收包时间再减一，取中位数。首输出独立要求两侧均有计时。用户出口、上游模型与负载仍可能不同。

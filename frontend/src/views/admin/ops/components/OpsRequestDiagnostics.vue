@@ -47,11 +47,11 @@ const submitted = ref(!!props.initialLookup)
 const lookupCount = ref<number>()
 const userProfiles = ref<UploadProfile[]>([])
 const lookupError = ref(false)
-const stageNames = ['body_read', 'body_decode', 'body_parse', 'auth', 'security_audit', 'user_wait', 'account_wait', 'scheduler', 'write', 'wait_header', 'output', 'body_max_gap_ms', 'tail_wait_ms']
+const stageNames = ['body_read', 'body_decode', 'body_parse', 'auth', 'security_audit', 'user_wait', 'account_wait', 'scheduler', 'connect', 'write', 'wait_header', 'wait_byte', 'header_read', 'header_to_frame', 'frame_to_visible', 'output', 'body_max_gap_ms', 'tail_wait_ms']
 const stageRows = computed(() => stageNames.filter(name => stages.value[name]))
 const maxStage = computed(() => Math.max(1, ...stageRows.value.map(name => stages.value[name].p95)))
 const time = (v: number) => new Date(v * 1000).toLocaleString(locale.value, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
-const ms = (v?: number) => v == null ? '—' : v >= 1000 ? (v / 1000).toFixed(2) + ' s' : v + ' ms'
+const ms = (v?: number | null) => v == null ? '—' : v >= 1000 ? (v / 1000).toFixed(2) + ' s' : v + ' ms'
 const percent = (n: number, total: number) => total ? (100 * n / total).toFixed(1) + '%' : '—'
 const totalRequests = computed(() => Object.values(overview.value?.sizes ?? {}).reduce((sum, n) => sum + n, 0))
 const groups = computed(() => tab.value === 'edges'
@@ -250,6 +250,9 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="card min-w-0 p-4 sm:p-6">
+        <p v-if="overview.excluded_probes" class="hint mb-2">
+          {{ t('opsDiagnostics.probeNote', { ...overview.excluded_probes }) }}
+        </p>
         <p v-if="overview.upload_coverage" class="hint mb-3">
           {{ t('opsDiagnostics.allCoverage', { ...overview.upload_coverage }) }}
           <span v-if="overview.upload_coverage.since"> · {{ t('opsDiagnostics.profileSince', { time: time(overview.upload_coverage.since) }) }}</span>
@@ -273,6 +276,35 @@ onBeforeUnmount(() => {
             <p v-if="lookupError" class="w-full text-amber-600">{{ label('lookupError') }}</p>
             <p v-if="lookupCount !== undefined" class="hint w-full">{{ t('opsDiagnostics.count', { n: lookupCount }) }} · {{ label('limited') }}</p>
           </form>
+          <section v-if="!loading && tab === 'edges' && edgeSnapshot?.cdn_pairs?.length" class="mb-6">
+            <h3 class="font-semibold">{{ label('pairTitle') }}</h3>
+            <p class="hint mt-1">{{ label('pairRule') }}</p>
+            <div class="mt-3 grid gap-3 xl:grid-cols-2">
+              <article v-for="row in edgeSnapshot.cdn_pairs" :key="String(row.large)"
+                class="rounded-xl border border-gray-200 p-4 tabular-nums dark:border-dark-700">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <strong>{{ row.large ? '> 10 MB' : '≤ 10 MB' }}</strong>
+                  <span class="hint">{{ t('opsDiagnostics.pairCounts', { ...row }) }}</span>
+                </div>
+                <div class="mt-3 grid grid-cols-3 items-center gap-2 text-right">
+                  <span></span>
+                  <span>Cloudflare · {{ row.cloudflare }}</span><span>Dooki · {{ row.dooki }}</span>
+                  <span class="hint text-left">{{ label('pairRead') }}</span>
+                  <strong>{{ ms(row.cloudflare_ms) }}</strong><strong>{{ ms(row.dooki_ms) }}</strong>
+                  <span class="hint text-left">{{ label('pairVisible') }} ({{ row.visible_pairs }})</span>
+                  <span>{{ ms(row.cloudflare_visible) }}</span><span>{{ ms(row.dooki_visible) }}</span>
+                </div>
+                <p class="mt-3 border-t border-gray-100 pt-2 dark:border-dark-700">
+                  <span v-if="row.delta_pct == null" class="hint">{{ label('pairEmpty') }}</span>
+                  <template v-else>
+                    {{ label('pairChange') }} <b>{{ row.delta_pct > 0 ? '+' : '' }}{{ row.delta_pct.toFixed(1) }}%</b>
+                    <span v-if="row.users < 3 || row.pairs < 10" class="ml-2 text-xs text-amber-600 dark:text-amber-400">{{ label('pairSmall') }}</span>
+                  </template>
+                </p>
+              </article>
+            </div>
+            <p class="hint mt-2">{{ label('pairNote') }}</p>
+          </section>
           <template v-if="!loading && tab === 'edges' && edgeSnapshot?.observations?.length">
             <h3 class="mb-2 font-semibold">{{ label('visitorTitle') }}</h3>
             <p v-if="edgeSnapshot.observations_since" class="hint mb-2">{{ t('opsDiagnostics.visitorCoverage', { since: time(edgeSnapshot.observations_since), n: edgeSnapshot.observations.reduce((n, row) => n + row.requests, 0) }) }}</p>
@@ -340,6 +372,7 @@ onBeforeUnmount(() => {
               </tr></thead>
               <tbody><tr v-for="name in stageRows" :key="name">
                 <td class="w-2/5 min-w-48">
+                  <span v-if="name === 'wait_byte' || name === 'header_read'" class="pl-3 text-gray-400" aria-hidden="true">↳ </span>
                   {{ label(name) }}
                   <div class="mt-1.5 h-2 overflow-hidden rounded bg-gray-100 dark:bg-dark-700" aria-hidden="true">
                     <div class="h-full rounded bg-primary-200 dark:bg-primary-800" :style="{ width: percent(stages[name].p95, maxStage) }">

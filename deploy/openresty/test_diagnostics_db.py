@@ -16,6 +16,52 @@ from upload_links import correlate, link_tags, merge_detail, timeline
 
 
 class SnapshotTest(unittest.TestCase):
+    def test_probe_index_and_business_summary(self):
+        from upload_summary import edge_records, legacy_probe_key, summarize
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "responses.jsonl"
+            start = datetime.now(timezone.utc) - timedelta(seconds=1)
+            event = dict(timestamp=start.isoformat(), ingress_id="a"*32, join_id="one",
+                         status=400, content_length="10-20MB")
+            path.write_text(json.dumps(event) + "\n" + json.dumps(dict(event, ingress_id="b"*32,
+                            join_id="two", automation=0)) + "\n")
+            keys = [legacy_probe_key(dict(event, _at=int(start.timestamp()), ingress_id=c*32)) for c in "ab"]
+            path.with_suffix(".probe-index").write_text("\n".join(keys))
+            edge = list(edge_records(path, start, start+timedelta(seconds=5), Counter()))
+            self.assertEqual([e["automation"] for e in edge], [1, 0])
+            diag = dict(declared_size="10-20MB", durations_ms=dict(body_read=90000),
+                        body_progress=dict(complete=False, tail_wait_ms=100))
+            app = [dict(e, diagnostics=diag) for e in edge]
+            report = summarize(app, edge)
+            self.assertEqual(report["ingress"]["excluded_large_probes"], 1)
+            self.assertEqual(report["failed_uploads"]["requests"], 1)
+            with closing(sqlite3.connect(":memory:")) as db:
+                db.executescript(SCHEMA)
+                build(db, app, edge, b"test", 0)
+                self.assertEqual(db.execute("SELECT sum(requests) FROM traffic").fetchone(), (2,))
+                self.assertEqual(db.execute("SELECT count(*) FROM large").fetchone(), (2,))
+                self.assertEqual(db.execute("SELECT large FROM probes").fetchall(), [(1,)])
+
+    def test_upstream_subintervals(self):
+        from diagnostics_db import lifecycle, transfer
+        attempt = dict(status=200, start_ms=100, elapsed_ms=400, first_byte_ms=380,
+                       connect_ms=20, wait_header_ms=300)
+        diag = dict(sends=1, attempts=[attempt], quality=dict(terminal_state="completed"),
+                    offsets_ms=dict(first_frame=505, first_visible_output=525),
+                    body_progress=dict(complete=True, body_received_bytes=11000000))
+        event = dict(diagnostics=diag)
+        size, phases = transfer(event, lifecycle(event))
+        self.assertEqual(size, 11000000)
+        self.assertEqual(json.loads(phases), dict(connect=20, wait_byte=280, header_read=20,
+                                                 header_to_frame=5, frame_to_visible=20))
+        attempt.update(wait_byte_ms=279, header_read_ms=20)
+        self.assertEqual(json.loads(transfer(event, lifecycle(event))[1])["wait_byte"], 279)
+        diag["sends"] = 2
+        self.assertEqual(transfer(event, lifecycle(event)), (size, "{}"))
+        compact = dict(lifecycle=dict(sends=1, header=400, wait_header=200, wait_byte=200, header_read=0,
+                                      quality=diag["quality"], body_received_bytes=100))
+        self.assertEqual(transfer(compact, lifecycle(compact)), (100, '{"wait_byte":200,"header_read":0}'))
+
     def test_rotation_and_discard_metrics(self):
         lines = [f"42 0 192.0.2.1:443 198.51.100.1:{i+1} sk:{i:x} skmem:(r80,rb100,t0) "
                  "rtt:1.2/0.6 bytes_received:1234" for i in range(700)]
