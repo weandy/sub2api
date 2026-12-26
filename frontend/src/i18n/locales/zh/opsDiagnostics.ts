@@ -14,6 +14,8 @@ export default {
     logTime: '访问时间',
     logUpload: '收包 / 首个输出',
     logScope: '所选端点的 Responses 请求 · 最多保留 30 天 · 全部用户',
+    cursorExpired: '日志已更新，当前分页已失效，请刷新后重新查看。',
+    outside: '所选时段超出日志采集范围。',
     logAccess: '需要访问日志及完整访客 IP 的读取权限。',
     switches: '用户 {id} · 所选端点同一会话内出口切换 {n} 次',
     unknownCount: 'IP 无法确认 {n} 笔',

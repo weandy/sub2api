@@ -51,8 +51,17 @@ type sourceReport struct {
 	Truncated bool           `json:"truncated"`
 }
 
-func readAccessSources(ctx context.Context, conn *sql.Conn, start, end int64, salt []byte, view string, target int64, restricted bool, host string) (*sourceReport, error) {
-	scoped := view == "user-sources"
+func sourceUserKey(salt []byte, target int64) ([]byte, error) {
+	if target <= 0 {
+		return nil, errors.New("user ID required")
+	}
+	mac := hmac.New(sha256.New, salt)
+	mac.Write([]byte("user:" + strconv.FormatInt(target, 10)))
+	return mac.Sum(nil), nil
+}
+
+func readAccessSources(ctx context.Context, conn *sql.Conn, start, end int64, userKey []byte, restricted bool, host string) (*sourceReport, error) {
+	scoped := userKey != nil
 	sessionColumns := "NULL,0"
 	if scoped {
 		sessionColumns = "session_tag,count(*) OVER (PARTITION BY session_tag,at)"
@@ -65,15 +74,8 @@ func readAccessSources(ctx context.Context, conn *sql.Conn, start, end int64, sa
 		query += " AND host=?"
 		args = append(args, host)
 	}
-	var userKey []byte
 	if scoped {
-		if target <= 0 {
-			return nil, errors.New("user ID required")
-		}
-		mac := hmac.New(sha256.New, salt)
-		mac.Write([]byte("user:" + strconv.FormatInt(target, 10)))
 		query += " AND user_tag=?"
-		userKey = mac.Sum(nil)
 		args = append(args, userKey)
 	}
 	rows, err := conn.QueryContext(ctx, query+" ORDER BY at DESC,rowid DESC", args...)

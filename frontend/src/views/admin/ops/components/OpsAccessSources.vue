@@ -10,7 +10,8 @@ const props = defineProps<{ initialUser?: string }>()
 const { t, locale } = useI18n()
 const label = (key: string) => t('opsDiagnostics.sources.' + key)
 const user = ref(props.initialUser ?? '')
-const range = ref('24h')
+const analysisRange = ref('24h')
+const logRange = ref('24h')
 const size = ref('')
 const traffic = ref('business')
 const keyword = ref('')
@@ -19,6 +20,7 @@ const source = ref('')
 const host = ref('')
 const hosts = ref<string[]>([])
 const showLog = ref(false)
+const range = computed(() => showLog.value ? logRange.value : analysisRange.value)
 const ranges = computed(() => showLog.value ? ['1h','6h','24h','7d','30d'] : ['1h','6h','24h','7d','30d','60d'])
 function updateHosts(values: string[]) {
   hosts.value = [...new Set([...values, host.value].filter(Boolean))].sort()
@@ -74,13 +76,13 @@ function reload() {
 function switchView(log: boolean) {
   if (showLog.value === log) return
   showLog.value = log
-  if (log && range.value === '60d') range.value = '30d'
   reload()
 }
 
 function changeRange(value: string) {
   if (range.value === value) return
-  range.value = value
+  if (showLog.value) logRange.value = value
+  else analysisRange.value = value
   reload()
 }
 
@@ -193,7 +195,7 @@ function bucket(value: string) {
     </header>
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="flex gap-5">
-        <button v-for="tab in ['analysis','logs']" :key="tab" class="tab" :aria-pressed="showLog === (tab === 'logs')"
+        <button v-for="tab in ['analysis','logs']" :key="tab" class="view-tab" :aria-pressed="showLog === (tab === 'logs')"
           @click="switchView(tab === 'logs')">{{ label(tab) }}</button>
       </div>
       <label class="flex max-w-full items-center gap-2">
@@ -361,8 +363,8 @@ select.input { @apply w-auto cursor-pointer pr-2; }
 .segment button[aria-pressed=true] { @apply bg-white text-primary-700 shadow-sm dark:bg-dark-700 dark:text-primary-300; }
 .filter-chip { @apply h-9 rounded-lg border px-3 font-medium hover:border-primary-500; }
 .filter-chip[aria-pressed=true] { @apply border-primary-300 bg-primary-50 text-primary-700 dark:border-primary-600 dark:bg-primary-900/40 dark:text-primary-300; }
-.tab { @apply border-b-2 border-transparent py-2 font-medium text-gray-500 hover:text-primary-700 dark:text-dark-300; }
-.tab[aria-pressed=true] { @apply border-primary-500 text-primary-700 dark:text-primary-300; }
+.view-tab { @apply border-b-2 border-transparent py-2 font-medium text-gray-500 hover:text-primary-700 dark:text-dark-300; }
+.view-tab[aria-pressed=true] { @apply border-primary-500 text-primary-700 dark:text-primary-300; }
 .stats > div + div { @apply border-l; }
 th, td { @apply border-t px-2 py-3 align-middle; overflow-wrap: anywhere; }
 th { @apply font-medium; }

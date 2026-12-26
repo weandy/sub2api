@@ -30,6 +30,7 @@ func TestOpsDiagnosticsQuery(t *testing.T) {
 		{"sources", "host=https://api.example", 400},
 		{"access-log", "user_id=28", 400},
 		{"access-log", "before=-1", 400},
+		{"access-log", "before=1&time_range=24h", 400},
 		{"access-log", "time_range=60d", 400},
 		{"access-log", "origin=unknown&traffic=business&time_range=30d", 503},
 	} {

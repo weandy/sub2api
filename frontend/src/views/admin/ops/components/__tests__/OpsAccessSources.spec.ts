@@ -75,7 +75,7 @@ it('keeps the selected endpoint when opening raw logs and resets pagination on f
     const entries = params.host === 'ai.example'
       ? [params.before ? { ...sample, id: 1, client_ip: '192.0.2.1' } : sample]
       : []
-    return { hosts, until: 120, data: { entries, next: params.before ? undefined : 2 } }
+    return { hosts, start: 20, end: 120, until: params.before ? 420 : 120, partial: true, data: { entries, next: params.before ? undefined : 2 } }
   })
   const wrapper = mount(OpsAccessSources, {
     global: { plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { opsDiagnostics } } })] }
@@ -85,7 +85,9 @@ it('keeps the selected endpoint when opening raw logs and resets pagination on f
   await host.setValue('ai.example')
   await flushPromises()
   expect(fetchView).toHaveBeenLastCalledWith('sources', { time_range: '24h', host: 'ai.example' }, expect.anything())
-  await wrapper.findAll('.tab')[1].trigger('click')
+  await wrapper.findAll('button').find(b => b.text() === '60d')!.trigger('click')
+  await flushPromises()
+  await wrapper.findAll('.view-tab')[1].trigger('click')
   await flushPromises()
   expect(fetchView).toHaveBeenLastCalledWith('access-log', {
     host: 'ai.example', time_range: '24h', traffic: 'business'
@@ -94,11 +96,24 @@ it('keeps the selected endpoint when opening raw logs and resets pagination on f
   await wrapper.findAll('button').find(b => b.text() === '加载更多')!.trigger('click')
   await flushPromises()
   expect(wrapper.text()).toContain('192.0.2.1')
+  expect(wrapper.text()).toContain('仅部分覆盖')
+  expect(fetchView).toHaveBeenLastCalledWith('access-log', {
+    host: 'ai.example', traffic: 'business', before: '2',
+    start_time: '1970-01-01T00:00:20.000Z', end_time: '1970-01-01T00:02:00.000Z'
+  }, expect.anything())
   await host.setValue('api.example')
   await flushPromises()
   expect(fetchView).toHaveBeenLastCalledWith('access-log', {
     host: 'api.example', time_range: '24h', traffic: 'business'
   }, expect.anything())
   expect(wrapper.text()).not.toContain('192.0.2.')
+  fetchView.mockRejectedValueOnce({ status: 409 })
+  await wrapper.findAll('button').find(b => b.text() === '加载更多')!.trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain(opsDiagnostics.sources.cursorExpired)
+  expect(wrapper.text()).not.toContain('加载更多')
+  await wrapper.findAll('.view-tab')[0].trigger('click')
+  await flushPromises()
+  expect(fetchView).toHaveBeenLastCalledWith('sources', { host: 'api.example', time_range: '60d' }, expect.anything())
   wrapper.unmount()
 })

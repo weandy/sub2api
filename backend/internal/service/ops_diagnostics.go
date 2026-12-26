@@ -254,6 +254,9 @@ func (s *OpsService) RequestDiagnostics(ctx context.Context, view string, start,
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	result, err := readDiagnostics(ctx, filepath.Join(dir, file), view, start.Unix(), end.Unix(), target, relative, filters...)
+	if errors.Is(err, errAccessCursor) {
+		return nil, infraerrors.Conflict("DIAGNOSTICS_CURSOR_EXPIRED", "Refresh the access log to continue")
+	}
 	if err != nil {
 		return nil, infraerrors.ServiceUnavailable("DIAGNOSTICS_UNAVAILABLE", "Responses diagnostics snapshot unavailable")
 	}
@@ -283,7 +286,19 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 	if err = conn.QueryRowContext(ctx, "SELECT start,until,salt,parse_errors FROM metadata").Scan(&result.Since, &result.Until, &salt, &result.ParseErrors); err != nil {
 		return nil, err
 	}
-	restricted := adminaccess.RestrictedFromContext(ctx) != nil && view != "requests"
+	if view == "access-log" {
+		// A crash or a read between the two renames must not serve mismatched snapshots.
+		u.Path = filepath.ToSlash(filepath.Join(filepath.Dir(u.Path), "responses-sources.sqlite"))
+		if _, err = conn.ExecContext(ctx, "ATTACH DATABASE ? AS live", u.String()); err != nil {
+			return nil, err
+		}
+		var matched bool
+		err = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.publication JOIN live.publication USING(generation))`).Scan(&matched)
+		if err != nil || !matched {
+			return nil, errors.New("access log publication incomplete")
+		}
+	}
+	restricted := adminaccess.RestrictedFromContext(ctx) != nil && view != "requests" && view != "access-log"
 	if relative {
 		duration := end - start
 		end = result.Until
@@ -312,14 +327,24 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 		if len(filters) > 0 {
 			filter = filters[0]
 		}
-		result.Hosts, err = endpointHosts(ctx, conn, view == "access-log")
+		if view == "access-log" && filter.Before > 0 && result.Partial {
+			return nil, errAccessCursor
+		}
+		var userKey []byte
+		if view == "user-sources" {
+			userKey, err = sourceUserKey(salt, target)
+			if err != nil {
+				return nil, err
+			}
+		}
+		result.Hosts, err = endpointHosts(ctx, conn, start, end, view == "access-log", userKey)
 		if err != nil {
 			return nil, err
 		}
 		if view == "access-log" {
 			result.Data, err = readAccessLog(ctx, conn, start, end, filter)
 		} else {
-			result.Data, err = readAccessSources(ctx, conn, start, end, salt, view, target, restricted, filter.Host)
+			result.Data, err = readAccessSources(ctx, conn, start, end, userKey, restricted, filter.Host)
 		}
 		return &result, err
 	}

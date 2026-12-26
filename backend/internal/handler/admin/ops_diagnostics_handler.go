@@ -83,7 +83,7 @@ func (h *OpsHandler) RequestDiagnostics(view string) gin.HandlerFunc {
 					continue
 				case key == "before":
 					filter.Before, err = strconv.ParseInt(value, 10, 64)
-					if err == nil && filter.Before > 0 {
+					if err == nil && filter.Before > 0 && c.Query("start_time") != "" && c.Query("end_time") != "" {
 						continue
 					}
 				}

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
 )
 
 type AccessFilter struct {
@@ -36,12 +37,18 @@ type accessPage struct {
 	Next    int64         `json:"next,omitempty"`
 }
 
-func endpointHosts(ctx context.Context, conn *sql.Conn, log bool) ([]string, error) {
-	query := "SELECT DISTINCT host FROM sources WHERE source!='historical' AND host!='' ORDER BY host"
+var errAccessCursor = errors.New("access log cursor expired")
+
+func endpointHosts(ctx context.Context, conn *sql.Conn, start, end int64, log bool, userKey []byte) ([]string, error) {
+	query := "SELECT DISTINCT host FROM sources WHERE source!='historical' AND host!='' AND at>=? AND at<?"
+	args := []any{start, end}
 	if log {
-		query = "SELECT DISTINCT host FROM entries WHERE host!='' ORDER BY host"
+		query = "SELECT DISTINCT host FROM entries WHERE host!='' AND at>=? AND at<?"
+	} else if userKey != nil {
+		query += " AND user_tag=?"
+		args = append(args, userKey)
 	}
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := conn.QueryContext(ctx, query+" ORDER BY host", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -79,10 +86,19 @@ func readAccessLog(ctx context.Context, conn *sql.Conn, start, end int64, filter
 		query += " AND size=?"
 		args = append(args, filter.Size)
 	}
-	// IDs survive replay. The timestamp breaks ties between late arrivals and older rows.
+	// The anchor must still belong to the same window and filters after replay.
 	if filter.Before > 0 {
-		query += " AND (at,id)<(SELECT at,id FROM entries WHERE id=?)"
-		args = append(args, filter.Before)
+		var at int64
+		anchor := "SELECT at FROM (" + query + " AND id=?)"
+		err := conn.QueryRowContext(ctx, anchor, append(args, filter.Before)...).Scan(&at)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errAccessCursor
+		}
+		if err != nil {
+			return nil, err
+		}
+		query += " AND (at,id)<(?,?)"
+		args = append(args, at, filter.Before)
 	}
 	rows, err := conn.QueryContext(ctx, query+" ORDER BY at DESC,id DESC LIMIT 51", args...)
 	if err != nil {

@@ -1,4 +1,4 @@
-"""Publish a local, IP-free network history from a private ingress log and the timing snapshot."""
+"""Publish aggregate source data and a separate, restricted visitor IP log."""
 import argparse
 import gzip
 import hashlib
@@ -219,7 +219,14 @@ def verify_coverage(db, snapshot, start, end):
         raise ValueError("Incomplete ingress coverage; keeping previous watermark")
 
 
-def publish(args, tmp):
+def remove_history(db, live_since):
+    db.execute("DELETE FROM sources WHERE source='historical' OR at<?", (live_since,))
+    # Old rollups cannot distinguish historical rows on the first partial UTC day.
+    for table in ("exits", "regions", "daily"):
+        db.execute(f"DELETE FROM {table} WHERE day<?", (live_since,))
+
+
+def build_sources(args, tmp):
     lookup = Lookup(args.geo)
     if args.output.exists():
         shutil.copyfile(args.output, tmp)
@@ -240,8 +247,12 @@ def publish(args, tmp):
             if salt != previous or end < last:
                 raise ValueError("Timing snapshot identity or time regressed")
         if not args.backfill and since < args.live_since:
-            db.execute("DELETE FROM sources WHERE source='historical' OR at<?", (args.live_since,))
+            remove_history(db, args.live_since)
             since = args.live_since
+        db.execute("CREATE INDEX IF NOT EXISTS source_host ON sources(host,at)")
+        db.execute("CREATE TABLE IF NOT EXISTS publication(generation BLOB)")
+        db.execute("DELETE FROM publication")
+        db.execute("INSERT INTO publication VALUES(randomblob(16))")
         if end < args.live_since:
             raise ValueError("Awaiting first timing snapshot")
         start = replay_start(args.live_since, last, timing_start)
@@ -261,71 +272,107 @@ def publish(args, tmp):
         db.execute("INSERT INTO metadata VALUES(?,?,?,?)",
                    (max(since, end - 60 * DAY), end, salt, sum(errors.values())))
     owner = args.snapshot.stat()
-    if os.geteuid() == 0:
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
         os.chown(tmp, owner.st_uid, owner.st_gid)
-    os.replace(tmp, args.output)
+    tmp.chmod(0o600)
 
 
-def publish_access(args, source, output):
+def build_access(args, source, output, path):
     """Build a separate 30-day, permission-gated log from live ingress only."""
     with closing(sqlite3.connect(source.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         since, end, salt, _ = db.execute("SELECT * FROM metadata").fetchone()
     start = max(since, args.live_since, end - 30 * DAY)
     owner = source.stat()
-    with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as temp:
-        path = Path(temp.name)
-    try:
-        if output.exists():
-            shutil.copyfile(output, path)
-        with closing(sqlite3.connect(path, uri=True)) as log, log:
-            log.execute("PRAGMA secure_delete=ON")
-            log.execute("ATTACH DATABASE ? AS live", (source.as_uri() + "?mode=ro&immutable=1",))
-            log.executescript("""
-                CREATE TABLE IF NOT EXISTS main.metadata(start INTEGER, until INTEGER, salt BLOB, parse_errors INTEGER);
-                CREATE TABLE IF NOT EXISTS entries(
-                    id INTEGER PRIMARY KEY, event BLOB UNIQUE, at INTEGER, host TEXT, cdn TEXT,
-                    client_ip TEXT, country TEXT, province TEXT, city TEXT, isp TEXT, asn INTEGER,
-                    automation INTEGER, size TEXT, status INTEGER, read_ms INTEGER, visible_ms INTEGER);
-                CREATE INDEX IF NOT EXISTS access_time ON entries(at,id);
-                CREATE INDEX IF NOT EXISTS access_host ON entries(host,at,id);
-            """)
-            prev = log.execute("SELECT until,salt FROM main.metadata").fetchone()
-            if prev and (prev[0] > end or prev[1] != salt):
-                raise ValueError("Access log identity or time regressed")
-            replay = max(start, prev[0] - 3600) if prev else start
-            log.execute("DELETE FROM entries WHERE at<?", (start,))
-            errors = Counter()
-            rows = records(args.log.parent.glob(args.log.name + "*"),
-                           datetime.fromtimestamp(replay, timezone.utc),
-                           datetime.fromtimestamp(end, timezone.utc), False, errors)
-            for row in rows:
-                ingress = row.get("ingress_id", "")
-                if not re.fullmatch("[0-9a-f]{32}", ingress):
-                    continue
-                event = hmac.digest(salt, ("source:" + ingress).encode(), "sha256")
-                ip = address(row.get("client_ip"))
-                tag = hmac.digest(salt, b"exit:" + ip.packed, "sha256")[:12] if ip else None
-                # Never promote an unverified header or a mismatched replay to a visitor IP.
-                log.execute("""INSERT INTO entries(event,at,host,cdn,client_ip,country,province,city,
-                    isp,asn,automation,size,status,read_ms,visible_ms)
-                    SELECT event,at,host,cdn,CASE WHEN source='verified' AND exit_tag=? THEN ? ELSE '' END,
-                    country,province,city,isp,asn,automation,size,status,read_ms,visible_ms
-                    FROM live.sources WHERE event=? AND at=? AND source!='historical'
-                    ON CONFLICT(event) DO UPDATE SET read_ms=excluded.read_ms,visible_ms=excluded.visible_ms,
-                    size=excluded.size WHERE entries.client_ip=excluded.client_ip AND entries.at=excluded.at""",
-                    (tag, str(ip) if ip else "", event, row["_at"]))
-            missing = log.execute("""SELECT 1 FROM live.sources s LEFT JOIN entries e ON s.event=e.event
-                WHERE s.at>=? AND s.at<? AND s.source!='historical'
-                AND (e.id IS NULL OR (s.source='verified' AND e.client_ip='')) LIMIT 1""", (replay, end)).fetchone()
-            if missing:
-                raise ValueError("Missing private access entries")
-            log.execute("DELETE FROM main.metadata")
-            log.execute("INSERT INTO main.metadata VALUES(?,?,?,?)", (start, end, salt, sum(errors.values())))
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
-            os.chown(path, owner.st_uid, owner.st_gid)
-        os.replace(path, output)
-    finally:
-        path.unlink(missing_ok=True)
+    if output.exists():
+        shutil.copyfile(output, path)
+    with closing(sqlite3.connect(path, uri=True)) as log, log:
+        log.execute("PRAGMA secure_delete=ON")
+        log.execute("ATTACH DATABASE ? AS live", (source.as_uri() + "?mode=ro&immutable=1",))
+        log.executescript("""
+            CREATE TABLE IF NOT EXISTS main.metadata(start INTEGER, until INTEGER, salt BLOB, parse_errors INTEGER);
+            CREATE TABLE IF NOT EXISTS entries(
+                id INTEGER PRIMARY KEY, event BLOB UNIQUE, at INTEGER, host TEXT, cdn TEXT,
+                client_ip TEXT, country TEXT, province TEXT, city TEXT, isp TEXT, asn INTEGER,
+                automation INTEGER, size TEXT, status INTEGER, read_ms INTEGER, visible_ms INTEGER);
+            CREATE INDEX IF NOT EXISTS access_time ON entries(at,id);
+            CREATE INDEX IF NOT EXISTS access_host ON entries(host,at,id);
+        """)
+        log.execute("CREATE TABLE IF NOT EXISTS main.publication(generation BLOB)")
+        log.execute("DELETE FROM main.publication")
+        log.execute("INSERT INTO main.publication SELECT generation FROM live.publication")
+        prev = log.execute("SELECT until,salt FROM main.metadata").fetchone()
+        if prev and (prev[0] > end or prev[1] != salt):
+            raise ValueError("Access log identity or time regressed")
+        replay = max(start, prev[0] - 3600) if prev else start
+        log.execute("DELETE FROM entries WHERE at<?", (start,))
+        errors = Counter()
+        rows = records(args.log.parent.glob(args.log.name + "*"),
+                       datetime.fromtimestamp(replay, timezone.utc),
+                       datetime.fromtimestamp(end, timezone.utc), False, errors)
+        for row in rows:
+            ingress = row.get("ingress_id", "")
+            if not re.fullmatch("[0-9a-f]{32}", ingress):
+                continue
+            event = hmac.digest(salt, ("source:" + ingress).encode(), "sha256")
+            ip = address(row.get("client_ip"))
+            tag = hmac.digest(salt, b"exit:" + ip.packed, "sha256")[:12] if ip else None
+            # Never promote an unverified header or a mismatched replay to a visitor IP.
+            written = log.execute("""INSERT INTO entries(event,at,host,cdn,client_ip,country,province,city,
+                isp,asn,automation,size,status,read_ms,visible_ms)
+                SELECT event,at,host,cdn,CASE WHEN source='verified' AND exit_tag=? THEN ? ELSE '' END,
+                country,province,city,isp,asn,automation,size,status,read_ms,visible_ms
+                FROM live.sources WHERE event=? AND at=? AND source!='historical'
+                ON CONFLICT(event) DO UPDATE SET read_ms=excluded.read_ms,visible_ms=excluded.visible_ms,
+                size=excluded.size,country=excluded.country,province=excluded.province,
+                city=excluded.city,isp=excluded.isp,asn=excluded.asn
+                WHERE entries.client_ip=excluded.client_ip AND entries.at=excluded.at
+                AND entries.host=excluded.host AND entries.cdn=excluded.cdn
+                AND entries.status=excluded.status AND entries.automation=excluded.automation""",
+                (tag, str(ip) if ip else "", event, row["_at"]))
+            if not written.rowcount and log.execute(
+                    "SELECT 1 FROM entries WHERE event=?", (event,)).fetchone():
+                raise ValueError("Access log identity changed")
+        missing = log.execute("""SELECT 1 FROM live.sources s LEFT JOIN entries e ON s.event=e.event
+            WHERE s.at>=? AND s.at<? AND s.source!='historical'
+            AND (e.id IS NULL OR (s.source='verified' AND e.client_ip='')) LIMIT 1""", (replay, end)).fetchone()
+        if missing:
+            raise ValueError("Missing private access entries")
+        log.execute("DELETE FROM main.metadata")
+        log.execute("INSERT INTO main.metadata VALUES(?,?,?,?)", (start, end, salt, sum(errors.values())))
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        os.chown(path, owner.st_uid, owner.st_gid)
+    path.chmod(0o600)
+
+
+def publish(args):
+    paths = [args.output, args.snapshot]
+    if args.access_log:
+        paths.append(args.access_log)
+    if len({p.resolve() for p in paths}) != len(paths):
+        raise ValueError("Snapshot paths must be distinct")
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as staging:
+        source = Path(staging) / "sources.sqlite"
+        build_sources(args, source)
+        if not args.access_log:
+            os.replace(source, args.output)
+            return
+        with tempfile.TemporaryDirectory(dir=args.access_log.parent) as private:
+            log = Path(private) / "access.sqlite"
+            build_access(args, source, args.access_log, log)
+            # Finish validation first. Preserve the previous inode until both
+            # renames succeed. Readers also check generation after a hard stop.
+            previous = Path(staging) / "previous.sqlite"
+            if args.output.exists():
+                os.link(args.output, previous)
+            os.replace(source, args.output)
+            try:
+                os.replace(log, args.access_log)
+            except BaseException:
+                if previous.exists():
+                    os.replace(previous, args.output)
+                else:
+                    args.output.unlink()
+                raise
 
 
 def main():
@@ -340,14 +387,7 @@ def main():
         parser.error("missing source log")
     with args.output.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with tempfile.NamedTemporaryFile(dir=args.output.parent, delete=False) as temp:
-            path = Path(temp.name)
-        try:
-            publish(args, path)
-            if args.access_log:
-                publish_access(args, args.output, args.access_log)
-        finally:
-            path.unlink(missing_ok=True)
+        publish(args)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,8 @@ export default {
     logTime: 'Time',
     logUpload: 'Upload / first output',
     logScope: 'Responses on selected endpoints · Up to 30 days · All users',
+    cursorExpired: 'This page has expired. Refresh the log to continue.',
+    outside: 'The selected period is outside the available log coverage.',
     logAccess: 'Access to request logs and full visitor IPs is required.',
     switches: 'User {id} · {n} within-session exit changes on selected endpoints',
     unknownCount: '{n} with unconfirmed IP',

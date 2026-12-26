@@ -13,7 +13,8 @@ const traffic = ref('business')
 const size = ref('')
 const entries = ref<AccessEntry[]>([])
 const next = ref<number>()
-const until = ref(0)
+const windowInfo = ref<{ start: number; end: number; until: number; partial: boolean; outside: boolean }>()
+const iso = (seconds: number) => new Date(seconds * 1000).toISOString()
 const busy = ref(false)
 const error = ref('')
 let controller: AbortController | undefined
@@ -31,25 +32,39 @@ async function load(before?: number) {
   if (!before) {
     entries.value = []
     next.value = undefined
-    until.value = 0
+    windowInfo.value = undefined
   }
   try {
-    const params: Record<string, string> = { time_range: props.range, traffic: traffic.value }
+    const params: Record<string, string> = { traffic: traffic.value }
+    if (before && windowInfo.value) {
+      params.start_time = iso(windowInfo.value.start)
+      params.end_time = iso(windowInfo.value.end)
+      params.before = String(before)
+    } else {
+      params.time_range = props.range
+    }
     if (props.host) params.host = props.host
     if (origin.value) params.origin = origin.value
     if (size.value) params.size = size.value
-    if (before) params.before = String(before)
     const result = await getDiagnostics('access-log', params, current.signal)
     if (current.signal.aborted) return
-    if (result.hosts) emit('hosts', result.hosts)
+    if (!before) {
+      const { start, end, until, partial, outside } = result
+      windowInfo.value = { start, end, until, partial, outside }
+      emit('hosts', result.hosts ?? [])
+    }
     entries.value.push(...result.data.entries)
     next.value = result.data.next
-    until.value = result.until
   } catch (err) {
     if (current.signal.aborted) return
     const status = (err as { status?: number; response?: { status?: number } })?.response?.status
       ?? (err as { status?: number })?.status
-    error.value = status === 403 ? label('logAccess') : t('opsDiagnostics.failed')
+    if (status === 409) {
+      next.value = undefined
+      error.value = label('cursorExpired')
+    } else {
+      error.value = status === 403 ? label('logAccess') : t('opsDiagnostics.failed')
+    }
   } finally {
     if (!current.signal.aborted) busy.value = false
   }
@@ -82,7 +97,17 @@ onUnmounted(() => controller?.abort())
     </div>
     <div class="flex flex-wrap justify-between gap-2 px-4 pb-3 text-xs text-gray-500 dark:text-dark-300">
       <span>{{ label('logScope') }}</span>
-      <span v-if="until">{{ t('opsDiagnostics.updated', { time: timestamp(until) }) }}</span>
+      <span v-if="windowInfo">{{ t('opsDiagnostics.updated', { time: timestamp(windowInfo.until) }) }}</span>
+    </div>
+    <div v-if="windowInfo" class="flex flex-wrap gap-x-4 px-4 pb-3 text-xs text-gray-500 dark:text-dark-300">
+      <span v-if="windowInfo.outside">{{ label('outside') }}</span>
+      <span v-else-if="windowInfo.partial">{{ t('opsDiagnostics.partial', {
+        time: timestamp(windowInfo.start) + ' – ' + timestamp(windowInfo.end)
+      }) }}</span>
+      <span v-else>{{ timestamp(windowInfo.start) }} – {{ timestamp(windowInfo.end) }}</span>
+      <span v-if="Date.now() / 1000 - windowInfo.until > 1200" class="text-amber-700 dark:text-amber-300">
+        {{ t('opsDiagnostics.stale') }}
+      </span>
     </div>
     <p v-if="error" role="alert" class="border-t p-4 text-amber-700 dark:text-amber-300">{{ error }}</p>
     <p v-else-if="!entries.length" role="status" class="border-t py-12 text-center text-gray-500">

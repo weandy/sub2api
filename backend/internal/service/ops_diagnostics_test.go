@@ -304,12 +304,17 @@ func TestPrivateAccessLog(t *testing.T) {
 	defer db.Close()
 	_, err = db.Exec(`CREATE TABLE metadata(start,until,salt,parse_errors);
  INSERT INTO metadata VALUES(0,3600,'salt',0);
+ CREATE TABLE publication(generation); INSERT INTO publication VALUES(1);
  CREATE TABLE entries(id INTEGER PRIMARY KEY,at,host,cdn,client_ip,country,province,city,isp,asn,automation,size,status,read_ms,visible_ms);
  WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<51)
  INSERT INTO entries SELECT n,1200,'api.example','cloudflare','192.0.2.1','CN','GD','SZ','ISP',1,0,'>10MB',200,1100,NULL FROM seq;
  INSERT INTO entries VALUES(52,1400,'ai.example','dooki','','','','','',0,1,'unknown',499,NULL,NULL);`)
 	require.NoError(t, err)
 	s := &OpsService{}
+	_, err = db.Exec("ATTACH DATABASE ? AS live", filepath.Join(root, "responses-sources.sqlite"))
+	require.NoError(t, err)
+	_, err = db.Exec("CREATE TABLE live.publication(generation); INSERT INTO live.publication VALUES(1)")
+	require.NoError(t, err)
 	read := func(perm string, f AccessFilter) (*DiagnosticsResult, error) {
 		ctx := adminaccess.WithPrincipal(context.Background(), &adminaccess.Principal{Policy: adminaccess.Policy{GlobalPermissions: []string{perm}}})
 		return s.RequestDiagnostics(ctx, "access-log", time.Unix(0, 0), time.Unix(3600, 0), 0, false, f)
@@ -325,6 +330,8 @@ func TestPrivateAccessLog(t *testing.T) {
 	require.Len(t, page.Entries, 50)
 	require.Equal(t, "192.0.2.1", page.Entries[0].IP)
 	filter.Before = page.Next
+	_, err = db.Exec("UPDATE metadata SET until=6600")
+	require.NoError(t, err)
 	result, err = read(access, filter)
 	require.NoError(t, err)
 	page = result.Data.(*accessPage)
@@ -336,6 +343,21 @@ func TestPrivateAccessLog(t *testing.T) {
 	require.Len(t, page.Entries, 1)
 	require.Empty(t, page.Entries[0].IP)
 	require.Nil(t, page.Entries[0].ReadMS)
+	ctx := adminaccess.WithPrincipal(context.Background(), &adminaccess.Principal{Policy: adminaccess.Policy{GlobalPermissions: []string{access}}})
+	short, err := s.RequestDiagnostics(ctx, "access-log", time.Unix(1399, 0), time.Unix(1401, 0), 0, false)
+	require.NoError(t, err)
+	require.Equal(t, []string{"ai.example"}, short.Hosts)
+	require.Len(t, short.Data.(*accessPage).Entries, 1)
+	_, err = s.RequestDiagnostics(ctx, "access-log", time.Unix(1399, 0), time.Unix(1401, 0), 0, false, filter)
+	require.Equal(t, 409, infraerrors.Code(err))
+	_, err = db.Exec("DELETE FROM entries WHERE id=?", filter.Before)
+	require.NoError(t, err)
+	_, err = read(access, filter)
+	require.Equal(t, 409, infraerrors.Code(err))
+	_, err = db.Exec("UPDATE live.publication SET generation=2")
+	require.NoError(t, err)
+	_, err = read(access, AccessFilter{})
+	require.Equal(t, 503, infraerrors.Code(err))
 }
 
 func TestOpsAccessSources(t *testing.T) {
@@ -364,6 +386,10 @@ func TestOpsAccessSources(t *testing.T) {
 	require.Equal(t, 2, report.Requests)
 	require.Equal(t, 1, report.Switches)
 	_, err = db.Exec("INSERT INTO sources SELECT * FROM sources WHERE at=1200; UPDATE sources SET source='historical',host='old.example' WHERE rowid=4")
+	require.NoError(t, err)
+	_, err = db.Exec(`UPDATE sources SET host='other.example' WHERE at=1500;
+ INSERT INTO sources SELECT * FROM sources WHERE at=1400;
+ UPDATE sources SET host='later.example',at=3600 WHERE rowid=5`)
 	require.NoError(t, err)
 	one, err := s.RequestDiagnostics(context.Background(), "user-sources", time.Unix(0, 0), time.Unix(3600, 0), 7, false, AccessFilter{Host: "ai.example"})
 	require.NoError(t, err)

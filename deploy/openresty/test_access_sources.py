@@ -5,7 +5,7 @@ from collections import Counter
 from pathlib import Path
 import sqlite3
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import access_sources as sources
 import source_geo
@@ -53,37 +53,68 @@ class AccessSourcesTest(unittest.TestCase):
             self.assertEqual(tuple(self.db.execute("SELECT count(*) FROM " + table).fetchone()[0]
                                    for table in ("sources", "exits", "regions", "daily")), counts)
 
-    def test_access_log_live_only_verified_and_stable_ids(self):
+    def test_live_publication_replay_and_failure(self):
         import json
+        from contextlib import closing
         from types import SimpleNamespace
-        with tempfile.TemporaryDirectory() as base:
+        with tempfile.TemporaryDirectory() as base, patch.object(sources, "Lookup", return_value=self.lookup):
             folder = Path(base)
-            args = SimpleNamespace(live_since=120, log=folder / "access.jsonl")
             private = folder / "private.sqlite"
             public = folder / "sources.sqlite"
-            self.insert()
-            self.insert(cdn="unknown", ingress_id="b"*32)
-            sources.ingest(self.db, self.db, self.lookup, b"secret",
-                           {**self.row, "ingress_id": "c"*32}, legacy=True)
+            args = SimpleNamespace(live_since=120, log=folder / "access.jsonl", output=public,
+                                   snapshot=folder / "timing.sqlite", geo=folder, backfill=None, access_log=private)
+            self.db.executescript("CREATE TABLE traffic(at,requests); INSERT INTO traffic VALUES(123,2)")
             self.db.execute("INSERT INTO metadata VALUES(0,150,?,0)", (b"secret",))
             self.db.commit()
-            dest = sqlite3.connect(public)
-            self.db.backup(dest)
-            dest.close()
-            args.log.write_text("".join(json.dumps(dict(self.row, timestamp="1970-01-01T00:02:03Z",
-                                                        ingress_id=k*32)) + "\n" for k in "abc"))
-            for _ in range(2):
-                sources.publish_access(args, public, private)
-                log = sqlite3.connect(private)
-                try:
-                    self.assertEqual(log.execute("SELECT id,client_ip FROM entries ORDER BY id").fetchall(),
-                                     [(1, "8.8.8.8"), (2, "")])
-                finally:
-                    log.close()
+            with closing(sqlite3.connect(args.snapshot)) as snapshot:
+                self.db.backup(snapshot)
+            sources.ingest(self.db, self.db, self.lookup, b"secret",
+                           {**self.row, "_at": 50, "ingress_id": "c"*32}, legacy=True)
+            self.db.execute("UPDATE metadata SET until=120")
+            self.db.execute("INSERT INTO daily(day) VALUES(0),(86400)")
+            self.db.commit()
+            with closing(sqlite3.connect(public)) as dest:
+                self.db.backup(dest)
+            rows = [dict(self.row, timestamp="1970-01-01T00:02:03Z"),
+                    dict(self.row, timestamp="1970-01-01T00:02:03Z", cdn="unknown", ingress_id="b"*32)]
+            args.log.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            old = public.read_bytes()
+            with patch.object(sources, "build_access", side_effect=ValueError("incomplete")):
+                with self.assertRaises(ValueError):
+                    sources.publish(args)
+            self.assertEqual(old, public.read_bytes())
+            self.assertFalse(private.exists())
+            for isp in ("Example", "Updated"):
+                self.lookup.locate.return_value = ("US", "", "", isp, 15169, "unknown", 4)
+                sources.publish(args)
+                with closing(sqlite3.connect(private)) as log, closing(sqlite3.connect(public)) as main:
+                    self.assertEqual(log.execute("SELECT id,client_ip,isp FROM entries ORDER BY id").fetchall(),
+                                     [(1, "8.8.8.8", isp), (2, "", isp)])
+                    self.assertEqual(log.execute("SELECT generation FROM publication").fetchone(),
+                                     main.execute("SELECT generation FROM publication").fetchone())
+                    self.assertEqual(main.execute("SELECT count(*) FROM sources").fetchone(), (2,))
+                    self.assertEqual(main.execute("SELECT day FROM daily").fetchall(), [(86400,)])
+            old_pair = public.read_bytes(), private.read_bytes()
+            replace = sources.os.replace
+
+            def fail_second(src, dst):
+                if dst == private:
+                    raise OSError("rename failed")
+                replace(src, dst)
+
+            with patch.object(sources.os, "replace", side_effect=fail_second):
+                with self.assertRaises(OSError):
+                    sources.publish(args)
+            self.assertEqual(old_pair, (public.read_bytes(), private.read_bytes()))
             args.log.write_text("")
-            with self.assertRaises(ValueError):
-                sources.publish_access(args, public, folder / "incomplete.sqlite")
-            self.assertFalse((folder / "incomplete.sqlite").exists())
+            args.access_log = folder / "incomplete.sqlite"
+            with self.assertRaisesRegex(ValueError, "Missing private"):
+                sources.publish(args)
+            self.assertFalse(args.access_log.exists())
+            self.assertEqual(old_pair[0], public.read_bytes())
+            args.access_log = public
+            with self.assertRaisesRegex(ValueError, "distinct"):
+                sources.publish(args)
 
     def test_asn_and_classification(self):
         data = source_geo.ASN.pack(b"\x04\x08\x08\x08\0", b"\x04\x08\x08\x08\xff", 15169, b"Test")
