@@ -16,7 +16,8 @@ import (
 )
 
 func TestRequestDiagSSE(t *testing.T) {
-	const events = "data: {\"type\":\"response.created\"}\n\n" +
+	const events = ": ping\n\ndata: {\"type\":\"response.in_progress\"}\n\n" +
+		"data: {\"type\":\"response.created\"}\n\n" +
 		"data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{}\"}\n\n" +
 		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n" +
 		"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n"
@@ -36,10 +37,13 @@ func TestRequestDiagSSE(t *testing.T) {
 			require.NoError(t, err)
 		}
 		report, _ := trace.Finish(200, false)
-		for _, event := range []string{"first_frame", "first_semantic", "first_text", "first_tool", "first_visible_output", "first_content_flush"} {
+		for _, event := range []string{"first_created", "first_progress", "first_heartbeat", "first_frame", "first_semantic", "first_text", "first_tool", "first_visible_output", "first_content_flush"} {
 			require.Contains(t, report.Offsets, event)
 		}
 		require.Equal(t, "completed", report.Quality.Terminal)
+		require.NotNil(t, report.Quality.Startup)
+		require.Equal(t, 1, report.Quality.Startup.Heartbeats)
+		require.Contains(t, report.Compact(), "first_progress")
 		require.Contains(t, rec.Body.String(), "hello")
 		require.True(t, rec.Flushed)
 	}
@@ -71,6 +75,7 @@ func TestRequestDiagLifecycle(t *testing.T) {
 	before, _ := trace.Finish(200, false)
 	require.Contains(t, before.Offsets, "first_reasoning")
 	require.NotContains(t, before.Offsets, "first_content_flush")
+	d.previous = time.Now().Add(-58 * time.Second)
 	d.observe("response.output_text.delta", `{"delta":"x"}`)
 	d.wroteContentLine()
 	d.flushedOutput()
@@ -84,6 +89,9 @@ func TestRequestDiagLifecycle(t *testing.T) {
 	require.Equal(t, "incomplete", report.Quality.Terminal)
 	require.Equal(t, "first_content_flush", report.Quality.Disconnect)
 	require.Equal(t, 1, report.Quality.Gaps5s)
+	require.Equal(t, "reasoning", report.Quality.Startup.After)
+	require.GreaterOrEqual(t, report.Quality.Startup.MaxGapMS, int64(58000))
+	require.Zero(t, report.Quality.Startup.Heartbeats)
 	require.Equal(t, 1, report.Quality.UpstreamKeepalives)
 	require.NotNil(t, report.Quality.MaxGapMS)
 	require.GreaterOrEqual(t, *report.Quality.MaxGapMS, int64(6000))

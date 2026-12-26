@@ -1412,6 +1412,7 @@ func finishResponsesDiagnostics(c *gin.Context, diag *requestdiag.Trace, group *
 	if group != nil {
 		diag.TagSession(*group, user, session)
 		diag.ScopeKey(keyID)
+		diag.ScopeEndpoint(c.Request.Host, c.FullPath())
 	}
 }
 

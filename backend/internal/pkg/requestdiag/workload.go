@@ -37,6 +37,7 @@ func (d *Trace) AccountSlot(account int64, active, limit int) {
 
 // Workload uses allowlisted labels and numeric measurements only.
 type Workload struct {
+	InputTokens     *int   `json:"input_tokens,omitempty"`
 	UncachedTokens  *int   `json:"uncached_tokens,omitempty"`
 	AccountActive   int    `json:"account_active,omitempty"`
 	AccountLimit    int    `json:"account_limit,omitempty"`
@@ -152,6 +153,9 @@ func (d *Trace) Workload(accountID int64, model string, requested, effective, se
 	d.profile = executionProfile{
 		verified:  known(w.RequestedEffort) && known(w.Effort) && known(w.ObservedTier) && (sent == nil || known(w.Tier)),
 		requested: choiceHash(requested), effective: choiceHash(effective), sent: choiceHash(sent), observed: choiceHash(&observed),
+	}
+	if input > 0 {
+		w.InputTokens = &input
 	}
 	if read >= 0 && read <= input && input > 0 {
 		d.cache = new(int(float64(read) / float64(input) * 10000))

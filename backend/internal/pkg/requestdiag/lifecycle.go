@@ -5,15 +5,30 @@ import "time"
 // Quality describes the last SSE attempt. Downstream observations span the
 // request, including heartbeats while waiting for a slot or retrying.
 type Quality struct {
-	Terminal           string   `json:"terminal_state"`
-	Disconnect         string   `json:"disconnect_stage,omitempty"`
-	Keepalives         int      `json:"keepalive_count"`
-	UpstreamKeepalives int      `json:"upstream_keepalive_count"`
-	MaxGapMS           *int64   `json:"max_content_gap_ms,omitempty"`
-	Gaps5s             int      `json:"content_gap_5s_count"`
-	WriteMS            int64    `json:"downstream_write_ms"`
-	MaxWriteMS         int64    `json:"max_downstream_write_ms"`
-	TokensPerSecond    *float64 `json:"output_tokens_per_second,omitempty"`
+	Startup            *StreamStartup `json:"startup,omitempty"`
+	Terminal           string         `json:"terminal_state"`
+	Disconnect         string         `json:"disconnect_stage,omitempty"`
+	Keepalives         int            `json:"keepalive_count"`
+	UpstreamKeepalives int            `json:"upstream_keepalive_count"`
+	MaxGapMS           *int64         `json:"max_content_gap_ms,omitempty"`
+	Gaps5s             int            `json:"content_gap_5s_count"`
+	WriteMS            int64          `json:"downstream_write_ms"`
+	MaxWriteMS         int64          `json:"max_downstream_write_ms"`
+	TokensPerSecond    *float64       `json:"output_tokens_per_second,omitempty"`
+}
+
+// StreamStartup tracks observations through the first text or tool output.
+// After is a fixed class, never an upstream event name or payload.
+type StreamStartup struct {
+	Heartbeats int    `json:"heartbeats"`
+	MaxGapMS   int64  `json:"max_gap_ms"`
+	After      string `json:"after,omitempty"`
+}
+
+func (d *Trace) StreamStartup(v StreamStartup) {
+	d.mu.Lock()
+	d.report.Quality.Startup = &v
+	d.mu.Unlock()
 }
 
 // StreamResult only accepts fixed states from the SSE handler. A subsequent
@@ -77,7 +92,7 @@ func (d *Trace) Downstream(start time.Time, keepalive, failed bool) {
 // from absent events. Per-attempt intervals are only comparable for one send.
 func (r Report) Compact() map[string]any {
 	out := map[string]any{"total": r.Durations["total"], "sends": r.Sends, "quality": r.Quality}
-	for _, name := range []string{"body_eof", "forward", "first_frame", "first_flush", "first_text", "first_tool", "first_reasoning", "first_visible_output", "first_content_flush", "last_content"} {
+	for _, name := range []string{"body_eof", "forward", "first_created", "first_progress", "first_heartbeat", "first_frame", "first_flush", "first_text", "first_tool", "first_reasoning", "first_visible_output", "first_content_flush", "last_content"} {
 		if v, ok := r.Offsets[name]; ok {
 			out[name] = v
 		}

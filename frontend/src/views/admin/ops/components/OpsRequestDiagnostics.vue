@@ -25,6 +25,7 @@ const upload = computed(() => totals.value?.upload)
 function deltaMB(value: number | null) {
   return value == null ? '—' : (value > 0 ? '+' : '') + (value / 1e6).toFixed(2)
 }
+const stallGroups = ['both', 'repeated', 'periodic', 'irregular', 'insufficient', 'none', 'truncated', 'missing'] as const
 const speedBands = ['< 0.5', '0.5 – < 1', '1 – < 2', '2 – < 5', '≥ 5']
 const cohorts = computed(() => {
   const data = upload.value
@@ -436,6 +437,17 @@ onBeforeUnmount(() => {
               <p class="hint">{{ label('speedHint') }}</p>
             </template>
             <p v-else>{{ label('noSpeed') }}</p>
+            <section v-if="overview.http11_stalls" class="mt-6">
+              <h3 class="font-semibold">{{ t('opsDiagnostics.stalls.title', { count: overview.http11_stalls.requests }) }}</h3>
+              <dl class="my-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+                <div v-for="key in stallGroups" :key="key" class="rounded-lg bg-gray-50 p-3 dark:bg-dark-800">
+                  <dt class="hint">{{ label('stalls.' + key) }}</dt>
+                  <dd class="mt-1 text-lg font-semibold tabular-nums">{{ overview.http11_stalls[key] }}</dd>
+                </div>
+              </dl>
+              <p class="hint">{{ label('stalls.rule') }}</p>
+              <p class="hint">{{ label('stalls.scope') }}</p>
+            </section>
           </template>
           <template v-else-if="tab === 'hoursTab' || tab === 'edges'">
             <template v-if="tab === 'edges' && groups.length">

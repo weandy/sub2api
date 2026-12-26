@@ -1,13 +1,14 @@
 package requestdiag
 
 import (
+	"fmt"
 	"hash/maphash"
 	"strconv"
 	"sync"
 	"time"
 )
 
-// Only deltas leave the process. Input hashes never enter logs or Ops snapshots.
+// Input item hashes never enter logs or Ops snapshots.
 var observationSeed = maphash.MakeSeed()
 
 type itemKey struct {
@@ -45,6 +46,7 @@ func repeatedBytes(previous, current []itemKey) int {
 }
 
 type SessionObservation struct {
+	ComparisonTag        string `json:"comparison_tag,omitempty"`
 	PreviousWaitMS       *int64 `json:"previous_wait_ms,omitempty"`
 	ResponseModelChanged *bool  `json:"response_model_changed,omitempty"`
 	Tag                  string `json:"tag"`
@@ -93,6 +95,13 @@ func (d *Trace) ScopeKey(id int64) {
 	}
 }
 
+// Scope comparisons to the original endpoint without retaining a host or URL.
+func (d *Trace) ScopeEndpoint(host, path string) {
+	if d != nil && d.session != "" && host != "" && path != "" {
+		d.endpoint = privateTag("endpoint", host, path)
+	}
+}
+
 func (d *Trace) observeSession(account int64) {
 	r := &d.report
 	if d.session == "" || d.decoded <= 0 || r.Canceled || r.Quality.Disconnect != "" ||
@@ -108,6 +117,13 @@ func (d *Trace) observeSession(account int64) {
 		tag: d.session, responseModel: d.responseModel, size: d.decoded, sample: d.sample, cache: d.cache,
 		account: account, model: d.model, route: r.Attempts[0].route}
 	o := &SessionObservation{Tag: cur.tag, Bytes: cur.size, Cache: cur.cache}
+	// Bind non-adjacent turns to the same private execution profile. The
+	// snapshot also checks the audited user, account, CDN node and protocol.
+	if d.endpoint != "" && cur.profile.verified && cur.model != 0 && cur.responseModel != 0 &&
+		cur.route != 0 && cur.wait != nil && r.Workload.UncachedTokens != nil {
+		o.ComparisonTag = privateTag("comparison-v1", cur.tag, d.endpoint,
+			fmt.Sprint(cur.account, cur.model, cur.responseModel, cur.route, cur.profile, cur.stream))
+	}
 	r.Session = o
 	if cur.sample != nil {
 		o.ToolBytes = &cur.sample.toolBytes

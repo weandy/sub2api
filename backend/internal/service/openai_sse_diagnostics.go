@@ -19,6 +19,41 @@ type sseDiagnostics struct {
 	maxGap                               time.Duration
 	gaps, heartbeats                     int
 	state                                string
+	startup                              requestdiag.StreamStartup
+	previous                             time.Time
+	previousKind                         string
+}
+
+// Upstream SSE data and comment lines are observed before forwarding.
+// Freeze the interval at first output, including the gap leading up to it.
+func (s *sseDiagnostics) beforeOutput(kind string, now time.Time) {
+	if s.trace == nil || !s.first.IsZero() {
+		return
+	}
+	if !s.previous.IsZero() {
+		if ms := now.Sub(s.previous).Milliseconds(); ms > s.startup.MaxGapMS {
+			s.startup.MaxGapMS, s.startup.After = ms, s.previousKind
+		}
+	}
+	s.previous = now
+	switch kind {
+	case "response.created":
+		s.trace.Mark("first_created")
+		s.previousKind = "created"
+	case "response.in_progress":
+		s.trace.Mark("first_progress")
+		s.previousKind = "progress"
+	case "keepalive", "ping":
+		s.trace.Mark("first_heartbeat")
+		s.startup.Heartbeats++
+		s.previousKind = "heartbeat"
+	case "response.reasoning_text.delta", "response.reasoning_summary_text.delta",
+		"response.reasoning_text.done", "response.reasoning_summary_text.done",
+		"response.reasoning_summary_part.added", "response.reasoning_summary_part.done":
+		s.previousKind = "reasoning"
+	default:
+		s.previousKind = "other"
+	}
 }
 
 func (s *sseDiagnostics) finishFrame() {
@@ -38,10 +73,14 @@ func (s *sseDiagnostics) observe(kind, data string) {
 		return
 	}
 	s.pending = true
+	if s.first.IsZero() {
+		s.beforeOutput(kind, time.Now())
+	}
 	switch kind {
 	case "keepalive":
 		s.heartbeats++
-	case "response.reasoning_text.delta", "response.reasoning_summary_text.delta", "response.reasoning_text.done", "response.reasoning_summary_text.done":
+	case "response.reasoning_text.delta", "response.reasoning_summary_text.delta", "response.reasoning_text.done", "response.reasoning_summary_text.done",
+		"response.reasoning_summary_part.added", "response.reasoning_summary_part.done":
 		if openAIStreamDataStartsVisibleOutput(data, kind) {
 			s.trace.Mark("first_reasoning")
 		}
@@ -164,6 +203,9 @@ func (s *sseDiagnostics) finish(ctx context.Context, disconnected bool, tokens i
 			value := float64(tokens) / elapsed.Seconds()
 			rate = &value
 		}
+	}
+	if !s.first.IsZero() {
+		s.trace.StreamStartup(s.startup)
 	}
 	s.trace.StreamResult(state, s.last, s.maxGap, s.hasGap, s.gaps, s.heartbeats, rate, disconnected)
 }

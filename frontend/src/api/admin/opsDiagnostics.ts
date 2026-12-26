@@ -92,12 +92,25 @@ export interface CDNComparison {
 
 export type WaitDimension = 'uncached' | 'active' | 'occupancy' | 'growth' | 'repeat'
 export interface WaitFactors {
+  startup?: { samples: number; with_heartbeat: number; long_gaps_after: Record<string, number>; metrics: Stages }
+  size_pairs?: { small: number; large: number; pairs: number; users: number; slower: number; evicted: number; metrics: Stages }
   samples: number
   groups: Record<WaitDimension, Array<{ from: number; metrics: Stages }>>
 }
 export type WaitScopes = Record<'all' | 'large', WaitFactors>
 
 export interface UploadOverview {
+  http11_stalls?: {
+    requests: number
+    missing: number
+    truncated: number
+    none: number
+    insufficient: number
+    irregular: number
+    repeated: number
+    periodic: number
+    both: number
+  }
   wait_factors?: WaitScopes
   excluded_probes?: { all: number; large: number }
   upload_coverage?: { linked: number; measured: number; users: number; measured_users: number; since: number; compact_since: number }

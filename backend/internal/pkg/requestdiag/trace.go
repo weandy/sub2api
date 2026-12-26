@@ -13,6 +13,7 @@ import (
 type traceKey struct{}
 
 type Trace struct {
+	endpoint      string
 	profile       executionProfile
 	admission     accountAdmission
 	responseModel uint64

@@ -48,7 +48,9 @@ it('shows measured zero, missing data and paired wait changes independently', as
     uncached: [{ from: 0, metrics: { wait_ms: metric, value: metric } }, { from: 1, metrics: {} }],
     repeat: [{ from: 9000, metrics: { wait_ms: metric, value: { ...metric, p50: 9750 }, change_ms: { ...metric, p50: -352 } } }]
   }
-  const data = { large: { requests: 3 }, sizes: {}, wait_factors: { large: { samples: 2, groups }, all: { samples: 5, groups } } }
+  const startup = { samples: 2, with_heartbeat: 1, long_gaps_after: { progress: 1 }, metrics: { progress: metric, max_gap_ms: { ...metric, max: 58164 } } }
+  const size_pairs = { pairs: 1, small: 1, large: 2, users: 1, slower: 0, evicted: 0, metrics: { small_ms: metric, large_ms: metric, change_ms: { ...metric, p50: -451 } } }
+  const data = { large: { requests: 3 }, sizes: {}, wait_factors: { large: { samples: 2, groups, startup, size_pairs }, all: { samples: 5, groups } } }
   const wrapper = render()
   await flushPromises()
   fetchView.mockResolvedValueOnce({ ...snapshot, data })
@@ -58,6 +60,9 @@ it('shows measured zero, missing data and paired wait changes independently', as
   }
   await click(opsDiagnostics.firstByte)
   expect(wrapper.text()).toContain('可用 1 笔 / 有首字节计时 2 笔')
+  expect(wrapper.text()).toContain('58164')
+  expect(wrapper.text()).toContain('配成 1 对')
+  expect(wrapper.text()).toContain('-451 / 0 ms')
   expect(wrapper.get('tbody tr').findAll('td')[4].text()).toBe('0')
   expect(wrapper.text()).toContain('—')
   await click(opsDiagnostics.factors.repeat)
@@ -135,11 +140,14 @@ it('shows speed bands, concentration among identified requests and distinct user
   const wrapper = render()
   await flushPromises()
   const snapshot = { since: 1, start: 1, end: 200, until: 200 }
-  const overview = { ...snapshot, data: { large, users: 6, slow_users: 0, sizes: { '>20MB': 14 } } }
+  const http11_stalls = { requests: 5, both: 2, periodic: 0, repeated: 3, none: 0, missing: 0, truncated: 0, insufficient: 0, irregular: 0 }
+  const overview = { ...snapshot, data: { large, users: 6, slow_users: 0, sizes: { '>20MB': 14 }, http11_stalls } }
   fetchView.mockResolvedValueOnce(overview)
   await wrapper.findAll('button').find(button => button.text() === '收包速度')!.trigger('click')
   await flushPromises()
   expect(wrapper.text()).toContain('可测速请求 10 / 入口成功大请求 12')
+  expect(wrapper.text()).toContain('HTTP/1.1 回源 · 大请求停顿（5 笔）')
+  expect(wrapper.text()).toContain('仅时长集中')
   expect(wrapper.text()).toContain('40.0%')
   const rows = wrapper.findAll('tbody tr')
   expect(rows[0].findAll('td').map(cell => cell.text())).toEqual(

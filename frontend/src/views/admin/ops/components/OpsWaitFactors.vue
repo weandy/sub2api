@@ -10,6 +10,10 @@ const dimensions: WaitDimension[] = ['uncached', 'active', 'occupancy', 'growth'
 const dimension = ref<WaitDimension>('uncached')
 const scope = ref<keyof WaitScopes>('large')
 const current = computed(() => props.data?.[scope.value])
+const startup = computed(() => current.value?.startup)
+const startupRows = computed(() => ['frame', 'created', 'progress', 'heartbeat', 'reasoning', 'tool', 'text', 'visible', 'flush', 'max_gap_ms']
+  .filter(key => startup.value?.metrics[key]))
+const pairs = computed(() => props.data?.large.size_pairs)
 const groups = computed(() => current.value?.groups[dimension.value] ?? [])
 const measured = computed(() => groups.value.reduce((n, row) => n + (row.metrics.wait_ms?.n ?? 0), 0))
 const maxWait = computed(() => Math.max(1, ...groups.value.map(row => row.metrics.wait_ms?.p95 ?? 0)))
@@ -81,10 +85,46 @@ function interval(index: number) {
     </div>
     <p v-else class="py-4 text-center text-gray-500">{{ label('empty') }}</p>
     <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ label('note') }}</p>
+
+    <section v-if="startup" class="space-y-2 border-t border-gray-200 pt-4 dark:border-dark-700">
+      <h3 class="font-semibold">{{ label('startupTitle') }}</h3>
+      <p class="hint">{{ t('opsDiagnostics.factors.startupCount', { count: startup.samples, heartbeats: startup.with_heartbeat }) }}</p>
+      <div v-if="startup.samples" class="overflow-x-auto">
+        <table class="w-full whitespace-nowrap text-right tabular-nums">
+          <thead><tr><th>{{ label('event') }}</th><th>{{ label('samples') }}</th><th>P50 (ms)</th><th>P95 (ms)</th><th>Max (ms)</th></tr></thead>
+          <tbody><tr v-for="key in startupRows" :key="key">
+            <td>{{ label(key) }}</td>
+            <td v-for="stat in (['n', 'p50', 'p95', 'max'] as const)" :key="stat">{{ startup.metrics[key][stat] }}</td>
+          </tr></tbody>
+        </table>
+      </div>
+      <div v-if="startup.samples" class="flex flex-wrap gap-3 text-xs">
+        <span>{{ label('beforeSilence') }}</span>
+        <span v-for="key in ['created', 'progress', 'reasoning', 'heartbeat', 'other']" :key="key">
+          {{ label(key) }} <b>{{ startup.long_gaps_after[key] ?? 0 }}</b>
+        </span>
+      </div>
+      <p class="hint">{{ label('startupHint') }}</p>
+    </section>
+
+    <section v-if="pairs" class="space-y-2 border-t border-gray-200 pt-4 dark:border-dark-700">
+      <h3 class="font-semibold">{{ label('pairedTitle') }}</h3>
+      <p>{{ t('opsDiagnostics.factors.pairedCount', { ...pairs }) }}</p>
+      <div v-if="pairs.pairs" class="grid gap-3 rounded-lg bg-gray-50 p-3 tabular-nums sm:grid-cols-3 dark:bg-dark-800">
+        <div v-for="key in ['small_ms', 'large_ms', 'change_ms']" :key="key">
+          <span class="hint">{{ label(key) }} · P50 / P95</span>
+          <div class="mt-1 font-semibold">{{ pairs.metrics[key].p50 }} / {{ pairs.metrics[key].p95 }} ms</div>
+        </div>
+      </div>
+      <p v-else class="hint">{{ label('noPairs') }}</p>
+      <p v-if="pairs.evicted" class="hint">{{ t('opsDiagnostics.factors.evicted', { count: pairs.evicted }) }}</p>
+      <p class="hint">{{ label('pairedHint') }}</p>
+    </section>
   </section>
 </template>
 
 <style scoped>
+.hint { @apply text-xs leading-5 text-gray-500 dark:text-gray-400; }
 th, td { @apply border-b border-gray-100 px-3 py-2.5 dark:border-dark-700; }
 th { @apply font-medium; }
 th:first-child, td:first-child { @apply pl-0 text-left; }

@@ -22,6 +22,8 @@ type waitGroup struct {
 }
 
 type waitScope struct {
+	Startup *startupStats           `json:"startup,omitempty"`
+	Pairs   *sizeComparison         `json:"size_pairs,omitempty"`
 	Samples int                     `json:"samples"`
 	Groups  map[string][]*waitGroup `json:"groups"`
 }
@@ -113,5 +115,5 @@ func addWaitFactors(ctx context.Context, conn *sql.Conn, result *DiagnosticsResu
 		}
 	}
 	result.Data.(map[string]any)["wait_factors"] = scopes
-	return nil
+	return addWaitDetails(ctx, conn, result, account, scopes)
 }

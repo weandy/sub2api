@@ -444,6 +444,9 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 		var all, large int
 		err = conn.QueryRowContext(ctx, "SELECT count(*),coalesce(sum(large),0) FROM probes WHERE at>=? AND at<?", start, end).Scan(&all, &large)
 		result.Data.(map[string]any)["excluded_probes"] = map[string]int{"all": all, "large": large}
+		if err == nil && !result.Outside {
+			err = addStallPatterns(ctx, conn, &result)
+		}
 	}
 	if err == nil && !result.Outside && (view == "users" || view == "edges" || view == "overview") {
 		err = addUploadProfiles(ctx, conn, &result, view, targetTag)

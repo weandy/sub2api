@@ -10,6 +10,7 @@ import (
 func TestSessionObservationContinuous(t *testing.T) {
 	body := []byte(`{"input":[{"type":"function_call_output","output":"private"}]}`)
 	response := "model"
+	endpoint := "private-host"
 	turn := func(ms int64, effort string, original bool) *SessionObservation {
 		_, d := Begin(context.Background(), "identity", true, .5)
 		d.draw = .99
@@ -21,6 +22,7 @@ func TestSessionObservationContinuous(t *testing.T) {
 		}
 		d.TagSession(1, 42, t.Name())
 		d.ScopeKey(1)
+		d.ScopeEndpoint(endpoint, "/responses")
 		d.report.Sends = 1
 		d.report.Attempts = []Attempt{{accountID: 9, route: 1, Status: 200, Connections: 1, WaitHeaderMS: &ms, WaitByteMS: &ms}}
 		d.report.Quality.Terminal = "completed"
@@ -28,12 +30,23 @@ func TestSessionObservationContinuous(t *testing.T) {
 		report, _ := d.FinishForAccount(200, false, 9)
 		return report.Session
 	}
-	turn(0, "high", true)
+	first := turn(0, "high", true)
 	s := turn(1500, "high", true)
 	if s.PreviousWaitMS == nil || *s.PreviousWaitMS != 0 || s.RepeatedBytes == nil || *s.RepeatedBytes != *s.ToolBytes || *s.ToolBytes == 0 {
 		t.Fatalf("%+v", s)
 	}
+	if len(s.ComparisonTag) != 24 || s.ComparisonTag != first.ComparisonTag {
+		t.Fatal("missing stable comparison tag")
+	}
+	endpoint = "other-host"
+	if turn(50, "high", true).ComparisonTag == first.ComparisonTag {
+		t.Fatal("cross-endpoint match")
+	}
+	endpoint = "private-host"
 	s = turn(50, "low", false)
+	if s.ComparisonTag == first.ComparisonTag || turn(50, "unverified", false).ComparisonTag != "" {
+		t.Fatal("invalid execution match")
+	}
 	if s.PreviousWaitMS != nil || s.RepeatedBytes != nil {
 		t.Fatal("changed effort or rewritten body")
 	}
@@ -82,6 +95,9 @@ func TestSessionObservation(t *testing.T) {
 		t.Fatal("unexpected baseline")
 	}
 	r := turn(2, 3, next, 5, true)
+	if r.Workload.InputTokens == nil || *r.Workload.InputTokens != 100 {
+		t.Fatal("missing input")
+	}
 	s := r.Session
 	if s.ResponseModelChanged == nil || *s.ResponseModelChanged || *s.RepeatedBytes != len(item) || *s.ToolDelta != len(item) || !*s.ToolsChanged || !*s.AccountChanged ||
 		*s.Cache != 500 || *s.PreviousCache != 9800 || *s.Delta != len(next)-len(first) {

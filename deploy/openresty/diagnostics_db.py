@@ -30,6 +30,9 @@ CREATE INDEX transfers_time ON transfers(at);
 CREATE TABLE wait_factors (at INTEGER, event_tag BLOB PRIMARY KEY, uncached INTEGER,
  active INTEGER, capacity INTEGER, previous_ms INTEGER, growth_bytes INTEGER, repeated_bp INTEGER);
 CREATE INDEX wait_factors_time ON wait_factors(at);
+CREATE TABLE wait_details (at INTEGER, event_tag BLOB PRIMARY KEY, input_tokens INTEGER,
+                           comparison_tag BLOB, startup TEXT);
+CREATE INDEX wait_details_time ON wait_details(at);
 CREATE TABLE network (at INTEGER, event_tag BLOB PRIMARY KEY, path TEXT, edge TEXT, size TEXT,
                       status INTEGER, protocol TEXT, rtt TEXT, rttvar TEXT, reuse TEXT);
 CREATE INDEX network_by_time ON network(at);
@@ -304,6 +307,45 @@ def wait_factors(event, turn):
         return uncached, active, capacity, previous, growth, repeated
 
 
+def wait_details(event, turn, salt, summary):
+    """Keep new measurements separate so pre-upgrade overlap stays byte-identical."""
+    source = event.get("diagnostics") or event["lifecycle"]
+    profile = source["workload"]
+    total = profile.get("input_tokens")
+    if type(total) is not int or not 0 < total < 2**31:
+        total = None
+    comparison = None
+    if turn and total:
+        value = source["session"].get("comparison_tag")
+        if isinstance(value, str) and re.fullmatch("[a-f0-9]{24}", value):
+            comparison = hmac.digest(salt, ("comparison:" + value).encode(), hashlib.sha256)
+
+    startup = None
+    raw = source["quality"].get("startup")
+    if profile["stream"] and isinstance(raw, dict):
+        timing = json.loads(summary)
+        header, visible = timing.get("header"), timing.get("first_visible_output")
+        offsets = source.get("offsets_ms", source)
+        if header is not None and visible is not None and header <= visible:
+            values = {"visible": visible - header}
+            for name in ("frame", "created", "progress", "heartbeat", "reasoning", "tool", "text"):
+                value = offsets.get("first_" + name)
+                if type(value) is int and header <= value <= visible:
+                    values[name] = value - header
+            flush = timing.get("first_content_flush")
+            if flush is not None and flush >= visible:
+                values["flush"] = flush - visible
+            for name in ("heartbeats", "max_gap_ms"):
+                value = raw.get(name)
+                if type(value) is int and 0 <= value < 2**63:
+                    values[name] = value
+            if raw.get("after") in ("created", "progress", "heartbeat", "reasoning", "other"):
+                values["after"] = raw["after"]
+            startup = json.dumps(values, separators=(",", ":"))
+    if total is not None or startup is not None:
+        return total, comparison, startup
+
+
 def build(db, app_events, edge_events, salt, cutoff, listener=None):
     db.execute("CREATE TEMP TABLE IF NOT EXISTS linked (at INTEGER, token BLOB, PRIMARY KEY(at,token))")
     turns = {}
@@ -330,7 +372,8 @@ def build(db, app_events, edge_events, salt, cutoff, listener=None):
             if summary:
                 profile = workload(event, summary)
                 factors = wait_factors(event, turns[key]) if profile else None
-                summaries[key] = (event.get("status"), summary, profile, transfer(event, summary), factors)
+                details = wait_details(event, turns[key], salt, summary) if profile else None
+                summaries[key] = (event.get("status"), summary, profile, transfer(event, summary), factors, details)
             app_counts[key] += 1
             timings[key] = upload_timing(event)
             if "upload_ms" in event and "_at" in event and event["_at"] >= cutoff:
@@ -397,12 +440,14 @@ def build(db, app_events, edge_events, salt, cutoff, listener=None):
         user = users.get(key)
         eligible = at >= cutoff and key and joins[key] == 1 and app_counts[key] <= 1
         if eligible and key in summaries:
-            app_status, summary, profile, measurement, factors = summaries[key]
+            app_status, summary, profile, measurement, factors, details = summaries[key]
             if unique and status == app_status == 200:
                 db.execute("INSERT INTO transfers VALUES (?,?,?,?)", (at, token, *measurement))
             if profile and status == 200 and accounts.get(key):
                 db.execute("INSERT INTO workloads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            (at, token, accounts[key], *profile, size in LARGE or key in diagnostics))
+                if unique and details:
+                    db.execute("INSERT INTO wait_details VALUES (?,?,?,?,?)", (at, token, *details))
                 if unique and factors:
                     db.execute("INSERT INTO wait_factors VALUES (?,?,?,?,?,?,?,?)", (at, token, *factors))
             db.execute("INSERT INTO lifecycle VALUES (?,?,?,?,?)", (at, token, status, app_status, summary))
@@ -497,7 +542,7 @@ def verify_overlap(db, output, cutoff):
             row = db.execute("SELECT requests FROM traffic WHERE at=? AND size=?", (at, size)).fetchone()
             if not row or row[0] < n:
                 raise ValueError("incomplete ingress log overlap")
-        for table in ("transfers", "probes", "wait_factors"):
+        for table in ("transfers", "probes", "wait_factors", "wait_details"):
             if has_table(old, table):
                 for prior in old.execute(f"SELECT * FROM {table} WHERE at>=?", (cutoff,)):
                     current = db.execute(f"SELECT * FROM {table} WHERE event_tag=?", (prior[1],)).fetchone()
@@ -616,7 +661,7 @@ def carry_history(db, output, start, end, *, rebuild=False):
             return since, since, salt
         cutoff = max(since, until - 3600)
         window = (since, cutoff)
-        for table, fields in (("transfers", 4), ("probes", 4), ("wait_factors", 8)):
+        for table, fields in (("transfers", 4), ("probes", 4), ("wait_factors", 8), ("wait_details", 5)):
             if has_table(old, table):
                 placeholders = ",".join(["?"] * fields)
                 db.executemany(f"INSERT INTO {table} VALUES ({placeholders})",

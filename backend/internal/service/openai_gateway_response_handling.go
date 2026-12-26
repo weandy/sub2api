@@ -516,6 +516,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	}
 	processSSELine := func(line string, queueDrained bool) {
 		line = publicOpenAISSELine(relayJSONErrorLine(account, line))
+		if strings.HasPrefix(line, ":") {
+			diagnostics.beforeOutput("keepalive", time.Now())
+		}
 		if line == "" {
 			diagnostics.finishFrame()
 			pendingRelayErrorLine = ""

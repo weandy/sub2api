@@ -2377,6 +2377,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		if sawBareError && !sawResponseFailed && sawProvisionalRelayError(c) && relayBudget.exhausted(line) {
 			break
 		}
+		if strings.HasPrefix(line, ":") {
+			diagnostics.beforeOutput("keepalive", time.Now())
+		}
 		if line == "" {
 			diagnostics.finishFrame()
 		}

@@ -301,10 +301,34 @@ class SnapshotTest(unittest.TestCase):
             turn["repeated_bytes"] = count
             self.assertEqual(wait_factors(event, session(event, b"salt"))[-1], expected)
 
+    def test_wait_details(self):
+        from diagnostics_db import lifecycle, wait_details
+        from observations import session
+        quality = dict(terminal_state="completed", startup=dict(max_gap_ms=58000, after="reasoning",
+                                                               heartbeats=0, private="secret"))
+        source = dict(sends=1, quality=quality, header=100, first_created=100, first_progress=105,
+                      first_reasoning=123, first_visible_output=58123, first_content_flush=58125,
+                      first_text=58123, first_tool=60000, workload=dict(stream=True, input_tokens=200),
+                      session=dict(tag="a"*24, comparison_tag="b"*24, bytes=100))
+        for full in (True, False):
+            event = dict(single_send_account_verified=True, status=200)
+            if full:
+                event["diagnostics"] = dict(source, offsets_ms=source,
+                    attempts=[dict(status=200, start_ms=10, elapsed_ms=90)])
+            else:
+                event["lifecycle"] = source
+            n, key, data = wait_details(event, session(event, b"salt"), b"salt", lifecycle(event))
+            self.assertEqual((n, len(key)), (200, 32))
+            self.assertEqual(json.loads(data), dict(created=0, progress=5, reasoning=23, visible=58023, text=58023,
+                                                    flush=2, max_gap_ms=58000, after="reasoning", heartbeats=0))
+        source["workload"]["input_tokens"] = True
+        quality.pop("startup")
+        self.assertIsNone(wait_details(event, None, b"salt", lifecycle(event)))
+
     def test_workload_scope_and_curve(self):
         quality = dict(terminal_state="completed", output_tokens_per_second=83.7)
         profile = dict(model="gpt-6.3-astra", requested_effort="private", effort="high", stream=True,
-                       uncached_tokens=0, account_active=3, account_limit=10,
+                       input_tokens=200, uncached_tokens=0, account_active=3, account_limit=10,
                        input="32-128k", output="lt1k", ratio="ge90", read="private", creation="0")
         curve = dict(at_512kb_ms=0, longest_slow_ms=33000, private=1234, tail_kbps=-1)
         session = dict(tag="a"*24, bytes=100, delta=-10, repeated_bytes=70, previous_wait_ms=0,
@@ -348,6 +372,7 @@ class SnapshotTest(unittest.TestCase):
                 db.executescript(SCHEMA)
                 build(db, app, edges, b"salt", 0)
                 rows = db.execute("SELECT account_tag,wait_ms,visible_ms,is_large FROM workloads ORDER BY at").fetchall()
+                self.assertEqual(db.execute("SELECT input_tokens FROM wait_details").fetchall(), [(200,), (200,)])
                 owner = tag(b"salt", "account", 17)
                 self.assertEqual(rows, [(owner, 140, 500, 1), (owner, 0, 401, 0)])
                 self.assertNotIn("private", str(db.execute("SELECT * FROM workloads").fetchall()))
@@ -365,6 +390,10 @@ class SnapshotTest(unittest.TestCase):
                 self.assertEqual(cutoff, 101)
                 build(db, app, edges, salt, cutoff)
                 verify_overlap(db, previous, 0)
+                db.execute("UPDATE wait_details SET input_tokens=201 WHERE at=101")
+                with self.assertRaisesRegex(ValueError, "incomplete wait_details"):
+                    verify_overlap(db, previous, cutoff)
+                db.execute("UPDATE wait_details SET input_tokens=200 WHERE at=101")
                 db.execute("UPDATE wait_factors SET uncached=42 WHERE at=101")
                 with self.assertRaisesRegex(ValueError, "incomplete wait_factors"):
                     verify_overlap(db, previous, cutoff)
@@ -380,6 +409,7 @@ class SnapshotTest(unittest.TestCase):
                 old.executescript(SCHEMA)
                 old.execute("DROP TABLE workloads")
                 old.execute("DROP TABLE wait_factors")
+                old.execute("DROP TABLE wait_details")
                 old.execute("DROP TABLE network")
                 old.execute("DROP TABLE listener_tcp")
                 old.execute("INSERT INTO metadata VALUES (0,5000,?,0)", (b"salt",))
