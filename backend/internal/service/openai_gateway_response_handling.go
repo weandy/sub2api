@@ -158,6 +158,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		scanner.Split(newBoundedSSESplit(s.cfg, maxLineSize, openAIFirstOutputDynamicScanLines(&firstOutputScanGuard)))
 	}
 	documentScanner := newOpenAISSEJSONDocumentScanner(scanner)
+	documentScanner.trackEmpty = diagnostics.trace != nil
 
 	streamInterval := time.Duration(0)
 	if s.cfg != nil && s.cfg.Gateway.StreamDataIntervalTimeout > 0 {
@@ -965,6 +966,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if sawBareError && !sawResponseFailed && sawProvisionalRelayError(c) && relayBudget.exhausted(line) {
 				return finalizeStream()
 			}
+			diagnostics.filtered(documentScanner.skipped)
 			processSSELine(line, true)
 			if streamEarlyErr != nil {
 				captureFailureTail(nextLine)
@@ -985,6 +987,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	}
 
 	type scanEvent struct {
+		skipped   *emptyHeartbeatRun
 		line      string
 		err       error
 		processed chan struct{}
@@ -1040,7 +1043,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}()
 		for documentScanner.Scan() {
 			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
-			if !sendEvent(scanEvent{line: documentScanner.Text()}) {
+			if !sendEvent(scanEvent{line: documentScanner.Text(), skipped: documentScanner.skipped}) {
 				return
 			}
 		}
@@ -1086,6 +1089,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				_ = resp.Body.Close()
 				return finalizeStream()
 			}
+			diagnostics.filtered(ev.skipped)
 			processSSELine(ev.line, len(events) == 0)
 			markEventProcessed(ev)
 			if streamEarlyErr != nil {

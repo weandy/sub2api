@@ -21,7 +21,11 @@ type Quality struct {
 // After is a fixed class, never an upstream event name or payload.
 type StreamStartup struct {
 	Heartbeats int    `json:"heartbeats"`
-	MaxGapMS   int64  `json:"max_gap_ms"`
+	MaxGapMS   *int64 `json:"max_gap_ms,omitempty"`
+	Frame      bool   `json:"frame"`
+	Reasoning  bool   `json:"reasoning"`
+	Text       bool   `json:"text"`
+	Tool       bool   `json:"tool"`
 	After      string `json:"after,omitempty"`
 }
 

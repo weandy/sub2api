@@ -305,10 +305,10 @@ class SnapshotTest(unittest.TestCase):
         from diagnostics_db import lifecycle, wait_details
         from observations import session
         quality = dict(terminal_state="completed", startup=dict(max_gap_ms=58000, after="reasoning",
-                                                               heartbeats=0, private="secret"))
+                                                               heartbeats=0, text=True, reasoning=True, tool=False, private="secret"))
         source = dict(sends=1, quality=quality, header=100, first_created=100, first_progress=105,
                       first_reasoning=123, first_visible_output=58123, first_content_flush=58125,
-                      first_text=58123, first_tool=60000, workload=dict(stream=True, input_tokens=200),
+                      first_text=58123, first_tool=58123, workload=dict(stream=True, input_tokens=200),
                       session=dict(tag="a"*24, comparison_tag="b"*24, bytes=100))
         for full in (True, False):
             event = dict(single_send_account_verified=True, status=200)

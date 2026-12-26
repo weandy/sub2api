@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"strings"
+	"time"
 )
 
 const (
@@ -51,12 +52,33 @@ func splitOpenAIConcatenatedJSONDocuments(payload []byte) ([][]byte, bool) {
 	}
 }
 
+// A run of filtered empty heartbeats travels with the next real line.
+// Keep scanner goroutine state separate from the stream consumer and avoid
+// adding queue entries, resetting timeouts or forwarding extra bytes.
+type emptyHeartbeatRun struct {
+	first, last time.Time
+	longest     time.Duration
+	count       int
+}
+
+func (s *openAISSEJSONDocumentScanner) skippedHeartbeat(now time.Time) {
+	if s.skipped == nil {
+		s.skipped = &emptyHeartbeatRun{first: now}
+	} else if gap := now.Sub(s.skipped.last); gap > s.skipped.longest {
+		s.skipped.longest = gap
+	}
+	s.skipped.last = now
+	s.skipped.count++
+}
+
 type openAISSEJSONDocumentScanner struct {
-	scanner  *bufio.Scanner
-	pending  []string
-	current  string
-	buffered []string
-	inEvent  bool
+	trackEmpty bool
+	skipped    *emptyHeartbeatRun
+	scanner    *bufio.Scanner
+	pending    []string
+	current    string
+	buffered   []string
+	inEvent    bool
 }
 
 func newOpenAISSEJSONDocumentScanner(scanner *bufio.Scanner) *openAISSEJSONDocumentScanner {
@@ -83,6 +105,9 @@ func (s *openAISSEJSONDocumentScanner) nextLine() (string, bool) {
 		line := s.scanner.Text()
 		if !s.inEvent {
 			if line == "" && sawEmpty {
+				if s.trackEmpty {
+					s.skippedHeartbeat(time.Now())
+				}
 				prefix = prefix[:0]
 				size, sawEmpty = 0, false
 				continue
@@ -116,6 +141,7 @@ func (s *openAISSEJSONDocumentScanner) nextLine() (string, bool) {
 }
 
 func (s *openAISSEJSONDocumentScanner) Scan() bool {
+	s.skipped = nil
 	if len(s.pending) > 0 {
 		s.current = s.pending[0]
 		s.pending = s.pending[1:]

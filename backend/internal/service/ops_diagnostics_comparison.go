@@ -27,7 +27,7 @@ func (s *startupStats) record(data gjson.Result) {
 	}
 	if data.Get("max_gap_ms").Int() >= 5000 {
 		switch after := data.Get("after").String(); after {
-		case "created", "progress", "heartbeat", "reasoning", "other":
+		case "created", "progress", "heartbeat", "reasoning", "tool", "other":
 			s.LongGaps[after]++
 		}
 	}

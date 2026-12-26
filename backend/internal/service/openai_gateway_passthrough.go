@@ -2360,6 +2360,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	scanner.Split(newBoundedSSESplit(s.cfg, maxLineSize, nil))
 	defer putSSEScannerBuf64K(scanBuf)
 	documentScanner := newOpenAISSEJSONDocumentScanner(scanner)
+	documentScanner.trackEmpty = diagnostics.trace != nil
 
 	resultWithUsage := func() *openaiStreamingResultPassthrough {
 		return &openaiStreamingResultPassthrough{
@@ -2373,6 +2374,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 
 	var relayBudget relayPendingBudget
 	for documentScanner.Scan() {
+		diagnostics.filtered(documentScanner.skipped)
 		line := publicOpenAISSELine(relayJSONErrorLine(account, documentScanner.Text()))
 		if sawBareError && !sawResponseFailed && sawProvisionalRelayError(c) && relayBudget.exhausted(line) {
 			break

@@ -329,6 +329,9 @@ def wait_details(event, turn, salt, summary):
         if header is not None and visible is not None and header <= visible:
             values = {"visible": visible - header}
             for name in ("frame", "created", "progress", "heartbeat", "reasoning", "tool", "text"):
+                # Offsets can tie within one millisecond. Check actual event order.
+                if name in ("frame", "reasoning", "tool", "text") and raw.get(name) is not True:
+                    continue
                 value = offsets.get("first_" + name)
                 if type(value) is int and header <= value <= visible:
                     values[name] = value - header
@@ -339,7 +342,7 @@ def wait_details(event, turn, salt, summary):
                 value = raw.get(name)
                 if type(value) is int and 0 <= value < 2**63:
                     values[name] = value
-            if raw.get("after") in ("created", "progress", "heartbeat", "reasoning", "other"):
+            if raw.get("after") in ("created", "progress", "heartbeat", "reasoning", "tool", "other"):
                 values["after"] = raw["after"]
             startup = json.dumps(values, separators=(",", ":"))
     if total is not None or startup is not None:

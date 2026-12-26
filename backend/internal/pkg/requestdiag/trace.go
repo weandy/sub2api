@@ -103,6 +103,13 @@ func (d *Trace) Add(stage string, start time.Time) {
 
 // Mark keeps only the first occurrence, measured from the middleware entry.
 func (d *Trace) Mark(event string) {
+	if d != nil {
+		d.MarkAt(event, time.Now())
+	}
+}
+
+// MarkAt preserves the observation time of filtered SSE heartbeats.
+func (d *Trace) MarkAt(event string, at time.Time) {
 	if d == nil {
 		return
 	}
@@ -115,7 +122,7 @@ func (d *Trace) Mark(event string) {
 	default:
 	}
 	if _, ok := d.report.Offsets[event]; !ok {
-		d.report.Offsets[event] = time.Since(d.start).Milliseconds()
+		d.report.Offsets[event] = at.Sub(d.start).Milliseconds()
 	}
 	d.mu.Unlock()
 }

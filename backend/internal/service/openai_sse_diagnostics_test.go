@@ -18,10 +18,12 @@ import (
 func TestRequestDiagSSE(t *testing.T) {
 	const events = ": ping\n\ndata: {\"type\":\"response.in_progress\"}\n\n" +
 		"data: {\"type\":\"response.created\"}\n\n" +
+		"data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"arguments\":\"\"}}\n\n" +
+		"event: ping\n: upstream\ndata:\n\ndata:\n\n" +
 		"data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{}\"}\n\n" +
 		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n" +
 		"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n"
-	for _, passthrough := range []bool{false, true} {
+	for _, mode := range []string{"sync", "async", "passthrough"} {
 		ctx, trace := requestdiag.Begin(context.Background(), "identity", false, 0)
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
@@ -29,7 +31,10 @@ func TestRequestDiagSSE(t *testing.T) {
 		svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}}
 		resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(events))}
 		account := &Account{ID: 1, Platform: PlatformOpenAI}
-		if passthrough {
+		if mode == "async" {
+			svc.cfg.Gateway.StreamDataIntervalTimeout = 30
+		}
+		if mode == "passthrough" {
 			_, err := svc.handleStreamingResponsePassthrough(ctx, resp, c, account, time.Now(), "mock", "mock")
 			require.NoError(t, err)
 		} else {
@@ -42,11 +47,35 @@ func TestRequestDiagSSE(t *testing.T) {
 		}
 		require.Equal(t, "completed", report.Quality.Terminal)
 		require.NotNil(t, report.Quality.Startup)
-		require.Equal(t, 1, report.Quality.Startup.Heartbeats)
+		require.Equal(t, 3, report.Quality.Startup.Heartbeats)
+		require.True(t, report.Quality.Startup.Tool)
+		require.False(t, report.Quality.Startup.Text)
+		require.NotContains(t, rec.Body.String(), "event: ping")
 		require.Contains(t, report.Compact(), "first_progress")
 		require.Contains(t, rec.Body.String(), "hello")
 		require.True(t, rec.Flushed)
 	}
+}
+
+func TestRequestDiagFilteredHeartbeatGaps(t *testing.T) {
+	_, trace := requestdiag.Begin(context.Background(), "identity", false, 0)
+	d := sseDiagnostics{trace: trace}
+	start := time.Now()
+	d.beforeOutput("response.in_progress", start)
+	d.filtered(&emptyHeartbeatRun{first: start.Add(3 * time.Second), last: start.Add(7 * time.Second), count: 2, longest: 4 * time.Second})
+	d.beforeOutput("response.output_text.delta", start.Add(10*time.Second))
+	require.Equal(t, int64(4000), *d.startup.MaxGapMS)
+	require.Equal(t, "heartbeat", d.startup.After)
+	require.Equal(t, 2, d.startup.Heartbeats)
+
+	d = sseDiagnostics{trace: trace}
+	d.observe("response.output_item.added", `{"item":{"type":"custom_tool_call","input":""}}`)
+	require.False(t, d.tool)
+	d.observe("response.output_item.done", `{"item":{"type":"custom_tool_call","input":""}}`)
+	require.True(t, d.tool)
+	d = sseDiagnostics{trace: trace}
+	d.observe("response.output_text.delta", `{"delta":"hello"}`)
+	require.Nil(t, d.startup.MaxGapMS)
 }
 
 func TestRequestDiagNoTextForMetadataOrReasoning(t *testing.T) {
@@ -90,7 +119,7 @@ func TestRequestDiagLifecycle(t *testing.T) {
 	require.Equal(t, "first_content_flush", report.Quality.Disconnect)
 	require.Equal(t, 1, report.Quality.Gaps5s)
 	require.Equal(t, "reasoning", report.Quality.Startup.After)
-	require.GreaterOrEqual(t, report.Quality.Startup.MaxGapMS, int64(58000))
+	require.GreaterOrEqual(t, *report.Quality.Startup.MaxGapMS, int64(58000))
 	require.Zero(t, report.Quality.Startup.Heartbeats)
 	require.Equal(t, 1, report.Quality.UpstreamKeepalives)
 	require.NotNil(t, report.Quality.MaxGapMS)

@@ -100,7 +100,7 @@ function interval(index: number) {
       </div>
       <div v-if="startup.samples" class="flex flex-wrap gap-3 text-xs">
         <span>{{ label('beforeSilence') }}</span>
-        <span v-for="key in ['created', 'progress', 'reasoning', 'heartbeat', 'other']" :key="key">
+        <span v-for="key in ['created', 'progress', 'reasoning', 'tool', 'heartbeat', 'other']" :key="key">
           {{ label(key) }} <b>{{ startup.long_gaps_after[key] ?? 0 }}</b>
         </span>
       </div>

@@ -24,6 +24,27 @@ type sseDiagnostics struct {
 	previousKind                         string
 }
 
+func (s *sseDiagnostics) recordGap(gap time.Duration) {
+	ms := gap.Milliseconds()
+	if s.startup.MaxGapMS == nil || ms > *s.startup.MaxGapMS {
+		s.startup.MaxGapMS, s.startup.After = &ms, s.previousKind
+	}
+}
+
+func (s *sseDiagnostics) filtered(run *emptyHeartbeatRun) {
+	if run == nil || !s.first.IsZero() {
+		return
+	}
+	s.beforeOutput("keepalive", run.first)
+	if run.count > 1 {
+		s.startup.Heartbeats += run.count - 1
+		s.recordGap(run.longest)
+		if run.last.After(s.previous) {
+			s.previous = run.last
+		}
+	}
+}
+
 // Upstream SSE data and comment lines are observed before forwarding.
 // Freeze the interval at first output, including the gap leading up to it.
 func (s *sseDiagnostics) beforeOutput(kind string, now time.Time) {
@@ -31,9 +52,11 @@ func (s *sseDiagnostics) beforeOutput(kind string, now time.Time) {
 		return
 	}
 	if !s.previous.IsZero() {
-		if ms := now.Sub(s.previous).Milliseconds(); ms > s.startup.MaxGapMS {
-			s.startup.MaxGapMS, s.startup.After = ms, s.previousKind
+		// A queued line can be processed after the scanner saw a heartbeat.
+		if now.Before(s.previous) {
+			now = s.previous
 		}
+		s.recordGap(now.Sub(s.previous))
 	}
 	s.previous = now
 	switch kind {
@@ -44,7 +67,7 @@ func (s *sseDiagnostics) beforeOutput(kind string, now time.Time) {
 		s.trace.Mark("first_progress")
 		s.previousKind = "progress"
 	case "keepalive", "ping":
-		s.trace.Mark("first_heartbeat")
+		s.trace.MarkAt("first_heartbeat", now)
 		s.startup.Heartbeats++
 		s.previousKind = "heartbeat"
 	case "response.reasoning_text.delta", "response.reasoning_summary_text.delta",
@@ -83,6 +106,9 @@ func (s *sseDiagnostics) observe(kind, data string) {
 		"response.reasoning_summary_part.added", "response.reasoning_summary_part.done":
 		if openAIStreamDataStartsVisibleOutput(data, kind) {
 			s.trace.Mark("first_reasoning")
+			if s.first.IsZero() {
+				s.startup.Reasoning = true
+			}
 		}
 	case "response.failed", "error":
 		s.state = "failed"
@@ -103,13 +129,13 @@ func (s *sseDiagnostics) observe(kind, data string) {
 	}
 	switch kind {
 	case "response.output_item.added", "response.output_item.done":
-		s.observeItem(gjson.Get(data, "item"))
+		s.observeItem(gjson.Get(data, "item"), kind == "response.output_item.added")
 	case "response.completed", "response.done":
 		if s.text && s.tool {
 			break
 		}
 		gjson.Get(data, "response.output").ForEach(func(_, item gjson.Result) bool {
-			s.observeItem(item)
+			s.observeItem(item, false)
 			return !s.text || !s.tool
 		})
 	}
@@ -153,6 +179,7 @@ func (s *sseDiagnostics) observe(kind, data string) {
 func (s *sseDiagnostics) content(now time.Time) {
 	s.contentLine = true
 	if s.first.IsZero() {
+		s.startup.Frame, s.startup.Text, s.startup.Tool = s.frame, s.text, s.tool
 		s.first = now
 		s.trace.Mark("first_visible_output")
 	} else {
@@ -211,9 +238,18 @@ func (s *sseDiagnostics) finish(ctx context.Context, disconnected bool, tokens i
 }
 
 // Some upstreams deliver a complete output item without any delta events.
-func (s *sseDiagnostics) observeItem(item gjson.Result) {
-	switch item.Get("type").String() {
+func (s *sseDiagnostics) observeItem(item gjson.Result, added bool) {
+	switch kind := item.Get("type").String(); kind {
+	case "reasoning":
+		s.previousKind = "reasoning"
 	case "function_call", "custom_tool_call":
+		// An added item can be just a placeholder. Completed items remain
+		// valid even when a tool takes no arguments and has no deltas.
+		if added && ((kind == "function_call" && item.Get("arguments").String() == "") ||
+			(kind == "custom_tool_call" && item.Get("input").String() == "")) {
+			s.previousKind = "tool"
+			return
+		}
 		if !s.tool {
 			s.trace.Mark("first_tool")
 			s.tool = true
