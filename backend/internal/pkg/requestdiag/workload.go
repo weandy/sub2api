@@ -5,6 +5,19 @@ import (
 	"strings"
 )
 
+// Retain the raw execution choices only as ephemeral, keyed fingerprints.
+// Two different values coalesced into the same reporting bucket must not pair.
+type executionProfile struct {
+	requested, effective, sent, observed uint64
+}
+
+func choiceHash(s *string) uint64 {
+	if s == nil {
+		return 0
+	}
+	return maphash.String(observationSeed, *s)
+}
+
 type accountAdmission struct {
 	account       int64
 	active, limit int
@@ -117,7 +130,10 @@ func (d *Trace) Workload(accountID int64, model string, requested, effective, se
 	if a.Status != 200 || a.Connections != 1 || a.WriteError || a.WaitHeaderMS == nil {
 		return
 	}
-	d.model = maphash.String(observationSeed, model)
+	d.profile = executionProfile{choiceHash(requested), choiceHash(effective), choiceHash(sent), choiceHash(&observed)}
+	if model != "" {
+		d.model = maphash.String(observationSeed, model)
+	}
 	if len(responseModel) == 1 && responseModel[0] != "" {
 		d.responseModel = maphash.String(observationSeed, responseModel[0])
 	}

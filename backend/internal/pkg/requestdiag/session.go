@@ -63,7 +63,7 @@ type SessionObservation struct {
 
 type sessionPoint struct {
 	wait          *int64
-	effort, tier  string
+	profile       executionProfile
 	stream        bool
 	responseModel uint64
 	tag           string
@@ -104,7 +104,7 @@ func (d *Trace) observeSession(account int64) {
 	default:
 		return
 	}
-	cur := sessionPoint{wait: r.Attempts[0].WaitByteMS, effort: r.Workload.Effort, tier: r.Workload.Tier, stream: r.Workload.Stream,
+	cur := sessionPoint{wait: r.Attempts[0].WaitByteMS, profile: d.profile, stream: r.Workload.Stream,
 		tag: d.session, responseModel: d.responseModel, size: d.decoded, sample: d.sample, cache: d.cache,
 		account: account, model: d.model, route: r.Attempts[0].route}
 	o := &SessionObservation{Tag: cur.tag, Bytes: cur.size, Cache: cur.cache}
@@ -136,8 +136,9 @@ func (d *Trace) observeSession(account int64) {
 	}
 	o.RouteChanged = new(prev.route != cur.route)
 	o.PreviousCache = prev.cache
-	if cur.wait != nil && prev.account == cur.account && prev.model == cur.model && prev.route == cur.route &&
-		prev.responseModel == cur.responseModel && prev.effort == cur.effort && prev.tier == cur.tier && prev.stream == cur.stream {
+	if cur.wait != nil && cur.model != 0 && cur.route != 0 && cur.responseModel != 0 &&
+		prev.account == cur.account && prev.model == cur.model && prev.route == cur.route &&
+		prev.responseModel == cur.responseModel && prev.profile == cur.profile && prev.stream == cur.stream {
 		o.PreviousWaitMS = prev.wait
 	}
 	if prev.sample != nil && cur.sample != nil {

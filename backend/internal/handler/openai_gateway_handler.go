@@ -525,7 +525,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			case "upstream-ops", "sub2api-route-check", "s2-path-verify", "s2-upload-check":
 				session = ""
 			default:
-				if apiKey.GroupID != nil && subject.UserID > 0 && apiKey.ID > 0 {
+				if h.cfg != nil && h.cfg.Gateway.SessionInputScan && apiKey.GroupID != nil && subject.UserID > 0 && apiKey.ID > 0 {
 					diag.ObserveSessionInput(body, original)
 				}
 			}

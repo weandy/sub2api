@@ -290,6 +290,17 @@ class SnapshotTest(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT count(*),sum(retrans_out),sum(ooo_in) FROM listener_tcp").fetchone(),
                                  (3, 2, 4))
 
+    def test_small_nonzero_repeat(self):
+        from diagnostics_db import wait_factors
+        from observations import session
+        turn = dict(tag="a"*24, bytes=11000000, delta=1, account_changed=False,
+                    model_changed=False, route_changed=False, previous_wait_ms=0)
+        event = dict(status=200, single_send_account_verified=True,
+                     lifecycle=dict(workload={}, sends=1, session=turn))
+        for count, expected in ((0, 0), (500, 1), (11000000, 10000), (11000001, None)):
+            turn["repeated_bytes"] = count
+            self.assertEqual(wait_factors(event, session(event, b"salt"))[-1], expected)
+
     def test_workload_scope_and_curve(self):
         quality = dict(terminal_state="completed", output_tokens_per_second=83.7)
         profile = dict(model="gpt-6.3-astra", requested_effort="private", effort="high", stream=True,

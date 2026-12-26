@@ -296,7 +296,8 @@ def wait_factors(event, turn):
         if previous is not None and turn[2] is not None and turn[8:11] == (False, False, False):
             growth = turn[2]
             if turn[5] is not None:
-                repeated = turn[5] * 10000 // turn[1]
+                # Reserve zero for no matches, even below one basis point.
+                repeated = max(1, turn[5] * 10000 // turn[1]) if turn[5] else 0
         else:
             previous = None
     if uncached is not None or active is not None or previous is not None:

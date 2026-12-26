@@ -1093,6 +1093,7 @@ type GatewayConfig struct {
 	RequestDiagnosticsPeer string  `mapstructure:"request_diagnostics_peer"`
 	RequestDiagnostics     bool    `mapstructure:"request_diagnostics"`
 	RequestShapeSampling   bool    `mapstructure:"request_shape_sampling"`
+	SessionInputScan       bool    `mapstructure:"session_input_scan"`
 	LargeRequestShapeRate  float64 `mapstructure:"large_request_shape_rate"`
 	// RequestBodyMemoryBudgetBytes bounds buffered ingress allocations per instance; 0 disables it.
 	// When unset in config and env it defaults to 1/4 of the memory limit (at least 1 GiB).
@@ -2704,6 +2705,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.request_diagnostics_peer", "")
 	viper.SetDefault("gateway.request_diagnostics", false)
 	viper.SetDefault("gateway.request_shape_sampling", false)
+	viper.SetDefault("gateway.session_input_scan", false)
 	viper.SetDefault("gateway.large_request_shape_rate", 0.5)
 	// Without explicit config or env, load() replaces this with a size derived
 	// from the memory limit (see autoRequestBodyMemoryBudget).

@@ -9,6 +9,7 @@ import (
 
 func TestSessionObservationContinuous(t *testing.T) {
 	body := []byte(`{"input":[{"type":"function_call_output","output":"private"}]}`)
+	response := "model"
 	turn := func(ms int64, effort string, original bool) *SessionObservation {
 		_, d := Begin(context.Background(), "identity", true, .5)
 		d.draw = .99
@@ -21,9 +22,9 @@ func TestSessionObservationContinuous(t *testing.T) {
 		d.TagSession(1, 42, t.Name())
 		d.ScopeKey(1)
 		d.report.Sends = 1
-		d.report.Attempts = []Attempt{{accountID: 9, Status: 200, Connections: 1, WaitHeaderMS: &ms, WaitByteMS: &ms}}
+		d.report.Attempts = []Attempt{{accountID: 9, route: 1, Status: 200, Connections: 1, WaitHeaderMS: &ms, WaitByteMS: &ms}}
 		d.report.Quality.Terminal = "completed"
-		d.Workload(9, "test", nil, &effort, nil, "", true, 100, 10, 20, 0)
+		d.Workload(9, "test", nil, &effort, nil, "", true, 100, 10, 20, 0, response)
 		report, _ := d.FinishForAccount(200, false, 9)
 		return report.Session
 	}
@@ -35,6 +36,23 @@ func TestSessionObservationContinuous(t *testing.T) {
 	s = turn(50, "low", false)
 	if s.PreviousWaitMS != nil || s.RepeatedBytes != nil {
 		t.Fatal("changed effort or rewritten body")
+	}
+	turn(50, "custom-1", true)
+	if turn(51, "custom-2", true).PreviousWaitMS != nil {
+		t.Fatal("different values in other bucket")
+	}
+	response = ""
+	turn(10, "low", true)
+	if turn(11, "low", true).PreviousWaitMS != nil {
+		t.Fatal("unknown response models")
+	}
+	_, disabled := Begin(context.Background(), "identity", true, 0)
+	disabled.Decoded(10000001)
+	large := []byte(`{"input":"` + strings.Repeat("a", 10000001-12) + `"}`)
+	disabled.ObserveShape(large, true)
+	disabled.ObserveSessionInput(large, true)
+	if disabled.report.ShapeStatus != "unsampled" || disabled.sample != nil {
+		t.Fatal("disabled large sampling")
 	}
 }
 

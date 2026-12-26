@@ -137,7 +137,7 @@ func (d *Trace) FailureShape(body []byte, original bool) (string, *Structure) {
 // in-memory item fingerprints, never increase the detailed logging rate.
 func (d *Trace) ObserveSessionInput(body []byte, original bool) {
 	if d == nil || !d.sampleShape || !original || d.report.ShapeStatus != "unsampled" ||
-		len(body) != d.decoded || len(body) > 64<<20 {
+		len(body) != d.decoded || len(body) > 64<<20 || d.report.ShapeRate <= 0 {
 		return
 	}
 	select {
@@ -154,7 +154,7 @@ func (d *Trace) ObserveSessionInput(body []byte, original bool) {
 		}
 	}()
 	sample := &inputSample{}
-	deadline := start.Add(25 * time.Millisecond)
+	deadline := start.Add(10 * time.Millisecond)
 	_, status := inspectSample(body, deadline, nil, sample)
 	if status == "ok" && len(sample.items) <= 2048 && time.Now().Before(deadline) {
 		d.sample = sample
