@@ -244,7 +244,7 @@ func (s *OpsService) RequestDiagnostics(ctx context.Context, view string, start,
 	}
 	// Combining per-user exit reports with a raw address list can reveal an association
 	// even without the user_id column (e.g. a single request in the selected window).
-	if p := adminaccess.RestrictedFromContext(ctx); p != nil && view == "user-sources" &&
+	if p := adminaccess.RestrictedFromContext(ctx); p != nil && (view == "user-sources" || view == "users") &&
 		adminaccess.RouteAllowed(p.Policy, "GET", "/api/v1/admin/ops/diagnostics/access-log") && !canReadAccessUsers(ctx) {
 		return nil, infraerrors.Forbidden("DIAGNOSTICS_FORBIDDEN", "Access log user association permission required")
 	}
