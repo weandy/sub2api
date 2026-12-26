@@ -1,6 +1,9 @@
 package requestdiag
 
-import "strings"
+import (
+	"hash/maphash"
+	"strings"
+)
 
 // Workload contains only constant labels, never the original model or usage.
 type Workload struct {
@@ -94,6 +97,10 @@ func (d *Trace) Workload(accountID int64, model string, requested, effective, se
 	a := d.report.Attempts[0]
 	if a.Status != 200 || a.Connections != 1 || a.WriteError || a.WaitHeaderMS == nil {
 		return
+	}
+	d.model = maphash.String(observationSeed, model)
+	if read >= 0 && read <= input && input > 0 {
+		d.cache = new(int(float64(read) / float64(input) * 10000))
 	}
 	d.report.Workload = &Workload{
 		Model: label(model, "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol",

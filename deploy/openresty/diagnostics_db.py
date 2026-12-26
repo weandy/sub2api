@@ -1,5 +1,6 @@
 """Publish a seven-day, payload-free Responses database for the local ops API."""
 import argparse
+import observations
 import hashlib
 import hmac
 import json
@@ -21,7 +22,7 @@ SIZES = {"unknown", "0", "0-1MB", "1-5MB", "5-10MB", *LARGE}
 CATEGORIES = ("instructions", "text", "inline_image", "inline_file", "reference",
               "tool_schema", "tool_call", "tool_result", "reasoning", "other")
 SHAPE_SIZES = {"0", "0-1KB", "1-16KB", "16-256KB", "256KB-1MB", *SIZES}
-SCHEMA = TABLE + """;
+SCHEMA = observations.SCHEMA + TABLE + """;
 CREATE TABLE network (at INTEGER, event_tag BLOB PRIMARY KEY, path TEXT, edge TEXT, size TEXT,
                       status INTEGER, protocol TEXT, rtt TEXT, rttvar TEXT, reuse TEXT);
 CREATE INDEX network_by_time ON network(at);
@@ -229,6 +230,7 @@ def workload(event, summary):
 
 def build(db, app_events, edge_events, salt, cutoff, listener=None):
     db.execute("CREATE TEMP TABLE IF NOT EXISTS linked (at INTEGER, token BLOB, PRIMARY KEY(at,token))")
+    turns = {}
     users, accounts, diagnostics, timings = {}, {}, {}, {}
     app_counts, proxy_counts = Counter(), Counter()
     by_ingress, summaries, app_proxy = {}, {}, {}
@@ -252,6 +254,7 @@ def build(db, app_events, edge_events, salt, cutoff, listener=None):
                 summaries[key] = (event.get("status"), summary, workload(event, summary))
             app_counts[key] += 1
             timings[key] = upload_timing(event)
+            turns[key] = observations.session(event, salt)
             if "upload_ms" in event and "_at" in event and event["_at"] >= cutoff:
                 first_compact = min(first_compact or event["_at"], event["_at"])
         if not isinstance(diag, dict):
@@ -292,11 +295,11 @@ def build(db, app_events, edge_events, salt, cutoff, listener=None):
             tags = link_tags(event.get("link"), network[0], salt) if network and network[1] in (
                 "HTTP/1.0", "HTTP/1.1", "HTTP/2.0") else None
             pending.append((key, proxy, identity, at, node if re.fullmatch("[A-Z]{3}", node) else "", status, size,
-                            transport(event) if key in diagnostics else None, network, tags))
+                            transport(event) if key in diagnostics else None, network, tags, observations.ingress(event)))
 
     db.executemany("INSERT INTO traffic VALUES (?,?,?)",
                    ((at, size, n) for (at, size), n in traffic.items()))
-    for key, proxy, identity, at, edge, status, size, peer, network, tags in pending:
+    for key, proxy, identity, at, edge, status, size, peer, network, tags, visitor in pending:
         if proxy and proxy_counts[proxy] != 1:
             key = None
         token = hmac.digest(salt, ("ingress:" + identity).encode(), hashlib.sha256) if identity else None
@@ -305,6 +308,10 @@ def build(db, app_events, edge_events, salt, cutoff, listener=None):
                        (at, token, network[0], edge, size, status, *network[1:]))
             report = diagnostics[key][1] if key in diagnostics and joins[key] == 1 and app_counts[key] == 1 else None
             insert_link(db, listener, token, at, tags, report, network)
+            if visitor:
+                turn = turns.get(key) if status == 200 and joins[key] == 1 and app_counts[key] == 1 else None
+                db.execute("INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           (at, token, *visitor, size in LARGE or report is not None, *(turn or (None,) * 12)))
         user = users.get(key)
         eligible = at >= cutoff and key and joins[key] == 1 and app_counts[key] <= 1
         if eligible and key in summaries:
@@ -417,6 +424,11 @@ def verify_overlap(db, output, cutoff):
                 current = db.execute("SELECT at,status,app_status,data FROM lifecycle WHERE event_tag=?", (token,)).fetchone()
                 if not current or list(current) != prior:
                     raise ValueError("incomplete lifecycle log overlap")
+        if has_table(old, "observations"):
+            for prior in old.execute("SELECT * FROM observations WHERE at>=?", (cutoff,)):
+                current = db.execute("SELECT * FROM observations WHERE event_tag=?", (prior[1],)).fetchone()
+                if not current or prior[:7] != current[:7] or prior[7] > current[7] or (prior[8] and prior[8:] != current[8:]):
+                    raise ValueError("incomplete observations overlap")
         if has_table(old, "network"):
             for prior in old.execute("SELECT * FROM network WHERE at>=?", (cutoff,)):
                 if db.execute("SELECT * FROM network WHERE event_tag=?", (prior[1],)).fetchone() != prior:
@@ -507,6 +519,9 @@ def carry_history(db, output, start, end, *, rebuild=False):
             return since, since, salt
         cutoff = max(since, until - 3600)
         window = (since, cutoff)
+        if has_table(old, "observations"):
+            db.executemany("INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           old.execute("SELECT * FROM observations WHERE at>=? AND at<?", window))
         if has_table(old, "upload_links"):
             db.executemany("INSERT INTO upload_links VALUES (?,?,?,?,?)",
                            old.execute("SELECT * FROM upload_links WHERE at>=? AND at<?", window))
@@ -553,7 +568,11 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--tcp-db", type=Path)
     parser.add_argument("--rebuild", action="store_true", help="Re-read retained logs and verify the entire previous window")
+    parser.add_argument("--visitor-log", type=Path)
+    parser.add_argument("--link-key", type=Path)
     args = parser.parse_args()
+    if args.visitor_log and not args.link_key:
+        parser.error("--visitor-log requires --link-key")
     if not args.since.tzinfo or not (args.app_dir / "sub2api.log").is_file() or not args.edge_log.is_file():
         parser.error("require zoned start time and both live logs")
     end = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(seconds=15)
@@ -580,6 +599,11 @@ def main():
             if sum(errors.values()) > max(5, count // 20) or (not count and errors):
                 raise ValueError("excessive log parsing errors")
             verify_overlap(db, args.output, cutoff)
+            try:
+                observations.import_visitors(db, args.visitor_log, args.link_key)
+            except (ValueError, OSError, TypeError, AttributeError):
+                db.execute("DELETE FROM visitor_export")
+                errors["visitor"] += 1
             import_listener(db, args.tcp_db, since, int(end.timestamp()))
             db.execute("INSERT INTO metadata VALUES (?,?,?,?)",
                        (since, int(end.timestamp()), salt, sum(errors.values())))

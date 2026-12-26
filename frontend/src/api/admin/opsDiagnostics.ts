@@ -46,7 +46,36 @@ export interface UploadTotals {
   upload?: UploadDistribution
 }
 
+export interface IngressObservation {
+  cdn: string
+  node: string
+  http: string
+  tls: string
+  origin: string
+  large: boolean
+  requests: number
+  non_200: number
+  timed: number
+  mean_ms: number | null
+  slow: number
+  users: number
+  sessions: number
+  paired: number
+  delta: number | null
+  tool_delta: number | null
+  shape_pairs: number
+  repeated_pct: number | null
+  cache_pairs: number
+  drops: number
+  account_changes: number
+  model_changes: number
+  route_changes: number
+  tool_changes: number
+  known_tools: number
+}
+
 export interface UploadOverview {
+  observations?: IngressObservation[]
   upload_coverage?: { linked: number; measured: number; users: number; measured_users: number; since: number; compact_since: number }
   large: UploadTotals
   hours: Record<string, UploadTotals>

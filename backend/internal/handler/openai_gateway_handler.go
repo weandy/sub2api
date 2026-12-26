@@ -518,9 +518,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		preread, ok := c.Request.Body.(*pkghttputil.PrereadBody)
 		original := ok && len(preread.Bytes()) == len(body) && &preread.Bytes()[0] == &body[0]
 		diag.ObserveShape(body, original)
-		defer finishResponsesDiagnostics(c, diag, apiKey.GroupID, subject.UserID, body, original)
+		defer finishResponsesDiagnostics(c, diag, apiKey.GroupID, subject.UserID, apiKey.ID, body, original)
 	} else {
-		defer finishResponsesDiagnostics(c, nil, nil, 0, nil, false)
+		defer finishResponsesDiagnostics(c, nil, nil, 0, 0, nil, false)
 	}
 	if !ingressFields.ModelValid {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "model is required")
@@ -1381,7 +1381,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 // Called synchronously while the validated inbound buffer is still owned
 // by this handler. Only a bounded summary may escape to the Ops queue.
-func finishResponsesDiagnostics(c *gin.Context, diag *requestdiag.Trace, group *int64, user int64, body []byte, original bool) {
+func finishResponsesDiagnostics(c *gin.Context, diag *requestdiag.Trace, group *int64, user, keyID int64, body []byte, original bool) {
 	events, _ := c.Value(service.OpsUpstreamErrorsKey).([]*service.OpsUpstreamErrorEvent)
 	streams := service.GetOpsStreamErrors(c)
 	if len(events) > 0 || len(streams) > 0 || c.Writer.Status() >= 400 || c.Request.Context().Err() != nil {
@@ -1399,6 +1399,7 @@ func finishResponsesDiagnostics(c *gin.Context, diag *requestdiag.Trace, group *
 	}
 	if group != nil {
 		diag.TagSession(*group, user, service.ExtractClientSessionID(c))
+		diag.ScopeKey(keyID)
 	}
 }
 

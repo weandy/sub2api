@@ -3,6 +3,7 @@ package requestdiag
 import (
 	"bytes"
 	"encoding/json"
+	"hash/maphash"
 	"time"
 )
 
@@ -154,10 +155,14 @@ func (d *Trace) collectShape(body []byte) {
 		}
 	}()
 	summary := &Structure{Size: sizeBucket(len(body))}
-	counts, status := inspectShape(body, start.Add(25*time.Millisecond), summary)
+	sample := &inputSample{}
+	counts, status := inspectSample(body, start.Add(25*time.Millisecond), summary, sample)
 	d.report.ShapeStatus = status
 	if status != "ok" {
 		return
+	}
+	if len(sample.items) <= 2048 {
+		d.sample = sample
 	}
 	d.report.Structure = summary
 	d.report.Shape = make(map[string]Bucket, categories)
@@ -179,6 +184,7 @@ func (t *totals) add(kind, n int) {
 // The gateway has already validated JSON. Walk only known containers and skip
 // every opaque value by span, including escaped tool output and inline media.
 type scanner struct {
+	sample                      *inputSample
 	b                           []byte
 	pos, nextCheck              int
 	deadline                    time.Time
@@ -194,7 +200,11 @@ func scanShape(b []byte, deadline time.Time) (totals, string) {
 }
 
 func inspectShape(b []byte, deadline time.Time, summary *Structure) (totals, string) {
-	s := scanner{b: b, deadline: deadline, summary: summary}
+	return inspectSample(b, deadline, summary, nil)
+}
+
+func inspectSample(b []byte, deadline time.Time, summary *Structure, sample *inputSample) (totals, string) {
+	s := scanner{b: b, deadline: deadline, summary: summary, sample: sample}
 	var t totals
 	s.space()
 	if s.peek() != '{' {
@@ -244,6 +254,13 @@ func inspectShape(b []byte, deadline time.Time, summary *Structure) (totals, str
 				s.skip()
 				t[other].count++
 			}
+			if sample != nil && s.status == "" {
+				if string(key) == "tools" {
+					sample.tools = maphash.Bytes(observationSeed, s.b[start:s.pos])
+				} else if s.b[start] == '"' {
+					sample.add(s.b[start:s.pos])
+				}
+			}
 		default:
 			s.skip()
 			t[other].count++
@@ -268,6 +285,9 @@ func inspectShape(b []byte, deadline time.Time, summary *Structure) (totals, str
 	}
 	t[other].bytes = remaining
 	if summary != nil {
+		if sample != nil {
+			sample.toolBytes = t[result].bytes
+		}
 		s.finishStructure()
 		s.checkDeadline()
 		if s.status != "" {
@@ -279,6 +299,13 @@ func inspectShape(b []byte, deadline time.Time, summary *Structure) (totals, str
 
 func (s *scanner) item(t *totals, allowMessage bool) {
 	start := s.pos
+	if allowMessage && s.sample != nil {
+		defer func() {
+			if s.status == "" {
+				s.sample.add(s.b[start:s.pos])
+			}
+		}()
+	}
 	if allowMessage && s.summary != nil {
 		s.summary.InputItems++
 		if s.summary.InputItems > 16384 {

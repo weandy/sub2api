@@ -158,8 +158,11 @@ func privateTag(parts ...string) string {
 }
 
 func (d *Trace) TagSession(group, user int64, session string) {
-	if d == nil || d.report.Structure == nil || group <= 0 || user <= 0 || session == "" || len(session) > 512 {
+	if d == nil || !d.sampleShape || group <= 0 || user <= 0 || session == "" || len(session) > 512 {
 		return
 	}
-	d.report.Structure.SessionTag = privateTag("session-v1", fmt.Sprint(group), fmt.Sprint(user), session)
+	d.session = privateTag("session-v1", fmt.Sprint(group), fmt.Sprint(user), session)
+	if d.report.Structure != nil {
+		d.report.Structure.SessionTag = d.session
+	}
 }

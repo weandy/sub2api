@@ -13,6 +13,10 @@ import (
 type traceKey struct{}
 
 type Trace struct {
+	session     string
+	sample      *inputSample
+	model       uint64
+	cache       *int
 	start       time.Time
 	sampleShape bool
 	shapeSeen   bool
@@ -27,27 +31,28 @@ type Trace struct {
 }
 
 type Report struct {
-	Workload     *Workload         `json:"workload,omitempty"`
-	Quality      Quality           `json:"quality"`
-	Encoding     string            `json:"encoding"`
-	Declared     string            `json:"declared_size,omitempty"`
-	Wire         string            `json:"wire_size,omitempty"`
-	Decoded      string            `json:"decoded_size,omitempty"`
-	BodyError    string            `json:"body_error,omitempty"`
-	Progress     *BodyProgress     `json:"body_progress,omitempty"`
-	Stream       *bool             `json:"stream,omitempty"`
-	AuditSize    string            `json:"audit_size,omitempty"`
-	Durations    map[string]int64  `json:"durations_ms"`
-	Offsets      map[string]int64  `json:"offsets_ms"`
-	Attempts     []Attempt         `json:"attempts,omitempty"`
-	Sends        int               `json:"sends"`
-	Structure    *Structure        `json:"structure,omitempty"`
-	ShapeTrigger string            `json:"shape_trigger,omitempty"`
-	ShapeStatus  string            `json:"shape_status,omitempty"`
-	ShapeRate    float64           `json:"shape_rate,omitempty"`
-	Shape        map[string]Bucket `json:"shape,omitempty"`
-	Canceled     bool              `json:"canceled,omitempty"`
-	LogRate      float64           `json:"log_rate"`
+	Session      *SessionObservation `json:"session,omitempty"`
+	Workload     *Workload           `json:"workload,omitempty"`
+	Quality      Quality             `json:"quality"`
+	Encoding     string              `json:"encoding"`
+	Declared     string              `json:"declared_size,omitempty"`
+	Wire         string              `json:"wire_size,omitempty"`
+	Decoded      string              `json:"decoded_size,omitempty"`
+	BodyError    string              `json:"body_error,omitempty"`
+	Progress     *BodyProgress       `json:"body_progress,omitempty"`
+	Stream       *bool               `json:"stream,omitempty"`
+	AuditSize    string              `json:"audit_size,omitempty"`
+	Durations    map[string]int64    `json:"durations_ms"`
+	Offsets      map[string]int64    `json:"offsets_ms"`
+	Attempts     []Attempt           `json:"attempts,omitempty"`
+	Sends        int                 `json:"sends"`
+	Structure    *Structure          `json:"structure,omitempty"`
+	ShapeTrigger string              `json:"shape_trigger,omitempty"`
+	ShapeStatus  string              `json:"shape_status,omitempty"`
+	ShapeRate    float64             `json:"shape_rate,omitempty"`
+	Shape        map[string]Bucket   `json:"shape,omitempty"`
+	Canceled     bool                `json:"canceled,omitempty"`
+	LogRate      float64             `json:"log_rate"`
 }
 
 func Begin(ctx context.Context, encoding string, sampleShape bool, largeRate float64) (context.Context, *Trace) {
@@ -278,6 +283,10 @@ func (d *Trace) AuditInput(n int, stream bool) {
 // Finish runs after the request handler returns. HTTP callbacks publish only
 // completed snapshots, so late transport callbacks cannot mutate a log entry.
 func (d *Trace) Finish(status int, canceled bool) (Report, bool) {
+	return d.FinishForAccount(status, canceled, 0)
+}
+
+func (d *Trace) FinishForAccount(status int, canceled bool, account int64) (Report, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	r := &d.report
@@ -291,6 +300,9 @@ func (d *Trace) Finish(status int, canceled bool) (Report, bool) {
 		if r.Stream != nil && !*r.Stream {
 			q.Terminal = "non_stream"
 		}
+	}
+	if status == 200 {
+		d.observeSession(account)
 	}
 	r.Durations["total"] = time.Since(d.start).Milliseconds()
 	r.LogRate = 0.01

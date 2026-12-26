@@ -2,6 +2,7 @@ package requestdiag
 
 import (
 	"context"
+	"hash/maphash"
 	"net/http"
 	"net/http/httptrace"
 	"sync"
@@ -25,6 +26,7 @@ func UpstreamForAccount(req *http.Request, accountID int64) *http.Request {
 }
 
 type Attempt struct {
+	route         uint64
 	accountID     int64
 	StartMS       int64  `json:"start_ms"`
 	ElapsedMS     int64  `json:"elapsed_ms"`
@@ -68,6 +70,9 @@ func TraceHTTP(req *http.Request) (*http.Request, func(*http.Response)) {
 	var get, got, wrote, first time.Time
 	var writes int
 	a := Attempt{accountID: accountID, StartMS: start.Sub(d.start).Milliseconds()}
+	if req.URL != nil {
+		a.route = maphash.String(observationSeed, req.URL.Scheme+"://"+req.URL.Host+req.URL.EscapedPath())
+	}
 	if req.ContentLength > 0 {
 		a.RequestSize = sizeBucket(int(min(req.ContentLength, 20_000_001)))
 	}

@@ -32,6 +32,13 @@ local function link()
         return (raw:gsub(".", function(c) return string.format("%02x", c:byte()) end))
     end
     local remote = packed(v.realip_remote_addr)
+    if v.sub2api_cdn == "dooki" or v.sub2api_cdn == "axisnow" then
+        v.sub2api_node_tag = tag("node:" .. remote):sub(1, 8)
+        local id = v.http_x_s2_edge_id
+        if v.sub2api_cdn == "dooki" and id and #id >= 8 and #id <= 128 and not id:find("[^%w_%-]") then
+            v.sub2api_edge_tag = tag("dooki:" .. id)
+        end
+    end
     local tuple = remote .. packed(v.server_addr) .. v.realip_remote_port .. ":443"
     local exit
     if v.sub2api_diag_path == "direct" then

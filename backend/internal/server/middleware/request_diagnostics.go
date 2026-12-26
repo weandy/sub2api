@@ -59,14 +59,14 @@ func RequestDiagnostics(shape bool, largeRate float64, peer string) gin.HandlerF
 			if !finished && !original.Written() {
 				status = http.StatusInternalServerError
 			}
-			report, keep := diag.Finish(status, ctx.Err() != nil)
+			finalAccount, _ := c.Request.Context().Value(ctxkey.AccountID).(int64)
+			report, keep := diag.FinishForAccount(status, ctx.Err() != nil, finalAccount)
 			if !finished {
 				keep = true
 			}
 			// Retain one timing per successful upload independently of slow-event
 			// sampling. A zero millisecond read has no measurable speed.
 			id, _ := ctx.Value(ctxkey.RequestID).(string)
-			finalAccount, _ := c.Request.Context().Value(ctxkey.AccountID).(int64)
 			if !keep {
 				p := report.Progress
 				ms, timed := report.Durations["body_read"]

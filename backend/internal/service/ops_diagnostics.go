@@ -379,6 +379,9 @@ func readDiagnostics(ctx context.Context, path, view string, start, end, target 
 		}
 		if err == nil && view == "overview" {
 			err = addLifecycle(ctx, conn, &result, restricted)
+			if err == nil && !restricted {
+				err = addObservations(ctx, conn, &result)
+			}
 		}
 	}
 	if err == nil && !result.Outside && (view == "upstreams" || (view == "overview" && !restricted)) {

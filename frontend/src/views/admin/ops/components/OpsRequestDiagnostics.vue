@@ -19,6 +19,9 @@ const snapshot = ref<DiagnosticSnapshot<UploadOverview>>()
 const overview = computed(() => snapshot.value?.data)
 const totals = computed(() => overview.value?.large)
 const upload = computed(() => totals.value?.upload)
+function deltaMB(value: number | null) {
+  return value == null ? '—' : (value > 0 ? '+' : '') + (value / 1e6).toFixed(2)
+}
 const speedBands = ['< 0.5', '0.5 – < 1', '1 – < 2', '2 – < 5', '≥ 5']
 const cohorts = computed(() => {
   const data = upload.value
@@ -267,6 +270,30 @@ onBeforeUnmount(() => {
             <p v-if="lookupError" class="w-full text-amber-600">{{ label('lookupError') }}</p>
             <p v-if="lookupCount !== undefined" class="hint w-full">{{ t('opsDiagnostics.count', { n: lookupCount }) }} · {{ label('limited') }}</p>
           </form>
+          <template v-if="!loading && tab === 'edges' && overview.observations?.length">
+            <h3 class="mb-2 font-semibold">{{ label('visitorTitle') }}</h3>
+            <table>
+              <thead><tr>
+                <th>{{ label('visitorNode') }}</th><th>{{ label('visitorProtocol') }}</th>
+                <th>{{ label('originProtocol') }}</th><th>{{ label('requestsCount') }}</th>
+                <th>{{ label('sessionCoverage') }}</th><th>{{ label('uploadMean') }}</th>
+                <th>{{ label('growth') }}</th><th>{{ label('repeatInput') }}</th>
+                <th>{{ label('cacheDrop') }}</th><th>{{ label('changeFactors') }}</th>
+              </tr></thead>
+              <tbody><tr v-for="(row, i) in overview.observations" :key="i">
+                <td>{{ row.cdn }} {{ row.node }} · {{ row.large ? '>10 MB' : label('otherSizes') }}</td>
+                <td>{{ row.http }} · {{ row.tls }}</td><td>{{ row.origin }}</td>
+                <td>{{ row.requests }} / {{ row.non_200 }}</td><td>{{ row.users }} / {{ row.sessions }}</td>
+                <td>{{ row.mean_ms == null ? '—' : ms(Math.round(row.mean_ms)) }} · {{ row.slow }}/{{ row.timed }}</td>
+                <td>{{ deltaMB(row.delta) }} ({{ row.paired }}) / {{ deltaMB(row.tool_delta) }} ({{ row.shape_pairs }})</td>
+                <td>{{ row.repeated_pct == null ? '—' : row.repeated_pct.toFixed(1) + '%' }}</td>
+                <td>{{ row.drops }} / {{ row.cache_pairs }}</td>
+                <td>{{ row.account_changes }} · {{ row.model_changes }} · {{ row.route_changes }} · {{ row.tool_changes }}/{{ row.known_tools }}</td>
+              </tr></tbody>
+            </table>
+            <p class="hint mt-2">{{ label('visitorNote') }}</p>
+            <p class="hint mb-5">{{ label('comparisonNote') }}</p>
+          </template>
           <template v-if="!loading && (tab === 'edges' || tab === 'lookup') && profiles.length">
             <h3 class="mb-2 font-semibold">{{ label(tab === 'lookup' ? 'userSizes' : 'edgeSizes') }}</h3>
             <table>

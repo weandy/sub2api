@@ -82,6 +82,9 @@ func (r Report) Compact() map[string]any {
 			out[name] = v
 		}
 	}
+	if r.Session != nil {
+		out["session"] = r.Session
+	}
 	if r.Workload != nil {
 		out["workload"] = r.Workload
 	}
