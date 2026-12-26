@@ -360,3 +360,17 @@ func TestSystemHandlerRestartServiceReturnsBootIDAndInvokesSupervisorReload(t *t
 		return reloaded.Load() == 1
 	}, 2*time.Second, 20*time.Millisecond)
 }
+
+func (r *memoryIdempotencyRepoStub) ReclaimSystemOperationLock(_ context.Context, id int64, status string, now time.Time, next *service.IdempotencyRecord) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := r.key(next.Scope, next.IdempotencyKeyHash)
+	old := r.data[key]
+	if old == nil || old.ID != id || old.Status != status || (old.LockedUntil != nil && old.LockedUntil.After(now)) {
+		return false, nil
+	}
+	next.ID = r.nextID
+	r.nextID++
+	r.data[key] = r.clone(next)
+	return true, nil
+}

@@ -27,6 +27,15 @@ workers() {
         awk '$2==1 && $3=="sub2api" {print $1}'
 }
 
+# Exit only between Docker operations, so recovery never races a pending write.
+check_abort() {
+    if [[ -n ${OVH_ABORT:-} && -e $OVH_ABORT ]]; then
+        echo "Health probes failed; returning control to recovery" >&2
+        exit 1
+    fi
+}
+
+check_abort
 checksum=$(sha256sum "$binary" | cut -d ' ' -f1)
 old_boot=$(boot_id || true)
 old_workers=$(workers)
@@ -38,6 +47,7 @@ if ! python3 -B "$here/runtime.py" "$wanted" <<<"$version"; then
     docker exec -u 0 "$container" rm /app/sub2api.new
     exit 1
 fi
+check_abort
 docker exec -u 0 "$container" sh -ec 'cp -p /app/sub2api "$1" && touch "$1" && mv /app/sub2api.new /app/sub2api' sh "$previous"
 
 docker kill -s HUP "$container" >/dev/null
@@ -45,6 +55,7 @@ docker kill -s HUP "$container" >/dev/null
 # Leave the installed file under transaction control even after timeout.
 deadline=$((SECONDS + 960))
 while (( SECONDS < deadline )); do
+    check_abort
     pid=$(workers)
     if [[ $pid =~ ^[0-9]+$ ]] && ! grep -Fxq "$pid" <<<"$old_workers" &&
         boot=$(boot_id) && [[ -n $boot && $boot != "$old_boot" ]] &&

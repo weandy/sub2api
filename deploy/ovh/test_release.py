@@ -216,7 +216,7 @@ class ReleaseTests(unittest.TestCase):
                 (backup / "sub2api").write_bytes(previous.encode())
                 (backup / "docker-compose.yml").write_text(rel.TAG + previous)
 
-    def switch(self, binary, sha, lock):
+    def switch(self, binary, sha, lock, abort=None):
         self.disk = rel.digest(binary)
         self.workers = [self.disk]
 
@@ -301,7 +301,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(self.journal.exists())
 
     def test_failure_during_swap_and_restore(self):
-        def fail(binary, sha, lock):
+        def fail(binary, sha, lock, abort=None):
             if sha == B:
                 self.switch(binary, sha, lock)
             raise OSError
@@ -315,7 +315,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.disk, rel.manifest(A)["binary"])
 
     def test_external_compose_edit(self):
-        def race(binary, sha, lock):
+        def race(binary, sha, lock, abort=None):
             self.switch(binary, sha, lock)
             self.compose.write_text(rel.TAG + C)
 
@@ -421,6 +421,126 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             rel.cleanup()
         self.assertFalse(self.removed)
+
+    def test_gc_after_two_rollbacks_and_new_branch(self):
+        self.history()
+        rel.cleanup()
+        pub.promote(D, True, None)
+        rel.cleanup()
+        pub.promote(C, True, None)
+        rel.cleanup()
+        self.make("eeeeeeeee", B)
+        pub.promote("eeeeeeeee", False, None)
+        rel.cleanup()
+        self.assertTrue((self.managed / B / "sub2api").exists())
+        (self.managed / A / "retired").unlink()
+        with self.assertRaisesRegex(RuntimeError, "Broken rollback chain"):
+            rel.cleanup()
+
+    def test_requalify_unpublished_after_baseline_change(self):
+        self.make(C, A)
+        folder = self.managed / C
+        stale = rel.manifest(C)
+        pub.prepare_backup(folder, rel.manifest(A), (rel.TAG + A).encode())
+        (folder / "rolled-back").touch()
+        pub.promote(B, False, None)
+
+        def git(*args):
+            if args[0] != "git":
+                return self.run_command(*args)
+            if "rev-parse" in args:
+                return C + "0" * 31
+            self.assertEqual(args[-2], B)
+            return ""
+
+        report = self.managed / (C + ".qa.log")
+        with (
+            patch.object(rel, "run", side_effect=git),
+            patch.object(rel, "run_qa", return_value=report),
+        ):
+            report.write_text("QA FAILED")
+            with self.assertRaises(RuntimeError):
+                rel.stage(C, self.managed, False)
+            self.assertEqual(rel.manifest(C), stale)
+            rel.check_qa(folder, stale)
+            report.write_text((folder / "qa.log").read_text())
+            rel.stage(C, self.managed, False)
+            self.assertEqual(rel.manifest(C)["previous"], B)
+            self.assertFalse((folder / "rollback").exists())
+            pub.promote(C, False, None)
+            pub.promote(C, True, None)
+            self.assertEqual(rel.current(), B)
+            with self.assertRaises(RuntimeError):
+                rel.requalify(folder, rel.manifest(C), A, ())
+
+    def test_divergent_candidate_refused_before_qa(self):
+        self.make(C, A)
+        pub.promote(B, False, None)
+
+        def git(*args):
+            if "merge-base" in args:
+                raise pub.sp.CalledProcessError(1, "git")
+            if "rev-parse" in args:
+                return C + "0" * 31
+            return self.run_command(*args)
+
+        with (
+            patch.object(rel, "run", side_effect=git),
+            patch.object(rel, "run_qa") as qa,
+        ):
+            with self.assertRaises(pub.sp.CalledProcessError):
+                rel.stage(C, self.managed, False)
+            qa.assert_not_called()
+        self.assertEqual(rel.manifest(C)["previous"], A)
+
+    def test_stopped_container_recovers_after_failed_recreation(self):
+        pub.promote(B, False, None)
+
+        def docker(*args):
+            if args[:2] == ("docker", "ps"):
+                return "id"
+            if args[:2] == ("docker", "inspect"):
+                return "restarting"
+            return self.run_command(*args)
+
+        def offline(*args):
+            raise pub.sp.CalledProcessError(1, "docker exec")
+
+        def rebuild(old, before, lock):
+            self.assertEqual(rel.current(), A)
+            self.activate(A)
+
+        with (
+            patch.object(pub, "run", side_effect=docker),
+            patch.object(pub, "installed", side_effect=offline),
+        ):
+            with patch.object(pub, "recreate", side_effect=OSError):
+                with self.assertRaises(OSError):
+                    pub.promote(B, True, None)
+            self.assertTrue(self.journal.exists())
+            self.assertEqual(rel.current(), A)
+            with patch.object(pub, "recreate", side_effect=rebuild):
+                pub.recover(None)
+        self.assertFalse(self.journal.exists())
+        self.assertEqual(rel.current(), A)
+
+    def test_probe_failure_stops_swap_before_recovery(self):
+        def blocked(binary, sha, lock, abort=None):
+            if sha == A:
+                return self.switch(binary, sha, lock)
+            self.switch(binary, sha, lock)
+            end = time.monotonic() + 3
+            while not abort.exists() and time.monotonic() < end:
+                time.sleep(0.02)
+            self.assertTrue(abort.exists())
+            raise pub.sp.CalledProcessError(1, "swap")
+
+        self.swap.side_effect = blocked
+        with patch.object(pub, "boot_id", side_effect=[None, None, None, "healthy"]):
+            with self.assertRaises(pub.sp.CalledProcessError):
+                pub.promote(B, False, None)
+        self.assertEqual(rel.current(), A)
+        self.assertFalse(self.journal.exists())
 
     def test_gc_with_unexpected_workers(self):
         self.history()

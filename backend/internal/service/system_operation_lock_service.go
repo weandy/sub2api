@@ -35,6 +35,12 @@ func (l *SystemOperationLock) OperationID() string {
 	return l.operationID
 }
 
+// A takeover gets a fresh row ID even when an idempotent retry reuses the
+// operation ID. A delayed renewal or release can only affect its own row ID.
+type systemLockReclaimer interface {
+	ReclaimSystemOperationLock(ctx context.Context, oldID int64, status string, now time.Time, next *IdempotencyRecord) (bool, error)
+}
+
 type SystemOperationLockService struct {
 	repo IdempotencyRepository
 
@@ -102,14 +108,11 @@ func (s *SystemOperationLockService) Acquire(ctx context.Context, operationID st
 		if existing.Status == IdempotencyStatusProcessing && existing.LockedUntil != nil && existing.LockedUntil.After(now) {
 			return nil, s.busyError(existing.RequestFingerprint, existing.LockedUntil, now)
 		}
-		reclaimed, reclaimErr := s.repo.TryReclaim(
-			ctx,
-			existing.ID,
-			existing.Status,
-			now,
-			lockedUntil,
-			expiresAt,
-		)
+		repo, ok := s.repo.(systemLockReclaimer)
+		if !ok {
+			return nil, ErrIdempotencyStoreUnavail
+		}
+		reclaimed, reclaimErr := repo.ReclaimSystemOperationLock(ctx, existing.ID, existing.Status, now, record)
 		if reclaimErr != nil {
 			return nil, ErrIdempotencyStoreUnavail.WithCause(reclaimErr)
 		}
@@ -120,7 +123,9 @@ func (s *SystemOperationLockService) Acquire(ctx context.Context, operationID st
 			}
 			return nil, ErrSystemOperationBusy
 		}
-		record.ID = existing.ID
+		if record.ID == existing.ID {
+			return nil, ErrIdempotencyStoreUnavail
+		}
 	}
 
 	if record.ID == 0 {

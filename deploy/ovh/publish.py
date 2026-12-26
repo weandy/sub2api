@@ -48,13 +48,15 @@ def setcompose(content, expected, sha):
     )
 
 
-def swap(binary, sha, lock):
+def swap(binary, sha, lock, abort=None):
     # A parent killed during the swap must not release the lock under the shell.
     sp.run(
         ["bash", DEPLOY / "swap.sh", "sub2api", binary, sha, "8080"],
         check=True,
         pass_fds=(lock.fileno(),),
-        env=dict(os.environ, OVH_LOCK_FD=str(lock.fileno())),
+        env=dict(
+            os.environ, OVH_LOCK_FD=str(lock.fileno()), OVH_ABORT=str(abort or "")
+        ),
     )
 
 
@@ -122,24 +124,112 @@ def recover(lock):
     restore(folder, staged, old, before, after, lock)
 
 
+def rollback_binary(old, staged):
+    try:
+        checksum = installed()
+    except sp.CalledProcessError:
+        # docker exec cannot inspect a stopped or restarting container.
+        # A daemon error or a different project must not trigger replacement.
+        if not run("docker", "ps", "-aq", "--filter", "name=^/sub2api$"):
+            return None
+        state = run("docker", "inspect", "-f", "{{.State.Status}}", "sub2api")
+        require(
+            state in ("exited", "dead", "restarting", "created"),
+            "Cannot verify running container",
+        )
+        return None
+    require(
+        checksum in (old["binary"], staged["binary"]), "Unexpected installed binary"
+    )
+    return checksum
+
+
+def recreate(old, before, lock):
+    # Use only the preverified local image. Compose's service selection and
+    # --no-deps keep PostgreSQL and Redis running throughout recovery.
+    config = json.loads(
+        run("docker", "compose", "-f", COMPOSE, "config", "--format", "json")
+    )
+    app = config["services"]["sub2api"]
+    require(
+        app["container_name"] == "sub2api"
+        and current() == old["sha"]
+        and COMPOSE.read_bytes() == before,
+        "Recovery configuration changed",
+    )
+    if run("docker", "ps", "-aq", "--filter", "name=^/sub2api$"):
+        identity = run(
+            "docker",
+            "inspect",
+            "-f",
+            '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}}',
+            "sub2api",
+        )
+        require(
+            identity == config["name"] + " sub2api", "Unexpected recovery container"
+        )
+    verify_artifact(old)
+    guard.verify_owner(os.environ["OVH_OPERATION"])
+    sp.run(
+        [
+            "docker",
+            "compose",
+            "-f",
+            COMPOSE,
+            "up",
+            "-d",
+            "--no-deps",
+            "--force-recreate",
+            "--no-build",
+            "--pull",
+            "never",
+            "--wait",
+            "--wait-timeout",
+            "300",
+            "sub2api",
+        ],
+        pass_fds=(lock.fileno(),),
+        check=True,
+    )
+    require(
+        run("docker", "inspect", "-f", "{{.Image}}", "sub2api") == old["image"],
+        "Unexpected restored image",
+    )
+
+
 def restore(folder, staged, old, before, after, lock):
     verify_artifact(old)
     prior = folder / "rollback/sub2api"
     observed = COMPOSE.read_bytes()
     require(
-        digest(prior) == old["binary"]
-        and observed in (before, after)
-        and installed() in (old["binary"], staged["binary"]),
+        digest(prior) == old["binary"] and observed in (before, after),
         "Rollback baseline mismatch; transaction retained",
     )
+    checksum = rollback_binary(old, staged)
     setcompose(before, observed, old["sha"])
-    runtime.sync_resources(old)
-    # A still-draining old worker or a late READY must never certify recovery.
-    if installed() != old["binary"] or not serving(old["binary"]):
-        swap(prior, old["sha"], lock)
+    if checksum is None or unhealthy():
+        recreate(old, before, lock)
+    else:
+        try:
+            runtime.sync_resources(old)
+            if installed() != old["binary"] or not serving(old["binary"]):
+                swap(prior, old["sha"], lock)
+        except sp.CalledProcessError:
+            if rollback_binary(old, staged) is not None and not unhealthy():
+                raise
+            recreate(old, before, lock)
     verify_live(old, before)
     finish(folder, "rolled-back")
     print("Restored", old["sha"])
+
+
+def unhealthy():
+    for attempt in range(3):
+        if boot_id():
+            return False
+        if attempt < 2:
+            time.sleep(0.2)
+    return True
 
 
 def probes_ok(checks):
@@ -175,9 +265,10 @@ def promote(sha, manual, lock):
         require(
             COMPOSE.read_bytes() in (before, after)
             and digest(folder / "rollback/sub2api") == old["binary"]
-            and installed() in (old["binary"], staged["binary"]),
+            and (folder / "live").is_file(),
             "Wrong rollback target",
         )
+        rollback_binary(old, staged)
         begin(record, "rollback")
         restore(folder, staged, old, before, after, lock)
         return
@@ -185,34 +276,42 @@ def promote(sha, manual, lock):
     checks = []
     stop = threading.Event()
 
-    def monitor():
+    def monitor(abort):
         while not stop.is_set():
             checks.append(bool(boot_id()))
+            if not probes_ok(checks[-3:]):
+                abort.touch()
+                return
             stop.wait(0.2)
 
-    worker = threading.Thread(target=monitor, daemon=True)
-    worker.start()
-    try:
-        begin(record, "publish")
+    with tempfile.TemporaryDirectory(prefix="ovh-probe-") as tmp:
+        abort = Path(tmp) / "abort"
+        worker = threading.Thread(target=monitor, args=(abort,), daemon=True)
+        worker.start()
         try:
-            setcompose(after, before, sha)
-            runtime.sync_resources(staged)
-            swap(folder / "sub2api", sha, lock)
-            verify_artifact(old)
-            require(manifest(old["sha"]) == old, "Rollback metadata changed")
-            verify_live(staged, after)
+            begin(record, "publish")
+            try:
+                setcompose(after, before, sha)
+                runtime.sync_resources(staged)
+                require(not abort.exists(), "Three consecutive health probes failed")
+                swap(folder / "sub2api", sha, lock, abort)
+                verify_artifact(old)
+                require(manifest(old["sha"]) == old, "Rollback metadata changed")
+                verify_live(staged, after)
+                stop.set()
+                worker.join()
+                require(probes_ok(checks), "Three consecutive health probes failed")
+            except BaseException:
+                stop.set()
+                worker.join()
+                recover(lock)
+                raise
+            finish(folder, "live")
+            print("Published", sha)
+        finally:
             stop.set()
             worker.join()
-            require(probes_ok(checks), "Three consecutive health probes failed")
-        except BaseException:
-            recover(lock)
-            raise
-        finish(folder, "live")
-        print("Published", sha)
-    finally:
-        stop.set()
-        worker.join()
-        print("probes", len(checks), "unsuccessful", checks.count(False))
+            print("probes", len(checks), "unsuccessful", checks.count(False))
 
 
 if __name__ == "__main__":

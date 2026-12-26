@@ -120,7 +120,8 @@ def manifest(sha, folder=None):
 
 
 def check_qa(folder, data):
-    log = folder / "qa.log"
+    log = folder / ("qa-recheck.log" if data.get("recheck") else "qa.log")
+    require(not log.is_symlink(), "Invalid QA path")
     lines = log.read_text().splitlines()
     require(
         lines[-3:]
@@ -134,7 +135,7 @@ def check_qa(folder, data):
 
 
 def qa_record(log, data):
-    return dict(
+    record = dict(
         status="passed",
         sha=data["sha"],
         binary=data["binary"],
@@ -142,6 +143,9 @@ def qa_record(log, data):
         resources=data.get("resources"),
         log_sha256=digest(log),
     )
+    if "recheck" in data:
+        record["previous"] = data["previous"]
+    return record
 
 
 def verify_artifact(data):
@@ -301,6 +305,77 @@ def isolate_legacy_orphan(target, data, current_sha, adopt, source):
     sync_dir(MANAGED)
 
 
+def run_qa(sha, tag, inherited):
+    report = MANAGED / (sha + ".qa.log")
+    with report.open("w") as log:
+        sp.run(
+            ["python3", "-B", HERE / "qa.py", tag],
+            stdout=log,
+            pass_fds=inherited,
+            stderr=sp.STDOUT,
+            check=True,
+        )
+    return report
+
+
+def requalify(folder, data, old, inherited):
+    # Only reuse the exact immutable build. A divergent branch must merge
+    # production first, even if its previous QA run passed.
+    sha = data["sha"]
+    require(
+        sha != old
+        and retention.unpublished(folder)
+        and not (folder / "expiring").exists()
+        and not (folder / "expired-candidate").exists()
+        and digest(folder / "sub2api") == data["binary"],
+        "Cannot rebase published, retiring or invalid release",
+    )
+    check_qa(folder, data)
+    git = ("git", "--git-dir", DEPLOY / "release.git")
+    commit = run(*git, "rev-parse", "--verify", "refs/heads/build-" + sha)
+    require(commit.startswith(sha), "Candidate Git reference changed")
+    run(*git, "merge-base", "--is-ancestor", old, commit)
+    tag = TAG + sha
+    if folder.name == ".staged-" + sha and not run("docker", "image", "ls", "-q", tag):
+        tag = "sub2api:ovh-check-" + sha
+    require(
+        image(tag)["Id"] == data["image"] and image_hash(data["image"]) == data["binary"],
+        "Candidate image mismatch",
+    )
+    resources = runtime.image_files(data["image"])[1]
+    require(
+        data.get("resources", resources) == resources, "Candidate resources changed"
+    )
+    require(not (folder / "rollback").is_symlink(), "Invalid candidate backup")
+    report = run_qa(sha, tag, inherited)
+    require(
+        current() == old
+        and image(tag)["Id"] == data["image"]
+        and manifest(sha, folder) == data,
+        "Candidate or production changed during QA",
+    )
+    # Alternate log slots. Until the manifest rename, the previous QA proof
+    # remains valid even if power is lost while writing the new evidence.
+    updated = dict(
+        data, previous=old, resources=resources, recheck=not data.get("recheck")
+    )
+    log = folder / ("qa-recheck.log" if updated["recheck"] else "qa.log")
+    atomic_write(log, report.read_bytes())
+    updated["qa"] = qa_record(log, updated)
+    check_qa(folder, updated)
+    backup = folder / "rollback"
+    if backup.exists():
+        # A never-live candidate can have a backup from an aborted publish.
+        # The next publish must take a fresh copy of the new baseline.
+        with tempfile.TemporaryDirectory(dir=MANAGED) as tmp:
+            backup.rename(Path(tmp) / "rollback")
+            sync_dir(folder)
+    (folder / "rolled-back").unlink(missing_ok=True)
+    atomic_write(folder / "manifest.json", json.dumps(updated).encode())
+    report.unlink()
+    print("Requalified", sha, "against", old)
+
+
 def stage(sha, source, adopt, lock=None):
     inherited = (lock.fileno(),) if lock else ()
     old = current()
@@ -310,6 +385,9 @@ def stage(sha, source, adopt, lock=None):
     candidate = "sub2api:ovh-check-" + sha
     if pending.exists():
         require(not target.exists(), "Conflicting release directories")
+        data = manifest(sha, pending)
+        if not adopt and data["previous"] != old:
+            requalify(pending, data, old, inherited)
         finish_stage(pending, sha, adopt)
         if (
             run("docker", "image", "ls", "-q", candidate)
@@ -338,6 +416,9 @@ def stage(sha, source, adopt, lock=None):
             and not (target / "expiring").exists(),
             "Invalid existing release",
         )
+        if not adopt and data["previous"] != old:
+            requalify(target, data, old, inherited)
+            return
         if (adopt and image(tag)["Id"] != data["image"]) or (
             not adopt and not run("docker", "image", "ls", "-q", tag)
         ):
@@ -407,15 +488,7 @@ def stage(sha, source, adopt, lock=None):
                     and original["RootFS"]["Layers"][: len(layers) - 1] == layers[:-1],
                     "Runtime configuration changed",
                 )
-            report = MANAGED / (sha + ".qa.log")
-            with report.open("w") as log:
-                sp.run(
-                    ["python3", "-B", HERE / "qa.py", candidate],
-                    stdout=log,
-                    pass_fds=inherited,
-                    stderr=sp.STDOUT,
-                    check=True,
-                )
+            report = run_qa(sha, candidate, inherited)
             shutil.copyfile(report, result / "qa.log")
             require(current() == old, "Production changed during QA")
             metadata = dict(
@@ -474,6 +547,18 @@ def protect_chain(data):
         backup = MANAGED / sha / "rollback"
         require(digest(backup / "sub2api") == data["binary"], "Invalid rollback copy")
         rollback_compose(backup, old)
+        parent = MANAGED / old
+        if (parent / "retired").is_file():
+            # After a rollback the oldest retained parent can be fewer than
+            # two steps away. Missing metadata alone is never a boundary.
+            require(
+                not (parent / "live").exists()
+                and not (parent / "expired-candidate").exists()
+                and not (parent / "retired").is_symlink()
+                and not (parent / "sub2api").exists(),
+                "Invalid retired rollback boundary",
+            )
+            break
     return keep
 
 

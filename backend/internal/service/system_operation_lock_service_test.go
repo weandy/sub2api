@@ -182,6 +182,10 @@ func (s *systemLockRepoStub) GetByScopeAndKeyHash(context.Context, string, strin
 	return cloneRecord(s.existing), nil
 }
 
+func (s *systemLockRepoStub) ReclaimSystemOperationLock(context.Context, int64, string, time.Time, *IdempotencyRecord) (bool, error) {
+	return s.reclaimOK, s.reclaimErr
+}
+
 func (s *systemLockRepoStub) TryReclaim(context.Context, int64, string, time.Time, time.Time, time.Time) (bool, error) {
 	if s.reclaimErr != nil {
 		return false, s.reclaimErr
@@ -302,4 +306,39 @@ func TestSystemOperationLockService_ReleaseBranchesAndOperationID(t *testing.T) 
 
 	err = svc.busyError("", nil, time.Now())
 	require.Equal(t, infraerrors.Code(ErrSystemOperationBusy), infraerrors.Code(err))
+}
+
+func TestSystemOperationLockService_TakeoverFencesStaleOwner(t *testing.T) {
+	ctx := context.Background()
+	for _, op := range []string{"next", "repeat"} {
+		repo := newInMemoryIdempotencyRepo()
+		svc := NewSystemOperationLockService(repo, IdempotencyConfig{})
+		first, err := svc.Acquire(ctx, "repeat")
+		require.NoError(t, err)
+		require.NoError(t, svc.Release(ctx, first, true, ""))
+		next, err := svc.Acquire(ctx, op)
+		require.NoError(t, err)
+		require.NotEqual(t, first.recordID, next.recordID)
+		_ = svc.Release(ctx, first, false, "late") // A stale ID must leave the new lease intact.
+		ok, err := repo.ExtendProcessingLock(ctx, next.recordID, op, time.Now().Add(time.Minute), time.Now().Add(time.Hour))
+		require.NoError(t, err)
+		require.True(t, ok)
+		_, err = svc.Acquire(ctx, "another")
+		require.Error(t, err)
+		require.NoError(t, svc.Release(ctx, next, true, ""))
+	}
+}
+
+func (r *inMemoryIdempotencyRepo) ReclaimSystemOperationLock(_ context.Context, id int64, status string, now time.Time, next *IdempotencyRecord) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := r.key(next.Scope, next.IdempotencyKeyHash)
+	old := r.data[key]
+	if old == nil || old.ID != id || old.Status != status || (old.LockedUntil != nil && old.LockedUntil.After(now)) {
+		return false, nil
+	}
+	next.ID = r.nextID
+	r.nextID++
+	r.data[key] = cloneRecord(next)
+	return true, nil
 }

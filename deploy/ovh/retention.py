@@ -30,6 +30,7 @@ def unpublished(folder):
         "manifest.json",
         "sub2api",
         "qa.log",
+        "qa-recheck.log",
         "expiring",
         "expired-candidate",
     } and ({"manifest.json", "sub2api", "qa.log"} <= names or "expiring" in names)
@@ -89,11 +90,11 @@ def clean_extras(managed, live, dry_run, run, image):
             and (path / "retired").is_file()
             and stale(path / "retired", 30)
         ):
-            report = path / "qa.log"
-            if report.is_file() and not report.is_symlink():
-                print("Archived QA log", path.name)
-                if not dry_run:
-                    report.unlink()
+            for report in (path / "qa.log", path / "qa-recheck.log"):
+                if report.is_file() and not report.is_symlink():
+                    print("Archived QA log", path.name)
+                    if not dry_run:
+                        report.unlink()
     # Only drop redundant build refs reachable from a retained live commit.
     if seed.is_dir():
         for line in run(

@@ -137,6 +137,27 @@ func (r *idempotencyRepository) TryReclaim(
 	return affected > 0, nil
 }
 
+// Rotate the BIGSERIAL ID and fingerprint atomically. Existing completion
+// statements use the ID, so an old owner cannot release a subsequent lease.
+func (r *idempotencyRepository) ReclaimSystemOperationLock(ctx context.Context, oldID int64, status string, now time.Time, next *service.IdempotencyRecord) (bool, error) {
+	const query = `
+		UPDATE idempotency_records
+		SET id = DEFAULT, request_fingerprint = $1, status = $2,
+			locked_until = $3, expires_at = $4, updated_at = NOW(),
+			response_status = NULL, response_body = NULL, error_reason = NULL
+		WHERE id = $5 AND scope = $6 AND idempotency_key_hash = $7
+			AND status = $8 AND (locked_until IS NULL OR locked_until <= $9)
+		RETURNING id`
+	err := scanSingleRow(ctx, r.sql, query, []any{
+		next.RequestFingerprint, service.IdempotencyStatusProcessing, next.LockedUntil,
+		next.ExpiresAt, oldID, next.Scope, next.IdempotencyKeyHash, status, now,
+	}, &next.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func (r *idempotencyRepository) ExtendProcessingLock(
 	ctx context.Context,
 	id int64,
