@@ -66,7 +66,15 @@ class ReleaseTests(unittest.TestCase):
     def run_command(self, *args):
         if args[:2] == ("docker", "compose"):
             return json.dumps(
-                {"services": {"sub2api": {"image": self.compose.read_text()}}}
+                {
+                    "services": {
+                        "sub2api": {
+                            "image": Path(args[args.index("-f") + 1])
+                            .read_text()
+                            .splitlines()[0]
+                        }
+                    }
+                }
             )
         if args[:2] == ("docker", "cp"):
             Path(args[-1]).write_bytes(
@@ -221,6 +229,38 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             rel.cleanup()
         self.assertFalse(self.removed)
+
+    def test_commented_backup_tag_is_not_a_rollback(self):
+        self.history()
+        config = self.managed / D / "rollback/docker-compose.yml"
+        config.write_text(rel.TAG + A + "\n# " + rel.TAG + C)
+        with self.assertRaises(RuntimeError):
+            rel.cleanup()
+        self.assertFalse(self.removed)
+        with self.assertRaises(RuntimeError):
+            pub.promote(D, True, None)
+        self.assertFalse(self.journal.exists())
+
+    def test_retry_legacy_adoption(self):
+        source = self.managed / "original"
+        source.write_bytes(A.encode())
+        legacy = "sha256:" + "4" * 64
+        self.tags[rel.TAG + A] = legacy
+        self.tags["sub2api:legacy-" + A] = legacy
+        self.hashes[legacy] = self.disk
+        data = rel.manifest(A)
+        # Stop at the fresh-build preflight, before invoking any Docker command.
+        with patch.object(rel, "image", wraps=rel.image) as inspect:
+            with self.assertRaises(KeyError):
+                rel.stage(A, source, True)
+            inspect.assert_called_with(rel.BASE)
+        pending = self.managed / (".staged-" + A)
+        (self.managed / (".untagged-" + A)).rename(pending)
+        data["original"] = legacy
+        (pending / "manifest.json").write_text(json.dumps(data))
+        rel.stage(A, source, True)
+        self.assertEqual(self.tags[rel.TAG + A], data["image"])
+        self.assertEqual(self.tags["sub2api:legacy-" + A], legacy)
 
     def test_missing_second_rollback_image(self):
         self.history()

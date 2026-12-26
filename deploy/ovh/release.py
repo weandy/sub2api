@@ -43,12 +43,34 @@ def image(tag):
     return json.loads(run("docker", "image", "inspect", tag))[0]
 
 
-def current():
-    rendered = run("docker", "compose", "-f", COMPOSE, "config", "--format", "json")
+def current(config=None):
+    rendered = run(
+        "docker",
+        "compose",
+        "--project-directory",
+        COMPOSE.parent,
+        "-f",
+        config or COMPOSE,
+        "config",
+        "--format",
+        "json",
+    )
     tag = json.loads(rendered)["services"]["sub2api"]["image"]
     sha = tag.removeprefix(TAG)
     require(tag.startswith(TAG) and SHA.fullmatch(sha), "Unexpected sub2api image")
     return sha
+
+
+def rollback_compose(backup, old):
+    config = backup / "docker-compose.yml"
+    before = config.read_bytes()
+    require(
+        before.count((TAG + old).encode()) == 1
+        and current(config) == old
+        and config.read_bytes() == before,
+        "Invalid rollback Compose mapping",
+    )
+    return before
 
 
 def sync_dir(path):
@@ -209,12 +231,26 @@ def finish_stage(pending, sha, adopt):
     sync_dir(MANAGED)
 
 
-def isolate_legacy_orphan(target, data, current_sha):
+def isolate_legacy_orphan(target, data, current_sha, adopt, source):
     # Older releases could have been renamed into place before tagging.
+    files = {"manifest.json", "qa.log", "sub2api"}
+    sha = data["sha"]
+    if adopt:
+        # The old installer restored the original tag and left a live marker
+        # even when tagging failed. Rebuild and QA against that exact baseline.
+        files.add("live")
+        original = image("sub2api:legacy-" + sha)["Id"]
+        require(
+            "original" not in data
+            and image(TAG + sha)["Id"] == original
+            and digest(source) == data["binary"] == installed() == image_hash(original)
+            and serving(data["binary"]),
+            "Unknown legacy adoption state",
+        )
     require(
         data["previous"] == current_sha
-        and data["sha"] != current_sha
-        and {p.name for p in target.iterdir()} == {"manifest.json", "qa.log", "sub2api"}
+        and (sha == current_sha) == adopt
+        and {p.name for p in target.iterdir()} == files
         and digest(target / "sub2api") == data["binary"]
         and "QA PASSED" in (target / "qa.log").read_text().splitlines(),
         "Cannot rebuild an unrecognized or published release",
@@ -245,8 +281,12 @@ def stage(sha, source, adopt):
             (data["previous"] == sha) == adopt and not (target / "retired").exists(),
             "Invalid existing release",
         )
-        if not adopt and not run("docker", "image", "ls", "-q", tag):
-            isolate_legacy_orphan(target, data, old)
+        if (adopt and image(tag)["Id"] != data["image"]) or (
+            not adopt and not run("docker", "image", "ls", "-q", tag)
+        ):
+            source = source.resolve(strict=True)
+            require(not source.is_relative_to(target), "Use a separate build input")
+            isolate_legacy_orphan(target, data, old, adopt, source)
         else:
             verify_artifact(data)
             print("Already verified", sha)
@@ -374,12 +414,8 @@ def protect_chain(data):
             break
         data = manifest(old)
         backup = MANAGED / sha / "rollback"
-        require(
-            digest(backup / "sub2api") == data["binary"]
-            and (backup / "docker-compose.yml").read_bytes().count((TAG + old).encode())
-            == 1,
-            "Invalid rollback copy",
-        )
+        require(digest(backup / "sub2api") == data["binary"], "Invalid rollback copy")
+        rollback_compose(backup, old)
     return keep
 
 

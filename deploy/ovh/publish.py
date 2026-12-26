@@ -26,6 +26,7 @@ from release import (
     installed,
     manifest,
     require,
+    rollback_compose,
     run,
     serving,
     sync_dir,
@@ -75,9 +76,8 @@ def prepare_backup(folder, old, before):
 
 
 def baseline(folder, staged, old):
-    before = (folder / "rollback/docker-compose.yml").read_bytes()
+    before = rollback_compose(folder / "rollback", old["sha"])
     tag = (TAG + old["sha"]).encode()
-    require(before.count(tag) == 1, "Compose baseline mismatch")
     return before, before.replace(tag, (TAG + staged["sha"]).encode())
 
 

@@ -20,6 +20,7 @@ workers() {
         awk '$2==1 && $3=="sub2api" {print $1}'
 }
 
+checksum=$(sha256sum "$binary" | cut -d ' ' -f1)
 old_boot=$(boot_id || true)
 old_workers=$(workers)
 docker exec "$container" test ! -e "$previous"
@@ -38,8 +39,10 @@ docker kill -s HUP "$container" >/dev/null
 deadline=$((SECONDS + 960))
 while (( SECONDS < deadline )); do
     pid=$(workers)
-    if [[ $pid =~ ^[0-9]+$ && $pid != "$old_workers" ]] &&
-        boot=$(boot_id) && [[ -n $boot && $boot != "$old_boot" && $(workers) == "$pid" ]]; then
+    if [[ $pid =~ ^[0-9]+$ ]] && ! grep -Fxq "$pid" <<<"$old_workers" &&
+        boot=$(boot_id) && [[ -n $boot && $boot != "$old_boot" ]] &&
+        actual=$(docker exec -u sub2api "$container" sha256sum "/proc/$pid/exe" /app/sub2api) &&
+        [[ $actual == "$checksum  /proc/$pid/exe"$'\n'"$checksum  /app/sub2api" && $(workers) == "$pid" ]]; then
         echo "Worker $pid is healthy. Rollback copy $previous"
         docker exec -u 0 "$container" sh -ec '
             ls -1t /app/sub2api.prev-* | grep -E "^/app/sub2api[.]prev-[0-9]{10}(-[0-9a-f-]{36})?$" |
