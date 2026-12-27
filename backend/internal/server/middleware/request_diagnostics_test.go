@@ -88,6 +88,52 @@ func TestRequestDiagnosticsScope(t *testing.T) {
 	}
 }
 
+func TestInferenceUploadTiming(t *testing.T) {
+	for _, tc := range []struct {
+		route, path        string
+		declared           int64
+		measured, complete bool
+	}{
+		{"/v1/chat/completions", "/v1/chat/completions", 2, true, true},
+		{"/v1/messages", "/v1/messages", -1, true, true},
+		{"/v1beta/models/*modelAction", "/v1beta/models/demo:generateContent", 3, true, false},
+		{"/v1/responses", "/v1/responses", 2, true, true},
+		{"/unrelated", "/unrelated", 2, false, false},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			router := gin.New()
+			router.Use(func(c *gin.Context) {
+				c.Next()
+				u, ok := c.Value(uploadTimingKey).(uploadTiming)
+				if ok != tc.measured || u.complete != tc.complete || (ok && u.bytes != 2) {
+					t.Fatalf("measurement %+v, present %v", u, ok)
+				}
+			}, RequestDiagnostics(false, 0, "192.0.2.1"), RequestBodyLimit(1024), RejectConflictingRequestFields())
+			router.POST(tc.route, func(c *gin.Context) {
+				body, err := httputil.ReadRequestBodyWithPrealloc(c.Request)
+				if err != nil || string(body) != "{}" {
+					t.Fatal("preread lost")
+				}
+			})
+			req := httptest.NewRequest("POST", tc.path, strings.NewReader("{}"))
+			req.ContentLength = tc.declared
+			req.RemoteAddr = "192.0.2.1:9000"
+			req.Header.Set(ingressHeader, strings.Repeat("a", 32))
+			router.ServeHTTP(httptest.NewRecorder(), req)
+		})
+	}
+	for _, u := range []uploadTiming{{bytes: 100, ms: 2}, {bytes: 100, complete: true}, {bytes: 100, ms: 2, complete: true}} {
+		fields := u.fields()
+		if u.complete && u.ms > 0 {
+			if len(fields) != 4 || fields[3].Integer != 50000 {
+				t.Fatalf("wrong throughput fields: %v", fields)
+			}
+		} else if len(fields) != 3 {
+			t.Fatal("rate for incomplete or unmeasurable upload")
+		}
+	}
+}
+
 func TestRequestDiagTrustedIngress(t *testing.T) {
 	id := strings.Repeat("f", 32)
 	trusted := netip.MustParseAddr("192.0.2.1")

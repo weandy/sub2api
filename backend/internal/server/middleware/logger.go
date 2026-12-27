@@ -70,6 +70,9 @@ func Logger() gin.HandlerFunc {
 		}
 		if ingress := c.GetString(ingressHeader); ingress != "" {
 			fields = append(fields, zap.String("access_ingress_id", ingress))
+			if timing, ok := c.Value(uploadTimingKey).(uploadTiming); ok {
+				fields = append(fields, timing.fields()...)
+			}
 		}
 		// Gin's route template contains placeholders instead of caller-supplied path segments.
 		if route := c.FullPath(); route != "" {

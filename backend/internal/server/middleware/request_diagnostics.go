@@ -49,7 +49,11 @@ func RequestDiagnostics(shape bool, largeRate float64, peer string) gin.HandlerF
 		switch c.FullPath() {
 		case "/v1/responses", "/responses", "/backend-api/codex/responses":
 		default:
-			c.Next()
+			if ingress != "" && c.Request.Body != nil && c.Request.Body != http.NoBody {
+				measureInferenceUpload(c)
+			} else {
+				c.Next()
+			}
 			return
 		}
 		if trusted.IsValid() {
@@ -79,6 +83,12 @@ func RequestDiagnostics(shape bool, largeRate float64, peer string) gin.HandlerF
 			}
 			finalAccount, _ := c.Request.Context().Value(ctxkey.AccountID).(int64)
 			report, keep := diag.FinishForAccount(status, ctx.Err() != nil, finalAccount)
+			if p := report.Progress; ingress != "" && p != nil {
+				c.Set(uploadTimingKey, uploadTiming{
+					bytes: p.ReceivedBytes, complete: p.Complete,
+					ms: report.Durations["body_read"],
+				})
+			}
 			if !finished {
 				keep = true
 			}

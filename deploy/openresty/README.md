@@ -2,6 +2,12 @@
 
 仅针对 POST 的 `/v1/responses`、`/responses` 和 `/backend-api/codex/responses`。入口数据覆盖三个路径。完整的分段计时针对 OpenAI HTTP 转发，SSE 事件覆盖原生 Responses 和透传。协议转换、插件接管、非流式请求及提前退出时，部分字段会缺失。WebSocket 升级和子路径在采集范围之外。
 
+## 推理接口上传窗口与实收速率
+
+OVH 两个站点在已有流式代理的 `location ^~ /` 内引入 `inference-upload.inc`，与设置诊断链接的 Responses 子规则并列。片段使用本机 8080 端口，依赖父级的转发头、`proxy_request_buffering off` 和 HTTP/1.1。Chat、Messages、Gemini 等匹配路径使用 512 KiB 请求体缓冲。独立的 `sub2api-perf.conf` 放在 HTTP 诊断配置之后，站点现有日志同层使用 `access_log /path/to/perf.log sub2api_perf buffer=64k flush=5s if=$s2_perf_enabled;`，沿用站点轮转和权限。
+
+启用下文的请求诊断和可信代理后，用 `perf.log.ingress_id` 与应用 `http.access.access_ingress_id` 一对一匹配，跳过缺失和重复。按 `endpoint`、`cdn`、`protocol`（回源协议）及 `tcp_rtt`（微秒）分组。Gemini 路径用 `:model` 占位。`upload_bytes` 是应用读到的解压前实体字节，`upload_ms` 从首次读取到 EOF 或最后一次读取。仅在 `upload_complete=true` 且字节和毫秒均为正时计算 `upload_Bps`（字节/秒）。该速率描述应用从代理收包的过程，代理预读会影响结果。未读包的拒绝请求可能缺失计时。排除 `automation=1` 的探针，分开统计应用状态与入口状态。
+
 ## 1. 入口统计
 
 将两个片段放在 OpenResty 可读的目录，例如 `/etc/openresty/sub2api/`。
