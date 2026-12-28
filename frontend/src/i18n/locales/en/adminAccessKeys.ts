@@ -98,6 +98,10 @@ export default {
       "label": "Use an OpenAI reset to restore quota",
       "category": "OpenAI"
     },
+    "claude_dresets_dread": {
+      "label": "Read remaining Claude resets (never uses one)",
+      "category": "Claude"
+    },
     "openai_dreferrals_dread": {
       "label": "Read OpenAI referral eligibility and remaining invitations",
       "category": "OpenAI"
@@ -298,6 +302,7 @@ export default {
       "label": "Read site-wide request timing and failure summaries",
       "category": "Monitoring"
     },
+    "ops_ddiagnostics_daccess_dusers": {"label": "Link accounts to full visitor IPs in access logs (requires individual log access)", "category": "Monitoring"},
     "ops_ddiagnostics_daccess_dread": {"label": "Read individual access logs and full visitor IPs (sensitive)", "category": "Monitoring"},
     "ops_ddiagnostics_dsources_dread": {"label": "View traffic origins and network quality (sensitive)", "category": "Monitoring"},
     "ops_ddiagnostics_dexits_dread": {"label": "View individual user network changes (sensitive)", "category": "Monitoring"},

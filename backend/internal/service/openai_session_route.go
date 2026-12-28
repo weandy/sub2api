@@ -84,6 +84,7 @@ type openAISessionRoute struct {
 	selecting bool // reuse the first binding read until the selection ends
 	read      bool
 
+	modelOnly       bool          // A different model cannot displace the shared session preference.
 	preserveBinding bool          // a request-local rejection must not move a shared preference
 	failed          map[int64]int // accounts that failed this request -> priority
 	skipped         map[int64]int // accounts skipped for a temporary reason -> priority
@@ -227,8 +228,12 @@ func (s *OpenAIGatewayService) dropGoneOpenAISessionBinding(ctx context.Context,
 	expired := account.AutoPauseOnExpired && account.ExpiresAt != nil && !time.Now().Before(*account.ExpiresAt)
 	if account.IsActive() && account.Schedulable && !expired &&
 		s.openAIAccountMatchesSchedulingGroup(account, groupID) &&
-		openAISchedulingPlatformMatchesAccount(ctx, account, platform) &&
-		openAISchedulingModelSupported(ctx, account, requestedModel, false) {
+		openAISchedulingPlatformMatchesAccount(ctx, account, platform) {
+		if !openAISchedulingModelSupported(ctx, account, requestedModel, false) {
+			route.mu.Lock()
+			route.modelOnly = true
+			route.mu.Unlock()
+		}
 		return false
 	}
 	if err := s.compareAndDeleteSessionAccountID(ctx, derefGroupID(groupID), route.bindingKey(), account.ID); err != nil {
@@ -325,7 +330,7 @@ func (s *OpenAIGatewayService) ConfirmOpenAISessionRoute(ctx context.Context, gr
 
 	route.mu.Lock()
 	defer route.mu.Unlock()
-	if _, stickyFailed := route.failed[route.sticky]; route.spillover && route.sticky > 0 && route.sticky != account.ID && !stickyFailed {
+	if _, stickyFailed := route.failed[route.sticky]; route.spillover && !route.modelOnly && route.sticky > 0 && route.sticky != account.ID && !stickyFailed {
 		return nil
 	}
 	var replaceable []int64
@@ -390,6 +395,9 @@ func (s *OpenAIGatewayService) ConfirmOpenAISessionRoute(ctx context.Context, gr
 		route.binding, route.current, route.sticky, route.inherited = account.ID, account.ID, account.ID, false
 		route.holdKnown = false
 		route.failed, route.skipped, route.spillover, route.returned = nil, nil, false, false
+	}
+	if route.modelOnly {
+		return err
 	}
 	return errors.Join(err, s.writeSessionAccountID(ctx, groupID, route.sessionHash, account.ID, ttl))
 }

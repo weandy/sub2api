@@ -302,6 +302,10 @@ func applyCodexAccountIdentityHeaders(headers http.Header, account *Account, api
 // Apply relay identity once, after protocol conversion, on a fresh outbound
 // body. Never mutate the original payload used for routing or failover.
 func prepareOpenAIRelayBody(c *gin.Context, account *Account, body []byte) ([]byte, error) {
+	body, compatErr := applyOpenAIAPIKeyCompatibility(account, body, IsOpenAIResponsesCompactPath(c))
+	if compatErr != nil {
+		return nil, compatErr
+	}
 	if !account.isOpenAIRelay() {
 		return body, nil
 	}

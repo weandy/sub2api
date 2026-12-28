@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	commandCodeSessionHeader      = "CommandCode-Session-Id"
 	openCodeSessionHeader         = "X-OpenCode-Session"
 	openCodeInboundBodyContextKey = "opencode_inbound_body"
 	openCodePreparedSessionKey    = "opencode_go_session_identity"
@@ -28,6 +29,7 @@ const (
 )
 
 var (
+	commandCodeSessionPattern       = regexp.MustCompile(`^[ -~]{1,256}$`)
 	openCodeUserAgentVersionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 
 	// openCodeUpstreamUserAgent 是发往官方 OpenCode 上游的规范 User-Agent。
@@ -193,6 +195,26 @@ func applyOpenCodeSessionHeader(c *gin.Context, account *Account, targetURL stri
 	if account == nil || account.Type != AccountTypeAPIKey || headers == nil {
 		return
 	}
+	// Command Code requires a printable ASCII session ID on inference requests.
+	// https://commandcode.ai/docs/provider#session-id
+	if isOfficialCommandCodeHost(targetURL) {
+		if override := existingSessionHeader(headers, commandCodeSessionHeader); commandCodeSessionPattern.MatchString(strings.TrimSpace(override)) {
+			return
+		}
+		var id string
+		if c != nil && c.Request != nil {
+			id = strings.TrimSpace(c.GetHeader(commandCodeSessionHeader))
+		}
+		if !commandCodeSessionPattern.MatchString(id) {
+			id = resolveOpenCodeSessionID(c, nil, false, append(openCodeInboundBodies(c), bodies...)...)
+		}
+		if !commandCodeSessionPattern.MatchString(id) {
+			id = uuid.NewString()
+		}
+		deleteOpenAIHeaderEqualFold(headers, commandCodeSessionHeader)
+		headers.Set(commandCodeSessionHeader, id)
+		return
+	}
 	if !shouldSendOpenCodeSessionHeader(account, targetURL) {
 		return
 	}
@@ -299,7 +321,7 @@ func resolveOpenCodeSessionID(c *gin.Context, headers http.Header, generate bool
 			return sessionID
 		}
 	}
-	if sessionID := sanitizeSessionID(existingOpenCodeSessionHeader(headers)); sessionID != "" {
+	if sessionID := sanitizeSessionID(existingSessionHeader(headers, openCodeSessionHeader)); sessionID != "" {
 		return sessionID
 	}
 	if generate {
@@ -351,12 +373,12 @@ func openCodeSessionHintBody(promptCacheKey string) []byte {
 	return []byte(`{"prompt_cache_key":` + string(encoded) + `}`)
 }
 
-func existingOpenCodeSessionHeader(headers http.Header) string {
+func existingSessionHeader(headers http.Header, name string) string {
 	if headers == nil {
 		return ""
 	}
 	for key, values := range headers {
-		if strings.EqualFold(key, openCodeSessionHeader) && len(values) > 0 {
+		if strings.EqualFold(key, name) && len(values) > 0 {
 			return values[0]
 		}
 	}

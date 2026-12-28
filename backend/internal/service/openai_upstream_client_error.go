@@ -60,11 +60,17 @@ func markOpenAIHistoryOwnerConflict(c *gin.Context) {
 	}
 }
 
+const openAIAdminFailureMessageKey = "openai_admin_failure_message"
+
 func PublicGatewayError(c *gin.Context, status int, body []byte) openAIPublicError {
 	if status == http.StatusConflict && c.GetBool(openAIClientHistoryConflictCode) {
 		return openAIPublicError{Type: openAIUpstreamClientErrorFallbackType, Code: openAIClientHistoryConflictCode, Message: openAIClientHistoryConflictMessage}
 	}
 	public := publicOpenAIError(body, status)
+	if message := c.GetString(openAIAdminFailureMessageKey); message != "" &&
+		(gjson.GetBytes(body, "response.error.message").String() == message || gjson.GetBytes(body, "error.message").String() == message) {
+		public.Message = message
+	}
 	if public.Code == "context_length_exceeded" && c.Request != nil && strings.Contains(c.Request.URL.Path, "/messages") {
 		public.Message = anthropicContextMessage
 	}
@@ -115,6 +121,14 @@ func publicOpenAIError(body []byte, status int) openAIPublicError {
 	}
 	out := openAIPublicError{Type: "invalid_request_error", Code: code, Param: param, Message: openAIUpstreamClientErrorFallbackMessage}
 	switch code {
+	case "request_filtered":
+		return openAIPublicError{Type: "invalid_request_error", Code: code, Message: "Request filtered by the upstream gateway"}
+	case OpenAIUpstreamStreamTruncatedCode:
+		return openAIPublicError{Type: "upstream_error", Code: code, Message: "Upstream response stream ended before completion"}
+	case OpenAIUpstreamHTTP2StreamErrorCode:
+		return openAIPublicError{Type: "upstream_error", Code: code, Message: "Upstream HTTP/2 stream failed"}
+	case OpenAIUpstreamStreamReadErrorCode:
+		return openAIPublicError{Type: "upstream_error", Code: code, Message: "Upstream response stream was interrupted"}
 	case "new_sensitive":
 		out.Code, out.Message = "content_policy_violation", openAIPolicyMessage
 	case "content_policy", "moderation_blocked", "content_policy_violation", "misalignment_policy_violation", "content_filter", "cyber_policy", "invalid_prompt":
@@ -228,6 +242,9 @@ func isOpenAIRelayOperational400(status int, body []byte) bool {
 	}
 	typ, code, param, message := openAIRelayErrorFields(body)
 	fields := typ + " " + code + " " + message
+	if code == "request_filtered" || strings.Contains(message, "request_filtered") || isOpenAIAccountBoundHistoryError(status, body) {
+		return false
+	}
 	if param != "" || openAIClientRejectionMarker.MatchString(fields) || isOpenAIContextWindowError(message, body) {
 		return false
 	}
@@ -240,11 +257,21 @@ func isOpenAIDeterministicClientError(statusCode int) bool {
 }
 
 func writeOpenAIContextLengthExceededError(c *gin.Context, statusCode int, _ string) {
+	if isOpenAISSEStreamCommitted(c) {
+		MarkResponseCommitted(c)
+		writeOpenAICompactSSERequestScopedFailureEvent(c, statusCode, "invalid_request_error", "context_length_exceeded", openAIContextMessage)
+		return
+	}
 	c.JSON(statusCode, gin.H{"error": openAIPublicError{Type: "invalid_request_error", Code: "context_length_exceeded", Message: openAIContextMessage}})
 }
 
 func writeOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte, _ string) {
 	public := publicOpenAIError(body, statusCode)
+	if isOpenAISSEStreamCommitted(c) {
+		MarkResponseCommitted(c)
+		writeOpenAICompactSSERequestScopedFailureEvent(c, openAIPublicErrorStatus(statusCode, public), public.Type, public.Code, public.Message)
+		return
+	}
 	c.JSON(openAIPublicErrorStatus(statusCode, public), gin.H{"error": public})
 }
 

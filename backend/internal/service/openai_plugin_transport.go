@@ -22,7 +22,15 @@ func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL 
 			return nil, err
 		}
 		request = request.WithContext(WithHTTPUpstreamRedirectsDisabled(request.Context()))
-		defer func() { s.observeOpenAIHTTPPurchase(purchase, resp, sendErr) }()
+		defer func() {
+			s.observeOpenAIHTTPPurchase(purchase, resp, sendErr)
+			if purchase.capture != nil {
+				purchase.capture.Execution = purchase.state
+			}
+		}()
+		if finish := purchase.captureHTTP(request); finish != nil {
+			defer func() { finish(resp, sendErr) }()
+		}
 	}
 	if isOpenCodeGoSubscription(account) {
 		var err error

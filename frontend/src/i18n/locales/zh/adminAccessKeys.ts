@@ -98,6 +98,10 @@ export default {
       "label": "消耗 OpenAI 重置次数恢复额度",
       "category": "OpenAI"
     },
+    "claude_dresets_dread": {
+      "label": "查询 Claude 剩余重置次数（不消耗）",
+      "category": "Claude"
+    },
     "openai_dreferrals_dread": {
       "label": "查询 OpenAI 邀请资格与次数",
       "category": "OpenAI"
@@ -298,6 +302,7 @@ export default {
       "label": "读取全站请求链路汇总与失败阶段",
       "category": "监控"
     },
+    "ops_ddiagnostics_daccess_dusers": {"label": "关联访问日志中的账号和完整访客 IP（需同时授权逐请求日志）", "category": "监控"},
     "ops_ddiagnostics_daccess_dread": {"label": "读取逐请求访问日志及完整访客 IP（敏感）", "category": "监控"},
     "ops_ddiagnostics_dsources_dread": {"label": "读取访问来源及网络质量（敏感）", "category": "监控"},
     "ops_ddiagnostics_dexits_dread": {"label": "查询指定用户的网络出口变化（敏感）", "category": "监控"},

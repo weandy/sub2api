@@ -97,7 +97,8 @@ func TestContentModerationLogInputAdminSessionOnly(t *testing.T) {
 	public, err := json.Marshal(repo.log)
 	require.NoError(t, err)
 	require.NotContains(t, string(public), repo.log.EncryptedInput)
-	require.NotContains(t, string(public), "example.org")
+	require.Contains(t, string(public), "example.org")
+	require.NotContains(t, string(public), "private-canary")
 
 	handler := NewContentModerationHandler(svc)
 	request := func(role, method, id string, status int) string {

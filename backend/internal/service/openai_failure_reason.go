@@ -110,7 +110,8 @@ func openAIRejectionReason(account *Account, status int, body []byte) GatewayFai
 	}
 	if inStream {
 		switch code {
-		case "server_is_overloaded", "slow_down", "rate_limit_exceeded", "insufficient_quota":
+		case "server_is_overloaded", "slow_down", "rate_limit_exceeded", "insufficient_quota",
+			"usage_limit_reached", "quota_exceeded", "billing_hard_limit_reached", "invalid_api_key", "token_expired":
 			return OpenAIChannelUnavailableReason
 		}
 	}
@@ -178,6 +179,12 @@ func openAIStreamRejectionReason(c *gin.Context, account *Account, payload []byt
 func openAIRejectsCompactionHistory(c *gin.Context, account *Account, status int, body []byte) bool {
 	if c == nil || !c.GetBool(openAICompactionInputContextKey) || account == nil || !account.IsOpenAI() {
 		return false
+	}
+	if openAIErrorHasUsage(body) {
+		return false
+	}
+	if isOpenAIAccountBoundHistoryError(status, body) {
+		return true
 	}
 	message := extractOpenAISSEErrorMessage(body)
 	return isOpenAIInvalidEncryptedContentError(status, message, openAIStreamFailedEventPassthroughBody(body, message))

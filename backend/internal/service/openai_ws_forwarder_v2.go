@@ -687,11 +687,18 @@ readLoop:
 		switch eventType {
 		case "error", "response.failed":
 			s.recordIsolatedOpenAIFrame(c, account, message, responseID)
+			if isOpenAIInvalidEncryptedContentError(http.StatusBadRequest, extractOpenAISSEErrorMessage(message), openAIErrorDocument(message)) {
+				s.markOpenAIWSInvalidEncryptedContentLineageFromPayload(c, payloadAsJSONBytes(payload), extractOpenAISSEErrorMessage(message), "ws_invalid_encrypted_lineage_mark", account.ID, 1)
+			}
 			if !markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage) {
 				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
 			}
 		case "response.incomplete":
 			MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
+		default:
+			if IsOpenAIRefusalStreamEvent(eventType, message) {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
+			}
 		}
 
 		if (eventType == "error" || eventType == "response.failed") && !wroteDownstream && !clientDisconnected &&

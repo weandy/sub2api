@@ -29,6 +29,13 @@ class SafetyTests(unittest.TestCase):
     def test_exact_version(self):
         version = "Sub2API 0.2.32-gpt62 (commit: 764813cba-gpt62, built: 2026-12-26)"
         runtime.check_version(version, A)
+        updated = version.replace("0.2.32", "0.2.33")
+        runtime.check_version(updated, A)
+        runtime.check_version(updated, A, runtime.BUILD_VERSION)
+        with self.assertRaises(ValueError):
+            runtime.check_version(version, A, runtime.BUILD_VERSION)
+        with self.assertRaises(ValueError):
+            runtime.check_version(version + updated, A)
         for wrong in [
             version.replace(A, A + "123"),
             version.replace("0.2.32", "0.2.31"),
@@ -40,6 +47,17 @@ class SafetyTests(unittest.TestCase):
     def test_health_threshold(self):
         self.assertTrue(pub.probes_ok([True, False, False, True, False]))
         self.assertFalse(pub.probes_ok([True, False, False, False, True]))
+
+    def test_operator_lock_uses_application_database(self):
+        env = {"DATABASE_DBNAME": "sub2api_legacy"}
+        services = {"sub2api": {"environment": env}}
+        with patch.object(guard.sp, "check_output", side_effect=[json.dumps({"services": services}), "1"]) as command:
+            self.assertEqual(guard.query("SELECT 1"), "1")
+            self.assertEqual(command.call_args.args[0][-1], "sub2api_legacy")
+        env["DATABASE_DBNAME"] = ""
+        with patch.object(guard.sp, "check_output", return_value=json.dumps({"services": services})):
+            with self.assertRaises(RuntimeError):
+                guard.query("SELECT 1")
 
     def test_operator_lock(self):
         with patch.object(guard, "query", return_value=""):
@@ -223,6 +241,16 @@ class ReleaseTests(unittest.TestCase):
     def activate(self, sha):
         self.compose.write_text(rel.TAG + sha)
         self.switch(self.managed / sha / "sub2api", sha, None)
+
+    def test_cross_version_publish_rollback(self):
+        data = dict(rel.manifest(B), version="0.2.33")
+        (self.managed / B / "manifest.json").write_text(json.dumps(data))
+        self.tags[rel.image_tag(data)] = self.tags.pop(rel.TAG + B)
+        pub.promote(B, False, None)
+        self.assertEqual(self.compose.read_text(), "sub2api:v0.2.33-gpt62-" + B)
+        rel.cleanup(dry_run=True)
+        pub.promote(B, True, None)
+        self.assertEqual(self.compose.read_text(), rel.TAG + A)
 
     def test_qa_evidence(self):
         folder = self.managed / B

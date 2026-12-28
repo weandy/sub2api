@@ -81,10 +81,10 @@ describe('sidebar navigation', () => {
     const links = () => wrapper.findAllComponents(RouterLinkStub).filter(link => String(link.props('to')).startsWith('/admin/ops'))
     expect(links()).toHaveLength(0)
     await ops.trigger('click')
-    expect(links().map(link => link.props('to'))).toEqual(['/admin/ops', '/admin/ops/diagnostics'])
+    expect(links().map(link => link.props('to'))).toEqual(['/admin/ops', '/admin/ops/diagnostics', '/admin/ops/sources'])
     route.path = '/admin/ops/diagnostics'
     await nextTick()
-    expect(links().map(link => link.classes().includes('sidebar-link-active'))).toEqual([false, true])
+    expect(links().map(link => link.classes().includes('sidebar-link-active'))).toEqual([false, true, false])
     await ops.trigger('click')
     expect(links()).toHaveLength(0)
   })

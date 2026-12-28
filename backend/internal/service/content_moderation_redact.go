@@ -28,7 +28,7 @@ func redactModerationCredentials(text string) string {
 const contentModerationRedactedPlaceholder = "[已脱敏]"
 
 var (
-	contentModerationURLSpanPattern = regexp.MustCompile(`(?i)\bhttps?://[^\s"'<>，。；、)\]]+`)
+	contentModerationURLSpanPattern = regexp.MustCompile(`(?i)\bhttps?://(?:\[已脱敏\]|[^\s"'<>，。；、)\]])+`)
 
 	// RFC 3986 userinfo (scheme://user:pass@host). Disallows / ? # before @ so
 	// path/query segments like /package/@anthropic-ai/sdk are never matched, while
@@ -38,7 +38,7 @@ var (
 	// Sensitive URL query or fragment parameters (?token=..., &api_key=...,
 	// \u0026token=... in JSON-encoded strings, or &amp;token=... in HTML-escaped strings).
 	contentModerationURLSensitiveParamPattern = regexp.MustCompile(
-		`(?i)((?:[?&#]|\\u0026|&amp;)(?:key|api[_-]?key|x-api-key|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|security[_-]?token|x-amz-security-token|x-amz-signature|x-amz-credential|x-goog-signature|x-goog-credential|fallback[_-]?credit[_-]?token|token|auth|authorization|bearer|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|sig|signature|cookie)=)([^&#\\\s"'<>，。；、)\]]+)`,
+		`(?i)((?:[?&#]|\\u0026|&amp;)(?:key|api[_-]?key|x-api-key|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|security[_-]?token|x-amz-security-token|x-amz-signature|x-amz-credential|x-goog-signature|x-goog-credential|fallback[_-]?credit[_-]?token|token|auth|authorization|bearer|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|sig|signature|cookie)=)(\[已脱敏\]|[^&#\\\s"'<>，。；、)\]]+)`,
 	)
 
 	// Key/value credentials in plain text or JSON ("token": "xxx", api_key=xxx, password: xxx).

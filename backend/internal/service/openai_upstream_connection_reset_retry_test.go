@@ -112,7 +112,6 @@ func TestOpenAIForwardNeverReplaysReset(t *testing.T) {
 		{"before_headers", syscall.ECONNRESET, nil},
 		{"http2_ping", errors.New("http2: client connection lost"), nil},
 		{"eof", io.EOF, nil},
-		{"after_headers", nil, openAIResetRetryStreamResponse("rid", &openAIStreamReadThenErrorCloser{reader: strings.NewReader(""), err: syscall.ECONNRESET})},
 		{"cloudflare_524", nil, &http.Response{StatusCode: 524, Body: io.NopCloser(strings.NewReader("timeout"))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -126,6 +125,30 @@ func TestOpenAIForwardNeverReplaysReset(t *testing.T) {
 			require.Len(t, upstream.requests, 1)
 			require.NotContains(t, rec.Body.String(), "response.completed")
 		})
+	}
+}
+
+func TestOpenAIForwardPreOutputResetPolicy(t *testing.T) {
+	for _, relay := range []bool{false, true} {
+		account := newOpenAIResetRetryAccount()
+		if relay {
+			account.Type = AccountTypeAPIKey
+			account.Credentials = map[string]any{"api_key": "test", "base_url": "https://relay.example.test"}
+			account.Extra = map[string]any{"openai_responses_supported": true}
+		}
+		upstream := &openAIResetRetryUpstream{responses: []*http.Response{
+			openAIResetRetryStreamResponse("rid", &openAIStreamReadThenErrorCloser{reader: strings.NewReader(""), err: syscall.ECONNRESET}),
+		}}
+		c, rec, body, svc := newOpenAIResetRetryForward(t, upstream, nil)
+		result, err := svc.Forward(c.Request.Context(), c, account, body)
+		require.Nil(t, result)
+		var failure *UpstreamFailoverError
+		require.ErrorAs(t, err, &failure)
+		require.True(t, failure.ConnectionResetBeforeOutput)
+		require.Equal(t, OpenAIUpstreamStreamReadErrorCode, failure.StreamReadErrorCode)
+		require.Equal(t, !relay, failure.ShouldRetryNextAccount())
+		require.Len(t, upstream.requests, 1)
+		require.Empty(t, rec.Body.String())
 	}
 }
 
@@ -248,7 +271,7 @@ func canceledOpenAIResetRetryContext() context.Context {
 	return ctx
 }
 
-// 流式读错误在首字节前才标记为可由 Forward 重放；其他读错误保持原有 failover 语义。
+// 仅将首字前的连接重置或意外 EOF 标为 reset，购买守卫再判断能否切号。
 func TestOpenAIStreamReadErrorMarksConnectionResetOnlyBeforeOutput(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {

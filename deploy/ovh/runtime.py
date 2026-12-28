@@ -18,12 +18,24 @@ FILES = (
 ENTRY = "/app/docker-entrypoint.sh"
 
 
-def check_version(output, sha):
-    expected = f"Sub2API 0.2.32-gpt62 (commit: {sha}-gpt62, built: "
+LEGACY_VERSION = "0.2.32"
+BUILD_VERSION = "0.2.33"
+
+
+def check_version(output, sha, version=None):
+    # swap.sh handles both the new release and a rollback. Staging passes
+    # the exact source version in addition to checking the commit.
+    allowed = (LEGACY_VERSION, BUILD_VERSION)
+    if version is not None and version not in allowed:
+        raise ValueError("Unsupported release version")
+    expected = {
+        f"Sub2API {v}-gpt62 (commit: {sha}-gpt62, built: "
+        for v in allowed if version is None or version == v
+    }
     if not re.fullmatch("[a-f0-9]{9}", sha):
         raise ValueError("Invalid commit")
     matches = re.findall(r"Sub2API [^\s]+ \(commit: [^,]+, built: ", output)
-    if matches != [expected]:
+    if len(matches) != 1 or matches[0] not in expected:
         raise ValueError("Unexpected version or commit")
 
 

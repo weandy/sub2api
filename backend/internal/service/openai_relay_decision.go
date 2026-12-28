@@ -22,7 +22,7 @@ const (
 // credential failure. Replay is separately authorized by the purchase guard.
 func (r GatewayFailureReason) isolatesRelayAttempt() bool {
 	switch r {
-	case OpenAIRelayUnknown400Reason, OpenAIRelaySessionConflictReason, OpenAIRouteCircuitOpenReason:
+	case OpenAIRequestFilteredReason, OpenAIRelayUnknown400Reason, OpenAIRelaySessionConflictReason, OpenAIRouteCircuitOpenReason:
 		return true
 	}
 	return false

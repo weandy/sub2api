@@ -23,7 +23,7 @@ DEPLOY = HERE.parent
 MANAGED = DEPLOY / "managed"
 TRANSACTION = DEPLOY / "ovh-transaction.json"
 COMPOSE = Path("/root/sub2api-deploy/docker-compose.yml")
-TAG = "sub2api:v0.2.32-gpt62-"
+TAG = f"sub2api:v{runtime.LEGACY_VERSION}-gpt62-"
 BASE = "sub2api:v0.2.31-gpt62-owner409-b36c48f8"
 BASE_ID = "sha256:851d47fdbfd8025e4cddd409f48250e491993e8d0a7fd7a0a9e278077c00a621"
 SHA = re.compile("[0-9a-f]{9}")
@@ -47,7 +47,13 @@ def image(tag):
     return json.loads(run("docker", "image", "inspect", tag))[0]
 
 
-def current(config=None):
+def image_tag(data):
+    version = data.get("version", runtime.LEGACY_VERSION)
+    require(version in (runtime.LEGACY_VERSION, runtime.BUILD_VERSION), "Unknown release version")
+    return f"sub2api:v{version}-gpt62-" + data["sha"]
+
+
+def compose_tag(config=None):
     rendered = run(
         "docker",
         "compose",
@@ -59,9 +65,16 @@ def current(config=None):
         "--format",
         "json",
     )
-    tag = json.loads(rendered)["services"]["sub2api"]["image"]
-    sha = tag.removeprefix(TAG)
-    require(tag.startswith(TAG) and SHA.fullmatch(sha), "Unexpected sub2api image")
+    return json.loads(rendered)["services"]["sub2api"]["image"]
+
+
+def current(config=None):
+    tag = compose_tag(config)
+    sha = tag[-9:]
+    require(SHA.fullmatch(sha) and any(
+        tag == image_tag(dict(sha=sha, version=v))
+        for v in (runtime.LEGACY_VERSION, runtime.BUILD_VERSION)
+    ), "Unexpected sub2api image")
     return sha
 
 
@@ -69,8 +82,8 @@ def rollback_compose(backup, old):
     config = backup / "docker-compose.yml"
     before = config.read_bytes()
     require(
-        before.count((TAG + old).encode()) == 1
-        and current(config) == old
+        before.count(image_tag(manifest(old)).encode()) == 1
+        and compose_tag(config) == image_tag(manifest(old))
         and config.read_bytes() == before,
         "Invalid rollback Compose mapping",
     )
@@ -152,7 +165,7 @@ def verify_artifact(data):
     sha = data["sha"]
     require(
         digest(MANAGED / sha / "sub2api") == data["binary"]
-        and image(TAG + sha)["Id"] == data["image"]
+        and image(image_tag(data))["Id"] == data["image"]
         and image_hash(data["image"]) == data["binary"],
         f"Release artifact mismatch: {sha}",
     )
@@ -209,10 +222,10 @@ def verify_live(data, compose):
         )
     require(
         manifest(sha) == data
-        and current() == sha
+        and compose_tag() == image_tag(data)
         and installed() == data["binary"]
         and serving(data["binary"])
-        and image(TAG + sha)["Id"] == data["image"]
+        and image(image_tag(data))["Id"] == data["image"]
         and COMPOSE.read_bytes() == compose,
         "Compose, image, installed program or serving worker changed",
     )
@@ -248,7 +261,7 @@ def verify_adoption(data):
 def finish_stage(pending, sha, adopt):
     data = manifest(sha, pending)
     check_qa(pending, data)
-    tag = TAG + sha
+    tag = image_tag(data)
     require(
         data["previous"] == current()
         and (sha == data["previous"]) == adopt
@@ -289,7 +302,7 @@ def isolate_legacy_orphan(target, data, current_sha, adopt, source):
         original = image("sub2api:legacy-" + sha)["Id"]
         require(
             "original" not in data
-            and image(TAG + sha)["Id"] == original
+            and image(image_tag(data))["Id"] == original
             and digest(source) == data["binary"] == installed() == image_hash(original)
             and serving(data["binary"]),
             "Unknown legacy adoption state",
@@ -335,7 +348,7 @@ def requalify(folder, data, old, inherited):
     commit = run(*git, "rev-parse", "--verify", "refs/heads/build-" + sha)
     require(commit.startswith(sha), "Candidate Git reference changed")
     run(*git, "merge-base", "--is-ancestor", old, commit)
-    tag = TAG + sha
+    tag = image_tag(data)
     if folder.name == ".staged-" + sha and not run("docker", "image", "ls", "-q", tag):
         tag = "sub2api:ovh-check-" + sha
     require(
@@ -380,7 +393,8 @@ def stage(sha, source, adopt, lock=None):
     inherited = (lock.fileno(),) if lock else ()
     old = current()
     target = MANAGED / sha
-    tag = TAG + sha
+    version = runtime.LEGACY_VERSION if adopt else runtime.BUILD_VERSION
+    tag = image_tag(dict(sha=sha, version=version))
     pending = MANAGED / (".staged-" + sha)
     candidate = "sub2api:ovh-check-" + sha
     if pending.exists():
@@ -398,7 +412,7 @@ def stage(sha, source, adopt, lock=None):
         return
     if (target / "retired").is_file() and (target / "expired-candidate").is_file():
         archived = MANAGED / (".archive-" + sha + "-" + str(time.time_ns()))
-        manifest(sha)
+        tag = image_tag(manifest(sha))
         require(
             not (target / "live").exists()
             and not (target / "rollback/sub2api").exists()
@@ -410,6 +424,7 @@ def stage(sha, source, adopt, lock=None):
         sync_dir(MANAGED)
     if target.exists():
         data = manifest(sha)
+        tag = image_tag(data)
         require(
             (data["previous"] == sha) == adopt
             and not (target / "retired").exists()
@@ -454,15 +469,15 @@ def stage(sha, source, adopt, lock=None):
             require(digest(binary) == live == image_hash(tag), "Live binary mismatch")
         else:
             sp.run(
-                ["bash", HERE / "build.sh", source, sha, old, DEPLOY / "release.git"],
+                ["bash", HERE / "build.sh", source, sha, old, DEPLOY / "release.git", version],
                 cwd=work,
                 pass_fds=inherited,
                 check=True,
             )
             (work / "sub2api").rename(binary)
         checksum = digest(binary)
-        version = sp.check_output([binary, "--version"], stderr=sp.STDOUT, text=True)
-        runtime.check_version(version, sha)
+        output = sp.check_output([binary, "--version"], stderr=sp.STDOUT, text=True)
+        runtime.check_version(output, sha, version)
         require(
             run(binary, "-graceful-check") == "sub2api-graceful-v1",
             "Missing graceful reload support",
@@ -494,6 +509,7 @@ def stage(sha, source, adopt, lock=None):
             metadata = dict(
                 sha=sha,
                 previous=old,
+                version=version,
                 binary=checksum,
                 image=built["Id"],
                 resources=resources,
@@ -583,7 +599,7 @@ def cleanup(dry_run=False):
         path = MANAGED / sha
         files = [path / "sub2api", path / "rollback/sub2api"]
         require(all(f.resolve() == f for f in files), "Symlink in managed path")
-        tag = TAG + sha
+        tag = image_tag(record)
         if run("docker", "image", "ls", "-q", tag):
             require(image(tag)["Id"] == record["image"], "Unexpected image ID")
             if run("docker", "ps", "-aq", "--filter", "ancestor=" + tag):
@@ -610,7 +626,7 @@ def cleanup(dry_run=False):
     for record, files in plan:
         verify_live(data, compose)
         sha = record["sha"]
-        tag = TAG + sha
+        tag = image_tag(record)
         require(not TRANSACTION.exists() and manifest(sha) == record, "Release changed")
         path = MANAGED / sha
         if sha in unused:

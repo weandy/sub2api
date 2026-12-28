@@ -229,7 +229,7 @@ func (f *attemptPolicyUserRepo) DeductBalance(context.Context, int64, float64) e
 }
 
 // attemptPolicyStickyCache 带计数器的进程内 sticky 会话缓存：验证 policy deny
-// masked 重选不会清掉原 sticky 绑定（DeleteSessionAccountID 零调用）。
+// masked 重选不会清掉原 sticky 绑定（只统计绑定键的删除，忽略 hold 清理）。
 type attemptPolicyStickyCache struct {
 	service.GatewayCache
 
@@ -268,7 +268,9 @@ func (c *attemptPolicyStickyCache) RefreshSessionTTL(context.Context, int64, str
 func (c *attemptPolicyStickyCache) DeleteSessionAccountID(_ context.Context, groupID int64, sessionHash string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.deleteCnt++
+	if !strings.HasPrefix(sessionHash, "openai:hold:") {
+		c.deleteCnt++
+	}
 	delete(c.bindings, fmt.Sprintf("%d:%s", groupID, sessionHash))
 	return nil
 }
@@ -701,7 +703,7 @@ func TestCompositePoolAttemptPolicyPinnedQuotaDeniedStaysOnOwner(t *testing.T) {
 
 // ── 6) policy deny masked 重选不清原 sticky 绑定 ─────────────────────────────
 // deny 时同步 failedAccountIDs 排除该账号：下一轮 masked ctx 下 sticky 层对
-// excluded 账号提前返回（不 clear），DeleteSessionAccountID 零调用；其它平台
+// excluded 账号提前返回（不 clear），只统计绑定键的删除，忽略 hold 清理；其它平台
 // 成功后 sticky 按用户目标正常改绑（Set 覆盖，而非 Delete）。
 func TestCompositePoolAttemptPolicyDenyKeepsStickyBinding(t *testing.T) {
 	now := time.Now().UTC()
@@ -726,7 +728,6 @@ func TestCompositePoolAttemptPolicyDenyKeepsStickyBinding(t *testing.T) {
 		`{"model":"deepseek-flash","messages":[{"role":"user","content":"hi"}],"prompt_cache_key":"sess-ap-sticky","stream":false}`)
 	require.Equal(t, http.StatusOK, w1.Code, w1.Body.String())
 	bindings1, setCnt1, deleteCnt1 := stickyCache.snapshot()
-	t.Logf("DEBUG sticky bindings after R1: %v set=%d delete=%d", bindings1, setCnt1, deleteCnt1)
 	require.GreaterOrEqual(t, setCnt1, 1, "session must establish a sticky binding")
 	require.Equal(t, 0, deleteCnt1)
 	require.NotEmpty(t, bindings1, "sticky binding must exist after the first request")
@@ -751,7 +752,10 @@ func TestCompositePoolAttemptPolicyDenyKeepsStickyBinding(t *testing.T) {
 	bindings2, setCnt2, deleteCnt2 := stickyCache.snapshot()
 	require.Equal(t, 0, deleteCnt2,
 		"policy-deny mask re-selection must never delete the original sticky binding")
-	require.Equal(t, 1, len(bindings2), "the same session key must be re-pointed, not fanned out")
+	require.Len(t, bindings2, 2, "shared and per-model binding")
+	for key := range bindings1 {
+		require.Contains(t, bindings2, key)
+	}
 	for _, accountID := range bindings2 {
 		require.Equal(t, int64(4334), accountID,
 			"sticky binding must be re-pointed to the successfully served account via Set (not Delete+re-add churn)")
@@ -789,7 +793,7 @@ func TestCompositePoolAttemptPolicyDenyWithSiblingAccountsKeepsBinding(t *testin
 	require.Equal(t, http.StatusOK, w1.Code, w1.Body.String())
 	bindings1, _, deleteCnt1 := stickyCache.snapshot()
 	require.Equal(t, 0, deleteCnt1)
-	require.Len(t, bindings1, 1)
+	require.Len(t, bindings1, 2)
 	for _, accountID := range bindings1 {
 		require.Equal(t, int64(4333), accountID, "session must bind the first-served deepseek account X")
 	}
@@ -816,7 +820,7 @@ func TestCompositePoolAttemptPolicyDenyWithSiblingAccountsKeepsBinding(t *testin
 	_, _, deleteCnt2 := stickyCache.snapshot()
 	require.Equal(t, 0, deleteCnt2, "no sticky binding may be deleted by the temporary platform denial")
 	bindings2, _, _ := stickyCache.snapshot()
-	require.Len(t, bindings2, 1)
+	require.Len(t, bindings2, 2)
 	for _, accountID := range bindings2 {
 		require.Equal(t, int64(4336), accountID,
 			"after a successful take-over the sticky binding is updated normally via Set")

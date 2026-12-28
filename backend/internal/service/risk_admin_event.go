@@ -66,7 +66,7 @@ func (s *ContentModerationService) notifyRiskAdmin(log *ContentModerationLog, cf
 		event.Kind = "keyword"
 	case ContentModerationActionHashBlock:
 		event.Kind = "hash"
-	case ContentModerationActionCyberPolicy, ContentModerationActionImageSafety:
+	case ContentModerationActionCyberPolicy, ContentModerationActionOpenAISafety, ContentModerationActionImageSafety:
 		event.Kind = log.Action
 	default:
 		return
@@ -137,6 +137,9 @@ func (event RiskAdminEvent) message(locale string, highlightBan bool) riskAdminM
 		message.source = localize("关键词拦截", "Keyword match")
 	case "hash":
 		message.source = localize("哈希拦截", "Hash match")
+	case ContentModerationActionOpenAISafety:
+		message.source = localize("上游安全拒绝", "Upstream safety policy")
+		message.action = localize("上游拒绝", "Rejected upstream")
 	case ContentModerationActionCyberPolicy:
 		message.source = localize("网络安全策略拒绝", "Cybersecurity policy")
 		message.action = localize("上游拒绝", "Rejected upstream")

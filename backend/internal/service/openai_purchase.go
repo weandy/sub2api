@@ -31,6 +31,7 @@ type openAIPurchaseKey struct{}
 
 type openAIPurchase struct {
 	attempt                    *OpsOpenAIAttempt
+	capture                    *relayCaptureAttempt
 	toolTransform              string
 	state                      openAICommitment
 	status                     int
@@ -364,7 +365,26 @@ func (s *OpenAIGatewayService) finishOpenAIPurchase(ctx context.Context, p *open
 		if errors.As(err, &failure) {
 			failure.attempt = p.attempt
 		}
-		defer func() { p.finishOpsAttempt(failure, final, finalErr) }()
+		defer func() {
+			p.finishOpsAttempt(failure, final, finalErr)
+			if a := p.capture; a != nil {
+				a.DownstreamCommitted = p.c.Writer.Written()
+				a.Execution = p.state
+				a.SemanticOutput = p.ran()
+				if failure != nil {
+					a.StreamErrorCode = failure.StreamReadErrorCode
+				}
+				if finalErr != nil {
+					a.Failure = finalErr.Error()
+				}
+				if final != nil {
+					a.Usage = final.Usage
+					a.TerminalEvent = final.UpstreamTerminalEvent
+					a.FirstTokenMS = final.FirstTokenMs
+					a.ClientDisconnect = final.ClientDisconnect
+				}
+			}
+		}()
 	}
 	if p.canReplay() {
 		return result, err
@@ -372,6 +392,15 @@ func (s *OpenAIGatewayService) finishOpenAIPurchase(ctx context.Context, p *open
 	// A stream can still open with a refusal. It is then no different from the
 	// same error returned as an HTTP status.
 	var rejected *UpstreamFailoverError
+	// A non-relay stream may recover from a read failure before the
+	// first semantic event. An accepted relay purchase must never be repeated.
+	if !p.ws && p.stream && p.account != nil && !p.account.isOpenAIRelay() &&
+		p.status == http.StatusOK && errors.As(err, &rejected) && rejected.StreamReadErrorCode != "" &&
+		!p.ran() && !sawProvisionalRelayError(p.c) && ctx.Err() == nil &&
+		(result == nil || (!result.ClientDisconnect && !result.HasBillableUsage())) {
+		p.state = openAIRejected
+		return nil, err
+	}
 	if !sawProvisionalRelayError(p.c) && (p.ws || p.status >= 200 && p.status < 300) && errors.As(err, &rejected) && isOpenAIRejectionReason(rejected.Reason) && !p.ran() {
 		p.state = openAIRejected
 		return nil, err
@@ -391,7 +420,7 @@ func (s *OpenAIGatewayService) finishOpenAIPurchase(ctx context.Context, p *open
 			// The client must still learn that the prompt is too long.
 			return nil, err
 		}
-		if failover.ConnectionResetBeforeOutput || failover.StatusCode == 524 || failover.StatusCode == http.StatusGatewayTimeout ||
+		if (failover.ConnectionResetBeforeOutput && failover.StreamReadErrorCode == "") || failover.StatusCode == 524 || failover.StatusCode == http.StatusGatewayTimeout ||
 			(p.state == openAIUnknown && p.status == 0) {
 			err = errOpenAIPurchaseInterrupted
 		}

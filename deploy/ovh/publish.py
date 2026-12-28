@@ -21,7 +21,7 @@ from release import (
     DEPLOY,
     MANAGED,
     SHA,
-    TAG,
+    image_tag,
     TRANSACTION,
     atomic_write,
     boot_id,
@@ -85,8 +85,8 @@ def prepare_backup(folder, old, before):
 
 def baseline(folder, staged, old):
     before = rollback_compose(folder / "rollback", old["sha"])
-    tag = (TAG + old["sha"]).encode()
-    return before, before.replace(tag, (TAG + staged["sha"]).encode())
+    tag = image_tag(old).encode()
+    return before, before.replace(tag, image_tag(staged).encode())
 
 
 def transaction(staged, old, before):

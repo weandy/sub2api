@@ -28,10 +28,12 @@ mkdir -p "$dist"
 python3 -B "$here/ui.py" "$input/ui.tar.gz" --unpack "$dist" --commit "$(git -C src rev-parse HEAD)"
 python3 -B -m unittest discover -s src/deploy/openresty -p 'test*.py'
 cd src/backend
+version=$(cat cmd/server/VERSION)
+test "$version" = "$5"
 export GOPROXY=off CGO_ENABLED=0 GOMEMLIMIT=1800MiB GOMAXPROCS=2
 stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 nice -n 10 go build -mod=readonly -p=2 -tags embed -trimpath \
-    -ldflags="-s -w -X main.Version=0.2.32-gpt62 -X main.Commit=$sha-gpt62 -X main.Date=$stamp -X main.BuildType=release" \
+    -ldflags="-s -w -X main.Version=$version-gpt62 -X main.Commit=$sha-gpt62 -X main.Date=$stamp -X main.BuildType=release" \
     -o "$work/sub2api" ./cmd/server
 
 # Only retain Git objects, so the next incremental bundle has its prerequisites.

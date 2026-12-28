@@ -1467,7 +1467,8 @@ func TestGatewayVideoReadModerationBlocksExtractedFramesBeforeSecondTurn(t *test
 	h.router.ServeHTTP(wResp, req)
 
 	require.Equal(t, http.StatusForbidden, wResp.Code, "%s", wResp.Body.String())
-	require.Contains(t, wResp.Body.String(), "提取视频帧命中图像审核阻断")
+	require.Equal(t, "content_policy_violation", gjson.GetBytes(wResp.Body.Bytes(), "error.code").String())
+	require.Equal(t, "Request blocked by content policy.", gjson.GetBytes(wResp.Body.Bytes(), "error.message").String())
 
 	mu.Lock()
 	seen := modImagesSeen
@@ -1779,7 +1780,7 @@ func TestGatewayVideoReadCompositeDeleteBypassDoesNotBreakCustomVoicesAndInfligh
 		require.Zero(t, h.openAIGateway.VideoStore().ActiveReads())
 	})
 
-	t.Run("model protocol failure returns 502 upstream_error instead of 422 invalid_request_error", func(t *testing.T) {
+	t.Run("model protocol failure returns 502 server_error instead of 422 invalid_request_error", func(t *testing.T) {
 		acc := newOAuthVideoTestAccount(930, 1, nil)
 		h := newVideoRouteHarness(t, true, service.PlatformOpenAI, []service.Account{acc})
 
@@ -1811,8 +1812,8 @@ func TestGatewayVideoReadCompositeDeleteBypassDoesNotBreakCustomVoicesAndInfligh
 		req.Header.Set("Content-Type", "application/json")
 		h.router.ServeHTTP(w, req)
 		require.Equal(t, http.StatusBadGateway, w.Code, "%s", w.Body.String())
-		require.Equal(t, "upstream_error", gjson.GetBytes(w.Body.Bytes(), "error.type").String())
-		require.Equal(t, "Video upstream request failed", gjson.GetBytes(w.Body.Bytes(), "error.message").String())
+		require.Equal(t, "server_error", gjson.GetBytes(w.Body.Bytes(), "error.type").String())
+		require.Equal(t, "Service temporarily unavailable. Please try again later.", gjson.GetBytes(w.Body.Bytes(), "error.message").String())
 	})
 }
 
@@ -2188,7 +2189,7 @@ func TestGatewayVideoReadDynamicPlanProbeFailoverAndFutureSupport(t *testing.T) 
 		require.Equal(t, 1, toolsListCount)
 	})
 
-	t.Run("Team-only pool returns clear 422 on both cold probe and warm cache, and recovers after invalidation + rollout", func(t *testing.T) {
+	t.Run("Team-only pool returns 422 on both cold probe and warm cache, and recovers after invalidation + rollout", func(t *testing.T) {
 		accTeamOnly := newPlanAccount(9301, 1, "team")
 		h := newVideoRouteHarness(t, true, service.PlatformOpenAI, []service.Account{accTeamOnly})
 
@@ -2216,16 +2217,16 @@ func TestGatewayVideoReadDynamicPlanProbeFailoverAndFutureSupport(t *testing.T) 
 		require.Equal(t, http.StatusOK, wUpload.Code)
 		fileID := gjson.GetBytes(wUpload.Body.Bytes(), "id").String()
 
-		// Cold probe -> 422 with clear plan explanation, 0 video bytes uploaded.
+		// Cold probe -> 422 with public error message, 0 video bytes uploaded.
 		wCold := postVideoRead(h, fileID)
 		require.Equal(t, http.StatusUnprocessableEntity, wCold.Code, "%s", wCold.Body.String())
-		require.Equal(t, service.OpenAIVideoReadToolUnsupportedMessage, gjson.GetBytes(wCold.Body.Bytes(), "error.message").String())
+		require.Equal(t, "Invalid request.", gjson.GetBytes(wCold.Body.Bytes(), "error.message").String())
 		require.Len(t, h.upstream.snapshot(), 1)
 
 		// Warm negative cache -> immediate 422 with same message (0 new upstream calls).
 		wWarm := postVideoRead(h, fileID)
 		require.Equal(t, http.StatusUnprocessableEntity, wWarm.Code, "%s", wWarm.Body.String())
-		require.Equal(t, service.OpenAIVideoReadToolUnsupportedMessage, gjson.GetBytes(wWarm.Body.Bytes(), "error.message").String())
+		require.Equal(t, "Invalid request.", gjson.GetBytes(wWarm.Body.Bytes(), "error.message").String())
 		require.Len(t, h.upstream.snapshot(), 1)
 
 		// Simulate admin cache invalidation + upstream enabling video_understanding.
@@ -2292,7 +2293,7 @@ func TestGatewayVideoReadDynamicPlanProbeFailoverAndFutureSupport(t *testing.T) 
 		// First call discovers -32001 post-upload on 9501 -> returns 422 without replaying uploaded media to 9502.
 		w1 := postVideoRead(h, fileID)
 		require.Equal(t, http.StatusUnprocessableEntity, w1.Code, "%s", w1.Body.String())
-		require.Equal(t, service.OpenAIVideoReadToolUnsupportedMessage, gjson.GetBytes(w1.Body.Bytes(), "error.message").String())
+		require.Equal(t, "Invalid request.", gjson.GetBytes(w1.Body.Bytes(), "error.message").String())
 		for _, c := range h.upstream.snapshot() {
 			require.Equal(t, int64(9501), c.accountID)
 		}

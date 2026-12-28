@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,21 @@ KEY = hashlib.sha256(b"global-system-operation-lock").hexdigest()
 SCOPE = "admin.system.operations.global_lock"
 
 
+def application_database():
+    # The Postgres image's bootstrap database can differ from the live
+    # application's database. Compose is also available during cold recovery.
+    compose = Path("/root/sub2api-deploy/docker-compose.yml")
+    rendered = sp.check_output(
+        ["docker", "compose", "--project-directory", compose.parent,
+         "-f", compose, "config", "--format", "json"],
+        text=True, timeout=15,
+    )
+    database = json.loads(rendered)["services"]["sub2api"]["environment"]["DATABASE_DBNAME"]
+    if not isinstance(database, str) or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]*", database):
+        raise RuntimeError("Invalid application database name")
+    return database
+
+
 def query(sql):
     return sp.check_output(
         [
@@ -25,7 +41,9 @@ def query(sql):
             "sub2api-postgres",
             "sh",
             "-ec",
-            'exec psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"',
+            'exec psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$1"',
+            "ovh-guard",
+            application_database(),
         ],
         input="SET statement_timeout='5s';\n" + sql,
         text=True,
