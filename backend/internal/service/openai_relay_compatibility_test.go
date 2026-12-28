@@ -85,6 +85,25 @@ func TestRelayCompatibilityForwardAndCapture(t *testing.T) {
 	}
 }
 
+func TestRelayCaptureCanceledReadAfterCompletion(t *testing.T) {
+	attempt := &relayCaptureAttempt{UpstreamStatus: http.StatusOK}
+	reader := &relayCaptureReader{
+		ReadCloser: &openAIStreamReadThenErrorCloser{reader: strings.NewReader(""), err: context.Canceled},
+		record:     &relayCapture{}, attempt: attempt,
+	}
+	_, err := io.ReadAll(reader)
+	require.ErrorIs(t, err, context.Canceled)
+	require.True(t, attempt.failed(), "cancellation before a terminal is still a failure")
+	attempt.TerminalEvent = "response.completed"
+	require.False(t, attempt.failed())
+	require.Equal(t, context.Canceled.Error(), attempt.ReadError)
+	attempt.ClientDisconnect = true
+	require.True(t, attempt.failed())
+	attempt.ClientDisconnect = false
+	attempt.Failure = "upstream failure"
+	require.True(t, attempt.failed())
+}
+
 func TestRelayCaptureScopeAndFailure(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest("POST", "/v1/responses", strings.NewReader("raw"))

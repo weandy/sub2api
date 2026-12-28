@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,7 +80,18 @@ type relayCaptureAttempt struct {
 	ClientDisconnect    bool              `json:"client_disconnect"`
 	DownstreamCommitted bool              `json:"downstream_committed"`
 	Attempt             *OpsOpenAIAttempt `json:"attempt"`
+	readCanceled        bool
 	response            bytes.Buffer
+}
+
+func (a *relayCaptureAttempt) failed() bool {
+	if a.UpstreamStatus >= 400 || a.Failure != "" || a.ClientDisconnect ||
+		a.TerminalEvent == "response.failed" || a.TerminalEvent == "error" {
+		return true
+	}
+	// After a terminal success the gateway cancels the outstanding SSE read.
+	// Keep that transport detail without counting it as a failed purchase.
+	return a.ReadError != "" && !(a.readCanceled && a.TerminalEvent == "response.completed")
 }
 
 func relayProtocolHeaders(src http.Header) http.Header {
@@ -143,8 +155,7 @@ func BeginOpenAIRelayCapture(c *gin.Context, cfg *config.Config, body []byte) fu
 				snapshot := *a.Attempt
 				a.Attempt = &snapshot
 			}
-			failed = failed || a.UpstreamStatus >= 400 || a.ReadError != "" || a.Failure != "" ||
-				a.ClientDisconnect || a.TerminalEvent == "response.failed" || a.TerminalEvent == "error"
+			failed = failed || a.failed()
 		}
 		go func(root string) {
 			defer func() { <-relayCaptureSlots }()
@@ -236,6 +247,7 @@ func (r *relayCaptureReader) Read(buf []byte) (int, error) {
 	}
 	if err != nil && !errors.Is(err, io.EOF) {
 		r.attempt.ReadError = err.Error()
+		r.attempt.readCanceled = errors.Is(err, context.Canceled)
 	}
 	return n, err
 }
