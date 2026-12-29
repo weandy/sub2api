@@ -1138,7 +1138,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		if err := s.preflightOpenAIPrice(ctx, account, sentModel, originalModel); err != nil {
 			return nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, err.Error(), err)
 		}
-		purchase := newOpenAIWSPurchase(c, account, originalModel, sentModel, upstreamPayload)
+		purchase := s.newOpenAIWSPurchase(c, account, originalModel, sentModel, upstreamPayload)
 		defer func() {
 			purchase.meter = responseModelObserver.meter
 			outcome, outcomeErr = s.finishOpenAIPurchase(ctx, purchase, outcome, outcomeErr)

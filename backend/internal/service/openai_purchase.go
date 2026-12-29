@@ -42,6 +42,7 @@ type openAIPurchase struct {
 	serviceTier                *string
 	inputTokens                int
 	meter                      openAIOutputMeter
+	shadow                     *relayShadowSample
 }
 
 func beginOpenAIPurchase(ctx context.Context, c *gin.Context, account *Account, body []byte, tokenBilled bool) (context.Context, *openAIPurchase) {
@@ -127,6 +128,7 @@ func (s *OpenAIGatewayService) startOpenAIHTTPPurchase(req *http.Request, p *ope
 	p.status = 0
 	p.requestID = ""
 	p.state = openAIUnknown
+	s.observeRelayStart(p)
 	return nil
 }
 
@@ -142,6 +144,9 @@ func (s *OpenAIGatewayService) observeOpenAIHTTPPurchase(p *openAIPurchase, resp
 	}
 	p.status = resp.StatusCode
 	p.requestID = resp.Header.Get("X-Request-Id")
+	if p.shadow != nil {
+		p.shadow.upstreamID = UpstreamRequestIDFromHeaders(p.account, resp.Header)
+	}
 	if p.attempt != nil && s.opsSnapshotLimit() > 0 {
 		p.attempt.responseHeaders = opsSnapshotHeaders(p.account, resp.Header)
 	}
@@ -360,6 +365,9 @@ func (r *OpenAIForwardResult) HasBillableUsage() bool {
 }
 
 func (s *OpenAIGatewayService) finishOpenAIPurchase(ctx context.Context, p *openAIPurchase, result *OpenAIForwardResult, err error) (final *OpenAIForwardResult, finalErr error) {
+	if p != nil && p.shadow != nil {
+		defer func() { s.observeRelayFinish(p, final, finalErr) }()
+	}
 	if p != nil && p.attempt != nil {
 		var failure *UpstreamFailoverError
 		if errors.As(err, &failure) {
@@ -459,6 +467,9 @@ func (s *OpenAIGatewayService) finishOpenAIPurchase(ctx context.Context, p *open
 		}
 		success := err == nil && result.SucceededForScheduling() && !result.ClientDisconnect
 		if p.tokenBilled && !success && p.meter.visibleBytes() > 0 && isOpenAIUpstreamTerminalFailure(p, result) {
+			if p.shadow != nil {
+				p.shadow.waived = true
+			}
 			terminalEvent := p.meter.terminalEvent
 			if terminalEvent == "" {
 				terminalEvent = result.UpstreamTerminalEvent
@@ -548,11 +559,13 @@ func validOpenAIUnmeteredResponse(body []byte) bool {
 	return gjson.ValidBytes(body) && (gjson.GetBytes(body, "output").IsArray() || gjson.GetBytes(body, "choices").IsArray() || gjson.GetBytes(body, "status").String() == "completed")
 }
 
-func newOpenAIWSPurchase(c *gin.Context, account *Account, requested, sent string, payload []byte) *openAIPurchase {
+func (s *OpenAIGatewayService) newOpenAIWSPurchase(c *gin.Context, account *Account, requested, sent string, payload []byte) *openAIPurchase {
 	if c != nil {
 		c.Set(openAICompactionInputContextKey, OpenAIInputCarriesCompaction(payload))
 	}
-	return &openAIPurchase{attempt: beginOpsOpenAIAttempt(c, account, sent), state: openAIUnknown, ws: true, c: c, account: account, requested: requested, sent: sent, tokenBilled: true, inputTokens: estimateOpenAIInputTokensConservative(payload)}
+	p := &openAIPurchase{attempt: beginOpsOpenAIAttempt(c, account, sent), state: openAIUnknown, ws: true, c: c, account: account, requested: requested, sent: sent, tokenBilled: true, inputTokens: estimateOpenAIInputTokensConservative(payload)}
+	s.observeRelayStart(p)
+	return p
 }
 
 func isOpenAIUpstreamTerminalFailure(p *openAIPurchase, result *OpenAIForwardResult) bool {

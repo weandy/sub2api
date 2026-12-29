@@ -1221,7 +1221,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				if err := s.preflightOpenAIPrice(ctx, account, model, requestModelForThisFrame, account.GetMappedModel(model)); err != nil {
 					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, err.Error(), err)
 				}
-				activePurchase.Store(newOpenAIWSPurchase(c, account, requestModelForThisFrame, model, out))
+				activePurchase.Store(s.newOpenAIWSPurchase(c, account, requestModelForThisFrame, model, out))
 				usageMeta.captureRequestedReasoningEffort(originalResponseCreate, model, requestModelForThisFrame)
 				usageMeta.updateFromResponseCreate(out, model, requestModelForThisFrame)
 				_, actualModel := usageMeta.turnModels(requestModelForThisFrame)
@@ -1249,7 +1249,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if err := s.preflightOpenAIPrice(ctx, account, initialUpstreamModel, initialRequestModel, account.GetMappedModel(initialUpstreamModel)); err != nil {
 		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, err.Error(), err)
 	}
-	activePurchase.Store(newOpenAIWSPurchase(c, account, initialRequestModel, initialUpstreamModel, firstClientMessage))
+	activePurchase.Store(s.newOpenAIWSPurchase(c, account, initialRequestModel, initialUpstreamModel, firstClientMessage))
 	upstreamFirstMessageSent := false
 	firstWriteCtx, cancelFirstWrite := context.WithTimeout(ctx, s.openAIWSWriteTimeout())
 	firstWriteErr := relayUpstreamFrameConn.WriteFrame(firstWriteCtx, coderws.MessageText, firstClientMessage)
